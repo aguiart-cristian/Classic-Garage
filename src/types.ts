@@ -1,0 +1,494 @@
+/**
+ * Modelo de dados do Classic Garage.
+ * Todos os registros ficam no IndexedDB do próprio dispositivo.
+ * Valores monetários são armazenados em reais (number, 2 casas decimais).
+ */
+
+export type ID = string;
+export type ISODate = string; // 'AAAA-MM-DD'
+export type ISODateTime = string; // ISO completo
+
+export interface BaseRecord {
+  id: ID;
+  vehicleId: ID;
+  createdAt: ISODateTime;
+  updatedAt: ISODateTime;
+}
+
+/* ------------------------------------------------------------------ */
+/* Veículo                                                             */
+/* ------------------------------------------------------------------ */
+
+export type ConditionLevel = '' | 'excelente' | 'bom' | 'regular' | 'ruim' | 'critico';
+export type ProjectPhase = '' | 'avaliacao' | 'restauracao' | 'manutencao' | 'personalizacao' | 'concluido' | 'pausado';
+
+export interface Vehicle {
+  id: ID;
+  make: string;
+  model: string;
+  year: number | null;
+  modelYear: number | null;
+  version: string;
+  engine: string;
+  fuel: string;
+  transmission: string;
+  color: string;
+  plate: string;
+  vin: string;
+  renavam: string;
+  mileage: number | null;
+  purchaseDate: ISODate | '';
+  purchaseValue: number | null;
+  condition: ConditionLevel;
+  projectPhase: ProjectPhase;
+  notes: string;
+  /** Equipamentos que o dono confirmou existir no carro (ex.: 'ar-condicionado'). */
+  equipment: string[];
+  /** Equipamentos que o dono confirmou NÃO existir. */
+  missingEquipment: string[];
+  mainPhotoId: ID | null;
+  /** Campos confirmados pelo dono (versão, motor...), para a IA saber o que é fato. */
+  confirmed: Record<string, boolean>;
+  createdAt: ISODateTime;
+  updatedAt: ISODateTime;
+}
+
+/* ------------------------------------------------------------------ */
+/* Inspeção                                                            */
+/* ------------------------------------------------------------------ */
+
+export type InspectionStatus =
+  | 'nao-avaliado'
+  | 'bom'
+  | 'limpeza'
+  | 'inspecionar'
+  | 'manutencao'
+  | 'reparo'
+  | 'substituir'
+  | 'ausente'
+  | 'personalizar'
+  | 'instalar'
+  | 'em-andamento'
+  | 'concluido'
+  | 'nao-aplicavel';
+
+export type Priority = 'critica' | 'alta' | 'media' | 'baixa' | 'futura';
+
+/** Grupo usado nos indicadores do painel. */
+export type AreaGroup = 'exterior' | 'interior' | 'mecanica' | 'eletrica' | 'seguranca' | 'conforto' | 'documentacao';
+
+export interface InspectionCategory extends BaseRecord {
+  key: string;
+  name: string;
+  description: string;
+  icon: string;
+  group: AreaGroup;
+  order: number;
+  custom: boolean;
+}
+
+export interface InspectionItem extends BaseRecord {
+  categoryId: ID;
+  name: string;
+  /** Explicação curta para leigos. */
+  hint: string;
+  /** Item que só existe em algumas versões ("se equipado"). */
+  conditional: boolean;
+  status: InspectionStatus;
+  priority: Priority | '';
+  description: string;
+  notes: string;
+  inspectedAt: ISODate | '';
+  estimatedCost: number | null;
+  actualCost: number | null;
+  order: number;
+  custom: boolean;
+}
+
+/* ------------------------------------------------------------------ */
+/* Projeto / tarefas                                                   */
+/* ------------------------------------------------------------------ */
+
+export type ProjectStatus =
+  | 'quero-fazer'
+  | 'pesquisando'
+  | 'aguardando-orcamento'
+  | 'planejado-futuro'
+  | 'aguardando-compra'
+  | 'aguardando-instalacao'
+  | 'em-andamento'
+  | 'concluido'
+  | 'desisti';
+
+export type ProjectType =
+  | 'reparo'
+  | 'substituicao'
+  | 'manutencao'
+  | 'acessorio'
+  | 'personalizacao'
+  | 'mecanica'
+  | 'interior'
+  | 'exterior'
+  | 'tecnologia'
+  | 'compra-futura';
+
+export interface ProjectItem extends BaseRecord {
+  title: string;
+  description: string;
+  type: ProjectType;
+  /** Categoria de inspeção / área do carro (id da categoria) — opcional. */
+  categoryId: ID | '';
+  priority: Priority;
+  status: ProjectStatus;
+  estimatedCost: number | null;
+  actualCost: number | null;
+  plannedDate: ISODate | '';
+  completedAt: ISODate | '';
+  notes: string;
+  order: number;
+  dependsOn: ID[];
+  inspectionItemIds: ID[];
+  recommendationIds: ID[];
+}
+
+/* ------------------------------------------------------------------ */
+/* Recomendações                                                       */
+/* ------------------------------------------------------------------ */
+
+export type RecArea =
+  | 'multimidia'
+  | 'som'
+  | 'interior'
+  | 'exterior'
+  | 'motor'
+  | 'suspensao-freios'
+  | 'conforto'
+  | 'protecao'
+  | 'seguranca'
+  | 'manutencao'
+  | 'outro';
+
+export type Compatibility = 'confirmado' | 'provavel' | 'verificar' | 'incompativel';
+export type Difficulty = '' | 'facil' | 'moderada' | 'dificil' | 'profissional';
+export type RecStatus = 'nova' | 'salva' | 'aprovada' | 'rejeitada';
+export type RecKind = 'necessaria' | 'opcional';
+export type RecSource = 'ia' | 'catalogo' | 'manual' | 'regra';
+
+export interface ProductSuggestion {
+  id: ID;
+  name: string;
+  brand: string;
+  model: string;
+  estimatedPrice: number | null;
+  priceNote: string;
+  compatibility: Compatibility;
+  adaptations: string;
+  difficulty: Difficulty;
+  benefits: string;
+  url: string;
+  source: string;
+}
+
+export interface Recommendation extends BaseRecord {
+  title: string;
+  description: string;
+  reason: string;
+  benefits: string;
+  estimatedCostText: string;
+  estimatedCostMin: number | null;
+  estimatedCostMax: number | null;
+  difficulty: Difficulty;
+  compatibility: Compatibility;
+  compatibilityNotes: string;
+  disadvantages: string;
+  safety: string;
+  legalNotes: string;
+  priority: Priority;
+  kind: RecKind;
+  area: RecArea;
+  nextStep: string;
+  status: RecStatus;
+  source: RecSource;
+  catalogKey: string;
+  aiModel: string;
+  products: ProductSuggestion[];
+  inspectionItemIds: ID[];
+  notes: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Compras / lista de desejos                                          */
+/* ------------------------------------------------------------------ */
+
+export type PurchaseStatus = 'desejado' | 'pesquisando' | 'escolhido' | 'aguardando' | 'comprado' | 'instalado' | 'desistido';
+
+export interface Purchase extends BaseRecord {
+  /** Agrupa opções do mesmo upgrade (ex.: "Central multimídia"). */
+  group: string;
+  optionLabel: string;
+  name: string;
+  brand: string;
+  model: string;
+  description: string;
+  features: string;
+  pros: string;
+  cons: string;
+  price: number | null;
+  store: string;
+  url: string;
+  compatibility: Compatibility;
+  adaptations: string;
+  priority: Priority;
+  plannedDate: ISODate | '';
+  status: PurchaseStatus;
+  chosen: boolean;
+  recommendationId: ID | '';
+  projectItemId: ID | '';
+  notes: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Financeiro                                                          */
+/* ------------------------------------------------------------------ */
+
+export type ExpenseCategory =
+  | 'pecas'
+  | 'acessorios'
+  | 'mao-de-obra'
+  | 'reparos'
+  | 'manutencao'
+  | 'instalacao'
+  | 'personalizacao'
+  | 'limpeza'
+  | 'ferramentas'
+  | 'documentacao'
+  | 'outros';
+
+export type PaymentStatus = 'pago' | 'pendente' | 'parcelado' | 'orcamento';
+
+export interface Expense extends BaseRecord {
+  description: string;
+  category: ExpenseCategory;
+  date: ISODate;
+  amount: number;
+  paymentStatus: PaymentStatus;
+  installments: number | null;
+  store: string;
+  notes: string;
+  projectItemId: ID | '';
+  purchaseId: ID | '';
+  maintenanceId: ID | '';
+}
+
+/* ------------------------------------------------------------------ */
+/* Manutenção                                                          */
+/* ------------------------------------------------------------------ */
+
+export type MaintenanceType =
+  | 'troca-oleo'
+  | 'filtros'
+  | 'pneus'
+  | 'freios'
+  | 'suspensao'
+  | 'bateria'
+  | 'arrefecimento'
+  | 'motor'
+  | 'eletrica'
+  | 'cambio'
+  | 'alinhamento'
+  | 'revisao'
+  | 'outro';
+
+export interface MaintenanceRecord extends BaseRecord {
+  type: MaintenanceType;
+  date: ISODate;
+  mileage: number | null;
+  description: string;
+  parts: string;
+  partsCost: number | null;
+  laborCost: number | null;
+  totalCost: number | null;
+  provider: string;
+  notes: string;
+  reminderId: ID | '';
+}
+
+export type ReminderSource = 'dono' | 'fabricante' | 'mecanico';
+
+export interface Reminder extends BaseRecord {
+  title: string;
+  type: MaintenanceType;
+  intervalKm: number | null;
+  intervalMonths: number | null;
+  lastDate: ISODate | '';
+  lastKm: number | null;
+  source: ReminderSource;
+  sourceNote: string;
+  active: boolean;
+  notes: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Mídia                                                               */
+/* ------------------------------------------------------------------ */
+
+export type MediaKind = 'image' | 'video' | 'file';
+export type MediaPhase = 'geral' | 'original' | 'antes' | 'durante' | 'depois';
+
+/** Referência de vínculo: 'tipo:id' (ex.: 'inspection:abc'). */
+export type RefType = 'vehicle' | 'inspection' | 'project' | 'recommendation' | 'maintenance' | 'expense' | 'purchase' | 'analysis' | 'category';
+export type RefKey = `${RefType}:${string}`;
+
+export interface MediaRecord extends BaseRecord {
+  kind: MediaKind;
+  mime: string;
+  name: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  duration: number | null;
+  description: string;
+  takenAt: ISODate;
+  phase: MediaPhase;
+  /** Id da categoria de inspeção (área do veículo). */
+  categoryId: ID | '';
+  refs: RefKey[];
+  hasThumb: boolean;
+}
+
+export interface MediaBlob {
+  id: ID;
+  blob: Blob;
+}
+
+/* ------------------------------------------------------------------ */
+/* IA                                                                  */
+/* ------------------------------------------------------------------ */
+
+export type FindingDecision = 'pendente' | 'aprovado' | 'rejeitado';
+export type EvidenceType = 'visivel' | 'suposicao';
+
+export interface AnalysisFinding {
+  id: ID;
+  title: string;
+  location: string;
+  observed: string;
+  evidence: EvidenceType;
+  confidence: 'alta' | 'media' | 'baixa';
+  whyProblem: string;
+  whatToInspect: string;
+  repairOptions: string;
+  replacement: string;
+  improvements: string;
+  priority: Priority;
+  kind: 'problema' | 'oportunidade';
+  /** Nome do item de inspeção sugerido para vincular. */
+  suggestedItem: string;
+  suggestedStatus: InspectionStatus | '';
+  professionalRequired: boolean;
+  decision: FindingDecision;
+  /** Para onde foi aplicado após aprovação. */
+  appliedTo: RefKey[];
+}
+
+export interface AIAnalysis extends BaseRecord {
+  title: string;
+  categoryId: ID | '';
+  areaLabel: string;
+  mediaIds: ID[];
+  frameCount: number;
+  ownerNotes: string;
+  provider: string;
+  model: string;
+  status: 'rascunho' | 'analisando' | 'concluida' | 'erro';
+  error: string;
+  summary: string;
+  limitations: string;
+  findings: AnalysisFinding[];
+  rawResponse: string;
+}
+
+export interface ChatAction {
+  id: ID;
+  target: 'projeto' | 'compra' | 'inspecao' | 'manutencao' | 'financeiro' | 'recomendacao';
+  title: string;
+  data: Record<string, unknown>;
+  applied: boolean;
+  dismissed: boolean;
+}
+
+export interface ChatMessage {
+  id: ID;
+  role: 'user' | 'assistant' | 'error';
+  content: string;
+  createdAt: ISODateTime;
+  actions?: ChatAction[];
+  mediaIds?: ID[];
+}
+
+export interface ChatThread extends BaseRecord {
+  title: string;
+  messages: ChatMessage[];
+}
+
+/* ------------------------------------------------------------------ */
+/* Atividades e configurações                                          */
+/* ------------------------------------------------------------------ */
+
+export interface Activity {
+  id: ID;
+  vehicleId: ID;
+  at: ISODateTime;
+  icon: string;
+  text: string;
+  link: string;
+}
+
+export type AIProviderId = 'nenhum' | 'gemini' | 'openai' | 'anthropic' | 'compativel';
+
+export interface AISettings {
+  provider: AIProviderId;
+  apiKey: string;
+  /** Se falso, a chave só fica na memória da sessão (não é gravada). */
+  rememberKey: boolean;
+  model: string;
+  baseUrl: string;
+  maxImages: number;
+  framesPerVideo: number;
+  imageMaxSide: number;
+  temperature: number;
+  acceptedTerms: boolean;
+}
+
+export type PreferenceKey =
+  | 'original'
+  | 'sutil'
+  | 'esportivo'
+  | 'conforto'
+  | 'tecnologia'
+  | 'audio'
+  | 'desempenho'
+  | 'originalidade'
+  | 'equilibrado';
+
+export interface AppSettings {
+  key: 'app';
+  activeVehicleId: ID | null;
+  theme: 'escuro' | 'claro' | 'sistema';
+  accent: 'ciano' | 'azul' | 'verde' | 'ambar';
+  compactMode: boolean;
+  optimizeImages: boolean;
+  maxImageMB: number;
+  maxVideoMB: number;
+  preferences: PreferenceKey[];
+  preferencesNotes: string;
+  useBudgetInAI: boolean;
+  budgetTotal: number | null;
+  budgetMonthly: number | null;
+  categoryBudgets: Partial<Record<ExpenseCategory, number>>;
+  reminderLeadDays: number;
+  reminderLeadKm: number;
+  ai: AISettings;
+  lastBackupAt: ISODateTime | '';
+  onboarded: boolean;
+}

@@ -1,0 +1,395 @@
+/**
+ * Serviço de mídia: grava fotos e vídeos no IndexedDB (como Blob),
+ * gera miniaturas, valida tamanhos e extrai quadros de vídeos para a IA.
+ */
+import { atomic, getAll, getAllByIndex, getByVehicle, getOne, putOne } from '../db/idb';
+import { getSettings, logActivity } from '../db/repo';
+import { formatBytes, nowISO, todayISO, uid } from '../lib/utils';
+import type { ID, MediaBlob, MediaKind, MediaPhase, MediaRecord, RefKey } from '../types';
+
+export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'image/avif', 'image/bmp'];
+export const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/3gpp', 'video/x-matroska', 'video/ogg'];
+
+export function kindOf(file: { type: string; name: string }): MediaKind {
+  const t = (file.type || '').toLowerCase();
+  if (t.startsWith('image/')) return 'image';
+  if (t.startsWith('video/')) return 'video';
+  const n = file.name.toLowerCase();
+  if (/\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/.test(n)) return 'image';
+  if (/\.(mp4|webm|mov|3gp|mkv|ogv|m4v)$/.test(n)) return 'video';
+  return 'file';
+}
+
+export interface AddMediaOptions {
+  vehicleId: ID;
+  refs?: RefKey[];
+  phase?: MediaPhase;
+  categoryId?: ID | '';
+  description?: string;
+  takenAt?: string;
+  /** Permite PDFs/arquivos (ex.: notas fiscais). */
+  allowFiles?: boolean;
+}
+
+export interface AddMediaResult {
+  added: MediaRecord[];
+  errors: string[];
+}
+
+/* ------------------------------------------------------------------ */
+/* Processamento de imagens                                            */
+/* ------------------------------------------------------------------ */
+
+function loadImage(blob: Blob): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      resolve(img);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Não foi possível ler a imagem (formato não suportado por este navegador).'));
+    };
+    img.src = url;
+  });
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, type = 'image/jpeg', quality = 0.85): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Falha ao gerar imagem.'))), type, quality);
+  });
+}
+
+function drawScaled(source: CanvasImageSource, sw: number, sh: number, maxSide: number): HTMLCanvasElement {
+  const scale = Math.min(1, maxSide / Math.max(sw, sh));
+  const w = Math.max(1, Math.round(sw * scale));
+  const h = Math.max(1, Math.round(sh * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, 0, 0, w, h);
+  return canvas;
+}
+
+/** Redimensiona uma imagem mantendo a proporção. */
+export async function resizeImage(blob: Blob, maxSide: number, quality = 0.85): Promise<{ blob: Blob; width: number; height: number }> {
+  const img = await loadImage(blob);
+  const canvas = drawScaled(img, img.naturalWidth, img.naturalHeight, maxSide);
+  const out = await canvasToBlob(canvas, 'image/jpeg', quality);
+  return { blob: out, width: canvas.width, height: canvas.height };
+}
+
+/* ------------------------------------------------------------------ */
+/* Vídeos                                                              */
+/* ------------------------------------------------------------------ */
+
+function loadVideo(blob: Blob): Promise<{ video: HTMLVideoElement; url: string }> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const video = document.createElement('video');
+    video.preload = 'auto';
+    video.muted = true;
+    video.playsInline = true;
+    const timer = setTimeout(() => reject(new Error('Tempo esgotado ao ler o vídeo.')), 20000);
+    video.onloadeddata = () => {
+      clearTimeout(timer);
+      resolve({ video, url });
+    };
+    video.onerror = () => {
+      clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      reject(new Error('Este navegador não consegue ler o formato deste vídeo.'));
+    };
+    video.src = url;
+  });
+}
+
+function seek(video: HTMLVideoElement, time: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      video.removeEventListener('seeked', done);
+      resolve();
+    };
+    video.addEventListener('seeked', done);
+    video.currentTime = time;
+    setTimeout(done, 4000);
+  });
+}
+
+async function videoInfo(blob: Blob): Promise<{ thumb: Blob | null; width: number | null; height: number | null; duration: number | null }> {
+  try {
+    const { video, url } = await loadVideo(blob);
+    const duration = Number.isFinite(video.duration) ? video.duration : null;
+    await seek(video, Math.min(1, (duration || 0) / 3));
+    const canvas = drawScaled(video, video.videoWidth || 640, video.videoHeight || 360, 480);
+    const thumb = await canvasToBlob(canvas, 'image/jpeg', 0.75).catch(() => null);
+    const info = { thumb, width: video.videoWidth || null, height: video.videoHeight || null, duration };
+    URL.revokeObjectURL(url);
+    return info;
+  } catch {
+    return { thumb: null, width: null, height: null, duration: null };
+  }
+}
+
+export interface ExtractedFrame {
+  blob: Blob;
+  time: number;
+}
+
+/**
+ * Extrai quadros representativos (distribuídos ao longo do vídeo) para análise visual.
+ * Importante: somente imagens são extraídas — o áudio NÃO é analisado.
+ */
+export async function extractVideoFrames(mediaId: ID, count: number, maxSide = 1280): Promise<ExtractedFrame[]> {
+  const blob = await getMediaBlob(mediaId);
+  if (!blob) throw new Error('Vídeo não encontrado.');
+  const { video, url } = await loadVideo(blob);
+  try {
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const n = Math.max(1, Math.min(count, 20));
+    const times = duration ? Array.from({ length: n }, (_, i) => (duration * (i + 0.5)) / n) : [0];
+    const frames: ExtractedFrame[] = [];
+    for (const t of times) {
+      await seek(video, t);
+      const canvas = drawScaled(video, video.videoWidth || 640, video.videoHeight || 360, maxSide);
+      frames.push({ blob: await canvasToBlob(canvas, 'image/jpeg', 0.82), time: t });
+    }
+    return frames;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Gravação                                                            */
+/* ------------------------------------------------------------------ */
+
+export async function addMediaFiles(files: File[] | FileList, opts: AddMediaOptions): Promise<AddMediaResult> {
+  const settings = await getSettings();
+  const list = Array.from(files);
+  const added: MediaRecord[] = [];
+  const errors: string[] = [];
+
+  for (const file of list) {
+    const kind = kindOf(file);
+    try {
+      if (kind === 'file' && !opts.allowFiles) {
+        errors.push(`"${file.name}": formato não suportado. Envie fotos (JPG, PNG, WEBP, HEIC) ou vídeos (MP4, WEBM, MOV).`);
+        continue;
+      }
+      const limitMB = kind === 'video' ? settings.maxVideoMB : kind === 'image' ? settings.maxImageMB : 30;
+      if (file.size > limitMB * 1024 * 1024) {
+        errors.push(`"${file.name}" tem ${formatBytes(file.size)} — o limite para ${kind === 'video' ? 'vídeos' : 'arquivos'} é ${limitMB} MB (ajustável em Configurações).`);
+        continue;
+      }
+      const space = await storageEstimate();
+      if (space.quota && space.usage + file.size > space.quota * 0.95) {
+        errors.push(`"${file.name}": espaço de armazenamento insuficiente. Faça um backup e libere espaço.`);
+        continue;
+      }
+
+      let blob: Blob = file;
+      let width: number | null = null;
+      let height: number | null = null;
+      let duration: number | null = null;
+      let thumb: Blob | null = null;
+      let mime = file.type || 'application/octet-stream';
+
+      if (kind === 'image') {
+        try {
+          const img = await loadImage(file);
+          width = img.naturalWidth;
+          height = img.naturalHeight;
+          const big = Math.max(width, height) > 2560 || file.size > 3 * 1024 * 1024;
+          if (settings.optimizeImages && big && mime !== 'image/gif') {
+            const r = await resizeImage(file, 2560, 0.88);
+            if (r.blob.size < file.size) {
+              blob = r.blob;
+              width = r.width;
+              height = r.height;
+              mime = 'image/jpeg';
+            }
+          }
+          thumb = await canvasToBlob(drawScaled(img, img.naturalWidth, img.naturalHeight, 400), 'image/jpeg', 0.75);
+        } catch {
+          // Formato que o navegador não decodifica (ex.: HEIC em alguns aparelhos): guarda o original sem miniatura.
+        }
+      } else if (kind === 'video') {
+        const info = await videoInfo(file);
+        thumb = info.thumb;
+        width = info.width;
+        height = info.height;
+        duration = info.duration;
+      }
+
+      const now = nowISO();
+      const lastMod = file.lastModified ? todayISO(new Date(file.lastModified)) : todayISO();
+      const rec: MediaRecord = {
+        id: uid(),
+        vehicleId: opts.vehicleId,
+        kind,
+        mime,
+        name: file.name || `${kind}-${Date.now()}`,
+        size: blob.size,
+        width,
+        height,
+        duration,
+        description: opts.description || '',
+        takenAt: opts.takenAt || lastMod,
+        phase: opts.phase || 'geral',
+        categoryId: opts.categoryId || '',
+        refs: [...new Set(opts.refs || [])],
+        hasThumb: !!thumb,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await atomic(['media', 'mediaBlobs', 'mediaThumbs'], (os) => {
+        os('media').put(rec);
+        os('mediaBlobs').put({ id: rec.id, blob } satisfies MediaBlob);
+        if (thumb) os('mediaThumbs').put({ id: rec.id, blob: thumb } satisfies MediaBlob);
+      });
+      added.push(rec);
+    } catch (err) {
+      const name = (err as DOMException)?.name;
+      errors.push(`"${file.name}": ${name === 'QuotaExceededError' ? 'sem espaço de armazenamento.' : (err as Error).message || 'falha ao salvar.'}`);
+    }
+  }
+  if (added.length) {
+    const photos = added.filter((m) => m.kind === 'image').length;
+    const videos = added.filter((m) => m.kind === 'video').length;
+    const parts = [photos && `${photos} foto(s)`, videos && `${videos} vídeo(s)`, added.length - photos - videos && `${added.length - photos - videos} arquivo(s)`].filter(Boolean);
+    await logActivity(opts.vehicleId, `Mídia adicionada: ${parts.join(', ')}`, 'camera', '#/galeria');
+  }
+  return { added, errors };
+}
+
+/** Grava um Blob já pronto (ex.: quadro de vídeo) como mídia. */
+export async function addMediaBlob(blob: Blob, name: string, opts: AddMediaOptions): Promise<MediaRecord> {
+  const file = new File([blob], name, { type: blob.type || 'image/jpeg', lastModified: Date.now() });
+  const r = await addMediaFiles([file], opts);
+  if (!r.added[0]) throw new Error(r.errors[0] || 'Falha ao salvar.');
+  return r.added[0];
+}
+
+export async function getMediaBlob(id: ID): Promise<Blob | null> {
+  const r = await getOne<MediaBlob>('mediaBlobs', id);
+  return r?.blob ?? null;
+}
+
+export async function getThumbBlob(id: ID): Promise<Blob | null> {
+  const r = await getOne<MediaBlob>('mediaThumbs', id);
+  return r?.blob ?? null;
+}
+
+/* Cache de URLs de objeto (evita recriar a cada render) */
+const urlCache = new Map<string, Promise<string | null>>();
+
+export function mediaUrl(id: ID, variant: 'thumb' | 'full' = 'full'): Promise<string | null> {
+  const key = `${variant}:${id}`;
+  let p = urlCache.get(key);
+  if (!p) {
+    p = (async () => {
+      const blob = variant === 'thumb' ? (await getThumbBlob(id)) ?? (await getMediaBlob(id)) : await getMediaBlob(id);
+      return blob ? URL.createObjectURL(blob) : null;
+    })();
+    urlCache.set(key, p);
+  }
+  return p;
+}
+
+function revokeCached(id: ID) {
+  for (const variant of ['thumb', 'full']) {
+    const key = `${variant}:${id}`;
+    const p = urlCache.get(key);
+    if (p) p.then((u) => u && URL.revokeObjectURL(u));
+    urlCache.delete(key);
+  }
+}
+
+export async function updateMedia(rec: MediaRecord): Promise<MediaRecord> {
+  const next = { ...rec, updatedAt: nowISO() };
+  await putOne('media', next);
+  return next;
+}
+
+/** Exclui definitivamente a mídia (registro + arquivo). */
+export async function deleteMedia(id: ID): Promise<void> {
+  revokeCached(id);
+  await atomic(['media', 'mediaBlobs', 'mediaThumbs'], (os) => {
+    os('media').delete(id);
+    os('mediaBlobs').delete(id);
+    os('mediaThumbs').delete(id);
+  });
+  // Se for a foto principal de algum veículo, limpa a referência
+  const vehicles = await getAll<{ id: string; mainPhotoId: string | null }>('vehicles');
+  for (const v of vehicles) if (v.mainPhotoId === id) await putOne('vehicles', { ...v, mainPhotoId: null });
+}
+
+export async function mediaByRef(ref: RefKey): Promise<MediaRecord[]> {
+  const list = await getAllByIndex<MediaRecord>('media', 'refs', ref);
+  return list.sort((a, b) => (a.takenAt + a.createdAt < b.takenAt + b.createdAt ? 1 : -1));
+}
+
+export async function mediaByVehicle(vehicleId: ID): Promise<MediaRecord[]> {
+  return getByVehicle<MediaRecord>('media', vehicleId);
+}
+
+/** Converte um Blob para base64 (sem o prefixo data:). */
+export function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const s = String(r.result);
+      resolve(s.slice(s.indexOf(',') + 1));
+    };
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Armazenamento                                                       */
+/* ------------------------------------------------------------------ */
+
+export interface StorageInfo {
+  usage: number;
+  quota: number;
+  persisted: boolean | null;
+  supported: boolean;
+}
+
+export async function storageEstimate(): Promise<StorageInfo> {
+  try {
+    if (navigator.storage?.estimate) {
+      const e = await navigator.storage.estimate();
+      const persisted = navigator.storage.persisted ? await navigator.storage.persisted() : null;
+      return { usage: e.usage || 0, quota: e.quota || 0, persisted, supported: true };
+    }
+  } catch {
+    /* ignora */
+  }
+  return { usage: 0, quota: 0, persisted: null, supported: false };
+}
+
+/** Pede ao navegador para não apagar os dados automaticamente. */
+export async function requestPersistence(): Promise<boolean> {
+  try {
+    if (navigator.storage?.persist) return await navigator.storage.persist();
+  } catch {
+    /* ignora */
+  }
+  return false;
+}
+
+export function storageLevel(info: StorageInfo): 'ok' | 'atencao' | 'critico' {
+  if (!info.quota) return 'ok';
+  const free = info.quota - info.usage;
+  const ratio = info.usage / info.quota;
+  if (ratio > 0.9 || free < 100 * 1024 * 1024) return 'critico';
+  if (ratio > 0.75 || free < 500 * 1024 * 1024) return 'atencao';
+  return 'ok';
+}

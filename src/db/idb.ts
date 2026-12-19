@@ -1,0 +1,251 @@
+/**
+ * Camada de acesso ao IndexedDB.
+ * Sem dependências externas. Toda gravação emite um evento de mudança
+ * para que as telas se atualizem automaticamente (inclusive em outras abas).
+ */
+
+export const DB_NAME = 'classic-garage';
+export const DB_VERSION = 1;
+
+export const STORES = [
+  'vehicles',
+  'settings',
+  'inspectionCategories',
+  'inspectionItems',
+  'projectItems',
+  'recommendations',
+  'purchases',
+  'expenses',
+  'maintenance',
+  'reminders',
+  'media',
+  'mediaBlobs',
+  'mediaThumbs',
+  'analyses',
+  'chats',
+  'activity',
+] as const;
+
+export type StoreName = (typeof STORES)[number];
+
+/** Stores que pertencem a um veículo (possuem índice vehicleId). */
+export const VEHICLE_STORES: StoreName[] = [
+  'inspectionCategories',
+  'inspectionItems',
+  'projectItems',
+  'recommendations',
+  'purchases',
+  'expenses',
+  'maintenance',
+  'reminders',
+  'media',
+  'analyses',
+  'chats',
+  'activity',
+];
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function upgrade(db: IDBDatabase, oldVersion: number) {
+  if (oldVersion < 1) {
+    db.createObjectStore('vehicles', { keyPath: 'id' });
+    db.createObjectStore('settings', { keyPath: 'key' });
+    db.createObjectStore('mediaBlobs', { keyPath: 'id' });
+    db.createObjectStore('mediaThumbs', { keyPath: 'id' });
+    for (const name of VEHICLE_STORES) {
+      const s = db.createObjectStore(name, { keyPath: 'id' });
+      s.createIndex('vehicleId', 'vehicleId', { unique: false });
+      if (name === 'inspectionItems') s.createIndex('categoryId', 'categoryId', { unique: false });
+      if (name === 'media') s.createIndex('refs', 'refs', { unique: false, multiEntry: true });
+    }
+  }
+}
+
+export function openDB(): Promise<IDBDatabase> {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('Este navegador não oferece armazenamento local (IndexedDB).'));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = (ev) => upgrade(req.result, ev.oldVersion);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => reject(req.error ?? new Error('Falha ao abrir o banco de dados local.'));
+    req.onblocked = () => reject(new Error('O banco de dados está bloqueado por outra aba do Classic Garage. Feche as outras abas e tente novamente.'));
+  });
+  dbPromise.catch(() => (dbPromise = null));
+  return dbPromise;
+}
+
+/** Fecha a conexão (usado em testes e na exclusão total). */
+export async function closeDB() {
+  if (!dbPromise) return;
+  try {
+    (await dbPromise).close();
+  } catch {
+    /* ignora */
+  }
+  dbPromise = null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Eventos de mudança                                                  */
+/* ------------------------------------------------------------------ */
+
+type Listener = (stores: StoreName[]) => void;
+const listeners = new Set<Listener>();
+let channel: BroadcastChannel | null = null;
+try {
+  if (typeof BroadcastChannel !== 'undefined') {
+    channel = new BroadcastChannel('classic-garage-db');
+    channel.onmessage = (ev) => listeners.forEach((l) => l(ev.data as StoreName[]));
+  }
+} catch {
+  channel = null;
+}
+
+let pending = new Set<StoreName>();
+let scheduled = false;
+
+export function emitChange(stores: StoreName[]) {
+  stores.forEach((s) => pending.add(s));
+  if (scheduled) return;
+  scheduled = true;
+  queueMicrotask(() => {
+    const list = [...pending];
+    pending = new Set();
+    scheduled = false;
+    listeners.forEach((l) => l(list));
+    try {
+      channel?.postMessage(list);
+    } catch {
+      /* ignora */
+    }
+  });
+}
+
+export function onChange(listener: Listener): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/* ------------------------------------------------------------------ */
+/* Operações básicas                                                   */
+/* ------------------------------------------------------------------ */
+
+function reqToPromise<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function txDone(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Falha na transação.'));
+    tx.onabort = () => reject(tx.error ?? new Error('Transação cancelada (talvez falta de espaço no dispositivo).'));
+  });
+}
+
+/** Converte erros do IndexedDB em mensagens claras. */
+export function friendlyDbError(err: unknown): string {
+  const e = err as DOMException | Error | undefined;
+  const name = (e as DOMException)?.name;
+  if (name === 'QuotaExceededError') return 'Espaço de armazenamento insuficiente. Libere espaço excluindo vídeos grandes ou faça um backup e remova mídias antigas.';
+  if (name === 'InvalidStateError') return 'O banco de dados local foi fechado. Recarregue a página.';
+  return e?.message || 'Erro desconhecido ao acessar os dados locais.';
+}
+
+export async function getAll<T>(store: StoreName): Promise<T[]> {
+  const db = await openDB();
+  const tx = db.transaction(store, 'readonly');
+  return reqToPromise(tx.objectStore(store).getAll() as IDBRequest<T[]>);
+}
+
+export async function getAllByIndex<T>(store: StoreName, index: string, value: IDBValidKey): Promise<T[]> {
+  const db = await openDB();
+  const tx = db.transaction(store, 'readonly');
+  return reqToPromise(tx.objectStore(store).index(index).getAll(value) as IDBRequest<T[]>);
+}
+
+export async function getByVehicle<T>(store: StoreName, vehicleId: string): Promise<T[]> {
+  return getAllByIndex<T>(store, 'vehicleId', vehicleId);
+}
+
+export async function getOne<T>(store: StoreName, key: IDBValidKey): Promise<T | undefined> {
+  const db = await openDB();
+  const tx = db.transaction(store, 'readonly');
+  return reqToPromise(tx.objectStore(store).get(key) as IDBRequest<T | undefined>);
+}
+
+export async function putOne<T>(store: StoreName, value: T, silent = false): Promise<T> {
+  const db = await openDB();
+  const tx = db.transaction(store, 'readwrite');
+  tx.objectStore(store).put(value as unknown as object);
+  await txDone(tx);
+  if (!silent) emitChange([store]);
+  return value;
+}
+
+export async function putMany<T>(store: StoreName, values: T[], silent = false): Promise<void> {
+  if (!values.length) return;
+  const db = await openDB();
+  const tx = db.transaction(store, 'readwrite');
+  const os = tx.objectStore(store);
+  for (const v of values) os.put(v as unknown as object);
+  await txDone(tx);
+  if (!silent) emitChange([store]);
+}
+
+export async function deleteOne(store: StoreName, key: IDBValidKey): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(store, 'readwrite');
+  tx.objectStore(store).delete(key);
+  await txDone(tx);
+  emitChange([store]);
+}
+
+export async function deleteMany(store: StoreName, keys: IDBValidKey[]): Promise<void> {
+  if (!keys.length) return;
+  const db = await openDB();
+  const tx = db.transaction(store, 'readwrite');
+  const os = tx.objectStore(store);
+  for (const k of keys) os.delete(k);
+  await txDone(tx);
+  emitChange([store]);
+}
+
+export async function clearStore(store: StoreName): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(store, 'readwrite');
+  tx.objectStore(store).clear();
+  await txDone(tx);
+  emitChange([store]);
+}
+
+export async function countStore(store: StoreName): Promise<number> {
+  const db = await openDB();
+  const tx = db.transaction(store, 'readonly');
+  return reqToPromise(tx.objectStore(store).count());
+}
+
+/**
+ * Executa várias gravações em uma única transação atômica
+ * (tudo é salvo ou nada é salvo).
+ */
+export async function atomic(stores: StoreName[], fn: (get: (s: StoreName) => IDBObjectStore) => void): Promise<void> {
+  const db = await openDB();
+  const tx = db.transaction(stores, 'readwrite');
+  fn((s) => tx.objectStore(s));
+  await txDone(tx);
+  emitChange(stores);
+}
