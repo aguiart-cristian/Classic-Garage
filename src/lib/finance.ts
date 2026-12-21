@@ -338,6 +338,82 @@ export function computeFinancialSummary(
   };
 }
 
+export interface BudgetStatus {
+  limitCents: Cents;
+  spentCents: Cents;
+  remainingCents: Cents;
+  exceededCents: Cents;
+  usagePct: number;
+  isExceeded: boolean;
+}
+
+export function computeBudgetStatus(limitCents: Cents, spentCents: Cents): BudgetStatus {
+  const safeLimit = Math.max(0, limitCents);
+  const safeSpent = Math.max(0, spentCents);
+  const isExceeded = safeSpent > safeLimit;
+  return {
+    limitCents: safeLimit,
+    spentCents: safeSpent,
+    remainingCents: isExceeded ? 0 : safeLimit - safeSpent,
+    exceededCents: isExceeded ? safeSpent - safeLimit : 0,
+    usagePct: safeLimit > 0 ? pct(safeSpent, safeLimit) : safeSpent > 0 ? 100 : 0,
+    isExceeded,
+  };
+}
+
+/**
+ * Calcula o gasto REAL do mês (`AAAA-MM`) por categoria padrão e personalizada.
+ * Exclui transferências, ajustes, receitas, orçamentos e pagamentos de fatura.
+ * Compras no cartão entram uma única vez na data da compra.
+ */
+export function computeMonthlyCategorySpend(
+  ops: Expense[],
+  monthPrefix = todayISO().slice(0, 7),
+): { byStandard: Partial<Record<ExpenseCategory, Cents>>; byCustom: Record<ID, Cents> } {
+  const stdLists = new Map<ExpenseCategory, Cents[]>();
+  const customLists = new Map<ID, Cents[]>();
+
+  for (const op of ops) {
+    const kind = kindOfOp(op);
+    if (kind !== 'expense') continue;
+    if (op.paymentStatus === 'orcamento') continue;
+
+    let amountInMonth = 0;
+    if (op.isCardPurchase) {
+      if (!op.date.startsWith(monthPrefix)) continue;
+      amountInMonth = op.amount;
+    } else if (op.paymentStatus === 'pago') {
+      if (!(op.paidDate || op.date).startsWith(monthPrefix)) continue;
+      amountInMonth = op.amount;
+    } else if (op.paymentStatus === 'parcial') {
+      if (!(op.paidDate || op.date).startsWith(monthPrefix)) continue;
+      amountInMonth = settledAmountOfOp(op);
+    } else {
+      continue;
+    }
+
+    if (amountInMonth <= 0) continue;
+
+    const sList = stdLists.get(op.category) ?? [];
+    sList.push(amountInMonth);
+    stdLists.set(op.category, sList);
+
+    if (op.categoryId) {
+      const cList = customLists.get(op.categoryId) ?? [];
+      cList.push(amountInMonth);
+      customLists.set(op.categoryId, cList);
+    }
+  }
+
+  const byStandard: Partial<Record<ExpenseCategory, Cents>> = {};
+  for (const [k, list] of stdLists.entries()) byStandard[k] = sumCents(list);
+
+  const byCustom: Record<ID, Cents> = {};
+  for (const [k, list] of customLists.entries()) byCustom[k] = sumCents(list);
+
+  return { byStandard, byCustom };
+}
+
 /** Avança a data da próxima recorrência conforme a frequência. */
 export function nextRecurringDate(current: string, frequency: 'mensal' | 'semanal' | 'anual'): string {
   if (frequency === 'mensal') return addMonths(current, 1);

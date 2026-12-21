@@ -7,7 +7,11 @@
  * - Chaves de API são excluídas do backup por segurança.
  */
 import { DB_VERSION, atomic, emitChange, openDB, type StoreName } from '../db/idb';
-import { MONEY_STORES, convertRecordMoneyToCents, type MoneyStoreName } from '../db/migrations';
+import {
+  MONEY_STORES,
+  convertRecordMoneyToCents,
+  type MoneyStoreName,
+} from '../db/migrations';
 import { nowISO, todayISO } from '../lib/utils';
 import { createZipBlob, readZipBlob, type ZipWriteEntry } from '../lib/zip';
 import { clearMediaUrlCache } from './media';
@@ -249,7 +253,7 @@ export async function exportBackup(
 }
 
 function validateCentsFields(
-  storeName: MoneyStoreName,
+  storeName: string,
   record: Record<string, unknown>,
   errors: string[],
 ): void {
@@ -296,6 +300,14 @@ function validateCentsFields(
         if (v !== null && v !== undefined) check(v, `categoryBudgets.${k}`);
       }
     }
+  } else if (storeName === 'financeCategories') {
+    check(record.budgetMonthly, 'budgetMonthly');
+  } else if (storeName === 'financeAccounts') {
+    check(record.openingBalance, 'openingBalance', true, true);
+  } else if (storeName === 'creditCards') {
+    check(record.creditLimit, 'creditLimit', true);
+  } else if (storeName === 'financeRecurring') {
+    check(record.amount, 'amount', true);
   }
 }
 
@@ -463,13 +475,19 @@ export async function inspectBackupZip(file: Blob, fileName = 'backup.zip'): Pro
       seenKeys.add(keyVal);
 
       let finalRec = rec;
-      if (MONEY_STORES.includes(storeName as MoneyStoreName)) {
-        if (legacyReaisBackup) {
+      if (
+        MONEY_STORES.includes(storeName as MoneyStoreName) ||
+        storeName === 'financeCategories' ||
+        storeName === 'financeAccounts' ||
+        storeName === 'creditCards' ||
+        storeName === 'financeRecurring'
+      ) {
+        if (legacyReaisBackup && MONEY_STORES.includes(storeName as MoneyStoreName)) {
           const mig = convertRecordMoneyToCents(storeName as MoneyStoreName, rec);
           finalRec = mig.record;
           warnings.push(...mig.warnings);
         }
-        validateCentsFields(storeName as MoneyStoreName, finalRec, errors);
+        validateCentsFields(storeName, finalRec, errors);
       }
       validatedRows.push(finalRec);
     }

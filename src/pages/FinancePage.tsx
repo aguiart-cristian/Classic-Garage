@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import {
   ACCOUNT_TYPES,
   EXPENSE_CATEGORY,
@@ -33,11 +33,13 @@ import {
 import {
   addCycleMonth,
   computeAccountBalance,
+  computeBudgetStatus,
   computeCardCycleMonth,
   computeCardLimitUsage,
   computeConsolidatedBalance,
   computeFinancialSummary,
   computeInvoiceSummary,
+  computeMonthlyCategorySpend,
   filterOperations,
   kindOfOp,
   remainingAmountOfOp,
@@ -180,8 +182,18 @@ export function FinancePage({ query }: { query: URLSearchParams }) {
   // Orçamentos
   const [budgetTotalDraft, setBudgetTotalDraft] = useState<number | null>(settings.budgetTotal);
   const [budgetMonthlyDraft, setBudgetMonthlyDraft] = useState<number | null>(settings.budgetMonthly);
+  const [catBudgetsDraft, setCatBudgetsDraft] = useState<Partial<Record<ExpenseCategory, number>>>(
+    settings.categoryBudgets || {},
+  );
+
+  useEffect(() => {
+    setBudgetTotalDraft(settings.budgetTotal);
+    setBudgetMonthlyDraft(settings.budgetMonthly);
+    setCatBudgetsDraft(settings.categoryBudgets || {});
+  }, [settings.budgetTotal, settings.budgetMonthly, settings.categoryBudgets]);
 
   const summary = useMemo(() => computeFinancialSummary(ops, settings), [ops, settings]);
+  const monthlySpend = useMemo(() => computeMonthlyCategorySpend(ops), [ops]);
   const consolidatedBalance = useMemo(() => computeConsolidatedBalance(accounts, ops), [accounts, ops]);
   const filteredOps = useMemo(
     () => filterOperations(ops, { query: search, kind: kindFilter, status: statusFilter, accountId: accountFilter, fromDate, toDate }),
@@ -382,8 +394,18 @@ export function FinancePage({ query }: { query: URLSearchParams }) {
   }
 
   async function handleSaveBudgets() {
-    await saveSettings({ budgetTotal: budgetTotalDraft, budgetMonthly: budgetMonthlyDraft });
-    setFeedback({ tone: 'success', text: 'Orçamentos salvos em centavos inteiros.' });
+    const cleanedCats: Partial<Record<ExpenseCategory, number>> = {};
+    for (const [k, v] of Object.entries(catBudgetsDraft)) {
+      if (v !== null && v !== undefined && v > 0) {
+        cleanedCats[k as ExpenseCategory] = v;
+      }
+    }
+    await saveSettings({
+      budgetTotal: budgetTotalDraft,
+      budgetMonthly: budgetMonthlyDraft,
+      categoryBudgets: cleanedCats,
+    });
+    setFeedback({ tone: 'success', text: 'Orçamentos salvos localmente em centavos inteiros.' });
   }
 
   const previewSplit = useMemo(() => {
@@ -1026,73 +1048,182 @@ export function FinancePage({ query }: { query: URLSearchParams }) {
       )}
 
       {/* -------------------- ABA: ORÇAMENTOS E RESUMO -------------------- */}
-      {tab === 'orcamentos' && (
-        <div class="dash-grid-equal">
-          <Card title="Definir orçamentos" subtitle="Valores salvos em centavos inteiros no dispositivo." icon="target">
-            <div class="stack">
-              <Field label="Orçamento total do projeto (opcional)">
-                <MoneyInput value={budgetTotalDraft} onChange={setBudgetTotalDraft} />
-              </Field>
-              <Field label="Orçamento mensal (opcional)">
-                <MoneyInput value={budgetMonthlyDraft} onChange={setBudgetMonthlyDraft} />
-              </Field>
-              <div class="form-actions">
-                <Button variant="primary" icon="save" onClick={handleSaveBudgets}>
-                  Salvar orçamentos
-                </Button>
-              </div>
-              {summary.budgetTotalCents !== null && summary.budgetTotalPct !== null && (
-                <ProgressBar
-                  value={summary.budgetTotalPct}
-                  tone={summary.budgetTotalPct > 100 ? 'danger' : summary.budgetTotalPct >= 80 ? 'warning' : 'accent'}
-                  label={`Total comprometido: ${formatBRL(summary.committedCents)} de ${formatBRL(summary.budgetTotalCents)}`}
-                  showValue
-                />
-              )}
-              {summary.budgetMonthlyCents !== null && summary.budgetMonthlyPct !== null && (
-                <ProgressBar
-                  value={summary.budgetMonthlyPct}
-                  tone={summary.budgetMonthlyPct > 100 ? 'danger' : summary.budgetMonthlyPct >= 80 ? 'warning' : 'info'}
-                  label={`Gasto do mês atual: ${formatBRL(summary.monthPaidCents)} de ${formatBRL(summary.budgetMonthlyCents)}`}
-                  showValue
-                />
-              )}
-            </div>
-          </Card>
+      {tab === 'orcamentos' && (() => {
+        const totalStatus = summary.budgetTotalCents !== null && summary.budgetTotalCents > 0
+          ? computeBudgetStatus(summary.budgetTotalCents, summary.committedCents)
+          : null;
+        const monthlyStatus = summary.budgetMonthlyCents !== null && summary.budgetMonthlyCents > 0
+          ? computeBudgetStatus(summary.budgetMonthlyCents, summary.monthPaidCents)
+          : null;
+        const customWithBudget = categories.filter(
+          (c) => !c.archived && c.kind === 'despesa' && c.budgetMonthly !== null && c.budgetMonthly > 0,
+        );
+        return (
+          <div class="stack">
+            <div class="dash-grid-equal">
+              <Card title="Definir orçamentos" subtitle="Valores salvos em centavos inteiros no dispositivo (incluídos no backup)." icon="target">
+                <div class="stack">
+                  <Field label="Orçamento total do projeto (opcional)">
+                    <MoneyInput value={budgetTotalDraft} onChange={setBudgetTotalDraft} />
+                  </Field>
+                  <Field label="Orçamento mensal (opcional)">
+                    <MoneyInput value={budgetMonthlyDraft} onChange={setBudgetMonthlyDraft} />
+                  </Field>
+                  <div class="form-actions">
+                    <Button variant="primary" icon="save" onClick={handleSaveBudgets}>
+                      Salvar orçamentos
+                    </Button>
+                  </div>
+                  {totalStatus && (
+                    <div class="stack-sm">
+                      <ProgressBar
+                        value={totalStatus.usagePct}
+                        tone={totalStatus.isExceeded ? 'danger' : totalStatus.usagePct >= 80 ? 'warning' : 'accent'}
+                        label={`Total comprometido: ${formatBRL(totalStatus.spentCents)} de ${formatBRL(totalStatus.limitCents)}`}
+                        showValue
+                      />
+                      <span class={`field-hint tabular ${totalStatus.isExceeded ? 'text-danger' : 'text-success'}`}>
+                        {totalStatus.isExceeded
+                          ? `Excedido em ${formatBRL(totalStatus.exceededCents)}`
+                          : `Restam ${formatBRL(totalStatus.remainingCents)}`}
+                      </span>
+                    </div>
+                  )}
+                  {monthlyStatus && (
+                    <div class="stack-sm">
+                      <ProgressBar
+                        value={monthlyStatus.usagePct}
+                        tone={monthlyStatus.isExceeded ? 'danger' : monthlyStatus.usagePct >= 80 ? 'warning' : 'info'}
+                        label={`Gasto do mês atual: ${formatBRL(monthlyStatus.spentCents)} de ${formatBRL(monthlyStatus.limitCents)}`}
+                        showValue
+                      />
+                      <span class={`field-hint tabular ${monthlyStatus.isExceeded ? 'text-danger' : 'text-success'}`}>
+                        {monthlyStatus.isExceeded
+                          ? `Excedido em ${formatBRL(monthlyStatus.exceededCents)}`
+                          : `Restam ${formatBRL(monthlyStatus.remainingCents)}`}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </Card>
 
-          <Card title="Distribuição por categoria" subtitle="Exclui transferências, ajustes e pagamentos de fatura." icon="chart">
-            <div class="finance-strip">
-              <div class="finance-box">
-                <span class="finance-box-label">Transferências (neutro)</span>
-                <span class="finance-box-val">{formatBRL(summary.transfersCents)}</span>
-              </div>
-              <div class="finance-box">
-                <span class="finance-box-label">Ajustes de saldo</span>
-                <span class="finance-box-val">{formatBRL(summary.adjustmentsCents)}</span>
-              </div>
-              <div class="finance-box">
-                <span class="finance-box-label">Compras no cartão</span>
-                <span class="finance-box-val">{formatBRL(summary.cardPurchasesCents)}</span>
-              </div>
+              <Card title="Distribuição por categoria" subtitle="Exclui transferências, ajustes e pagamentos de fatura." icon="chart">
+                <div class="finance-strip">
+                  <div class="finance-box">
+                    <span class="finance-box-label">Transferências (neutro)</span>
+                    <span class="finance-box-val">{formatBRL(summary.transfersCents)}</span>
+                  </div>
+                  <div class="finance-box">
+                    <span class="finance-box-label">Ajustes de saldo</span>
+                    <span class="finance-box-val">{formatBRL(summary.adjustmentsCents)}</span>
+                  </div>
+                  <div class="finance-box">
+                    <span class="finance-box-label">Compras no cartão</span>
+                    <span class="finance-box-val">{formatBRL(summary.cardPurchasesCents)}</span>
+                  </div>
+                </div>
+                {summary.byCategory.length === 0 ? (
+                  <p class="muted">Nenhuma despesa registrada ainda.</p>
+                ) : (
+                  <div class="cat-spend-list">
+                    {summary.byCategory.map((c) => (
+                      <ProgressBar
+                        key={c.category}
+                        value={c.sharePct}
+                        tone="info"
+                        label={`${labelOf(EXPENSE_CATEGORY, c.category)} · ${formatBRL(c.totalCents)}`}
+                        showValue
+                      />
+                    ))}
+                  </div>
+                )}
+              </Card>
             </div>
-            {summary.byCategory.length === 0 ? (
-              <p class="muted">Nenhuma despesa registrada ainda.</p>
-            ) : (
-              <div class="cat-spend-list">
-                {summary.byCategory.map((c) => (
-                  <ProgressBar
-                    key={c.category}
-                    value={c.sharePct}
-                    tone="info"
-                    label={`${labelOf(EXPENSE_CATEGORY, c.category)} · ${formatBRL(c.totalCents)}`}
-                    showValue
-                  />
-                ))}
+
+            <Card
+              title="Orçamento mensal por categoria"
+              subtitle="Defina limites mensais específicos por categoria. Compras no cartão contam uma única vez na data da compra."
+              icon="tag"
+              actions={
+                <Button variant="primary" size="sm" icon="save" onClick={handleSaveBudgets}>
+                  Salvar limites
+                </Button>
+              }
+            >
+              <div class="form-grid">
+                {EXPENSE_CATEGORY.map((cat) => {
+                  const limit = settings.categoryBudgets?.[cat.value] ?? null;
+                  const spent = monthlySpend.byStandard[cat.value] ?? 0;
+                  const st = limit && limit > 0 ? computeBudgetStatus(limit, spent) : null;
+                  return (
+                    <div class="finance-box stack-sm" key={cat.value}>
+                      <Field label={cat.label}>
+                        <MoneyInput
+                          value={catBudgetsDraft[cat.value] ?? null}
+                          placeholder="Sem limite"
+                          onChange={(v) =>
+                            setCatBudgetsDraft((prev) => ({
+                              ...prev,
+                              [cat.value]: v === null ? undefined : v,
+                            }))
+                          }
+                        />
+                      </Field>
+                      {st ? (
+                        <>
+                          <ProgressBar
+                            value={st.usagePct}
+                            tone={st.isExceeded ? 'danger' : st.usagePct >= 80 ? 'warning' : 'success'}
+                            label={`Gasto no mês: ${formatBRL(st.spentCents)}`}
+                            showValue
+                          />
+                          <span class={`field-hint tabular ${st.isExceeded ? 'text-danger' : 'text-success'}`}>
+                            {st.isExceeded
+                              ? `Excedido em ${formatBRL(st.exceededCents)}`
+                              : `Restam ${formatBRL(st.remainingCents)}`}
+                          </span>
+                        </>
+                      ) : (
+                        <span class="field-hint tabular">Gasto no mês: {formatBRL(spent)}</span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            )}
-          </Card>
-        </div>
-      )}
+
+              {customWithBudget.length > 0 && (
+                <div class="mt">
+                  <h4 class="section-title mb-sm">Categorias personalizadas com limite mensal</h4>
+                  <div class="form-grid">
+                    {customWithBudget.map((c) => {
+                      const spent = monthlySpend.byCustom[c.id] ?? 0;
+                      const st = computeBudgetStatus(c.budgetMonthly!, spent);
+                      return (
+                        <div class="finance-box stack-sm" key={c.id}>
+                          <div class="row-wrap" style={{ justifyContent: 'space-between' }}>
+                            <strong>{c.name}</strong>
+                            <Badge tone={st.isExceeded ? 'danger' : 'success'}>
+                              {st.isExceeded
+                                ? `Excedido em ${formatBRL(st.exceededCents)}`
+                                : `Restam ${formatBRL(st.remainingCents)}`}
+                            </Badge>
+                          </div>
+                          <ProgressBar
+                            value={st.usagePct}
+                            tone={st.isExceeded ? 'danger' : st.usagePct >= 80 ? 'warning' : 'info'}
+                            label={`${formatBRL(st.spentCents)} de ${formatBRL(st.limitCents)}`}
+                            showValue
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </Card>
+          </div>
+        );
+      })()}
 
       {/* ==================== MODAIS ==================== */}
       <Modal
@@ -1492,6 +1623,14 @@ export function FinancePage({ query }: { query: URLSearchParams }) {
             <Field label="Cor">
               <input type="color" class="color-input" value={catDraft.color} onInput={(e) => setCatDraft({ ...catDraft, color: (e.target as HTMLInputElement).value })} />
             </Field>
+            {catDraft.kind === 'despesa' && (
+              <Field label="Orçamento mensal (opcional)" hint="Acompanhe na aba Orçamentos e resumo.">
+                <MoneyInput
+                  value={catDraft.budgetMonthly}
+                  onChange={(budgetMonthly) => setCatDraft({ ...catDraft, budgetMonthly })}
+                />
+              </Field>
+            )}
           </div>
         )}
       </Modal>
