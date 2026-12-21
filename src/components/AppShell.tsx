@@ -1,0 +1,207 @@
+import type { ComponentChildren } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
+import { MOBILE_BAR_IDS, NAV_ITEMS, NAV_SECTIONS, type NavItem } from '../data/nav';
+import { useApp } from '../state/hooks';
+import { formatKm } from '../lib/utils';
+import { Icon } from './Icon';
+import { IconButton } from './ui';
+import { VehiclePhoto } from './VehiclePhoto';
+
+export interface AppShellProps {
+  activeNav: NavItem | undefined;
+  pageTitle: string;
+  pageSubtitle?: string;
+  topbarActions?: ComponentChildren;
+  overdueRemindersCount?: number;
+  children: ComponentChildren;
+}
+
+export function AppShell({
+  activeNav,
+  pageTitle,
+  pageSubtitle,
+  topbarActions,
+  overdueRemindersCount = 0,
+  children,
+}: AppShellProps) {
+  const { vehicle, online } = useApp();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // Fecha o menu lateral móvel ao trocar de rota ou apertar Escape
+  useEffect(() => {
+    const close = () => setDrawerOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    window.addEventListener('hashchange', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('hashchange', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const vehicleName = `${vehicle.make} ${vehicle.model}`.trim() || 'Meu veículo';
+  const vehicleMeta = [
+    vehicle.year ? String(vehicle.year) : '',
+    vehicle.version || '',
+    vehicle.mileage !== null ? formatKm(vehicle.mileage) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ') || 'Complete os dados do veículo';
+
+  const mobileBarItems = MOBILE_BAR_IDS.map((id) => NAV_ITEMS.find((n) => n.id === id)!).filter(Boolean);
+
+  return (
+    <div class="shell">
+      <a class="skip-link" href="#conteudo-principal">
+        Ir para o conteúdo principal
+      </a>
+
+      {drawerOpen && (
+        <div
+          class="drawer-backdrop"
+          aria-hidden="true"
+          onClick={() => setDrawerOpen(false)}
+        />
+      )}
+
+      <aside class={`sidebar ${drawerOpen ? 'open' : ''}`} aria-label="Navegação principal">
+        <div class="sidebar-brand">
+          <div class="brand-mark" aria-hidden="true">
+            CG
+          </div>
+          <div class="brand-text">
+            <div class="brand-name">Classic Garage</div>
+            <div class="brand-sub">Garagem pessoal</div>
+          </div>
+          <IconButton
+            icon="x"
+            label="Fechar menu"
+            class="sidebar-close"
+            onClick={() => setDrawerOpen(false)}
+          />
+        </div>
+
+        <a
+          class="sidebar-vehicle"
+          href="#/veiculo"
+          aria-label={`Ver perfil do veículo ${vehicleName}`}
+        >
+          <div class="sidebar-vehicle-thumb">
+            <VehiclePhoto mediaId={vehicle.mainPhotoId} alt={vehicleName} variant="thumb" />
+          </div>
+          <div class="sidebar-vehicle-info">
+            <div class="sidebar-vehicle-name">{vehicleName}</div>
+            <div class="sidebar-vehicle-meta">{vehicleMeta}</div>
+          </div>
+          <Icon name="right" size={16} class="muted" />
+        </a>
+
+        <nav class="sidebar-nav">
+          {NAV_SECTIONS.map((sec) => {
+            const items = NAV_ITEMS.filter((i) => i.section === sec.key);
+            return (
+              <div class="nav-section" key={sec.key}>
+                <div class="nav-section-label">{sec.label}</div>
+                <ul class="nav-list">
+                  {items.map((item) => {
+                    const active = activeNav?.id === item.id;
+                    const badgeCount = item.id === 'manutencao' ? overdueRemindersCount : 0;
+                    return (
+                      <li key={item.id}>
+                        <a
+                          href={`#${item.path}`}
+                          class={`nav-item ${active ? 'active' : ''}`}
+                          aria-current={active ? 'page' : undefined}
+                        >
+                          <Icon name={item.icon} size={18} />
+                          <span class="nav-item-label">{item.label}</span>
+                          {badgeCount > 0 && (
+                            <span
+                              class="nav-badge"
+                              title={`${badgeCount} lembrete(s) vencido(s)`}
+                              aria-label={`${badgeCount} lembrete(s) vencido(s)`}
+                            >
+                              {badgeCount}
+                            </span>
+                          )}
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })}
+        </nav>
+
+        <div class="sidebar-foot">
+          <span class={`status-pill ${online ? '' : 'offline'}`}>
+            <span class="status-dot" aria-hidden="true" />
+            {online ? 'Local · online' : 'Modo offline'}
+          </span>
+          <span title="Todos os dados são salvos neste navegador">IndexedDB</span>
+        </div>
+      </aside>
+
+      <div class="shell-main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <IconButton
+              icon="menu"
+              label="Abrir menu de navegação"
+              variant="secondary"
+              class="topbar-menu-btn"
+              onClick={() => setDrawerOpen(true)}
+            />
+            <div class="topbar-title-wrap">
+              <div class="topbar-title">{pageTitle}</div>
+              {pageSubtitle && <div class="topbar-sub">{pageSubtitle}</div>}
+            </div>
+          </div>
+          <div class="topbar-actions">
+            {!online && (
+              <span class="status-pill offline" role="status">
+                <Icon name="wifiOff" size={13} />
+                Offline
+              </span>
+            )}
+            {topbarActions}
+          </div>
+        </header>
+
+        <main id="conteudo-principal" class="content" tabIndex={-1}>
+          {children}
+        </main>
+      </div>
+
+      <nav class="bottom-nav" aria-label="Atalhos de navegação">
+        {mobileBarItems.map((item) => {
+          const active = activeNav?.id === item.id;
+          return (
+            <a
+              key={item.id}
+              href={`#${item.path}`}
+              class={`bottom-nav-item ${active ? 'active' : ''}`}
+              aria-current={active ? 'page' : undefined}
+            >
+              <Icon name={item.icon} size={20} />
+              <span>{item.shortLabel}</span>
+            </a>
+          );
+        })}
+        <button
+          type="button"
+          class={`bottom-nav-item ${drawerOpen ? 'active' : ''}`}
+          aria-expanded={drawerOpen}
+          aria-label="Abrir todas as seções"
+          onClick={() => setDrawerOpen(true)}
+        >
+          <Icon name="menu" size={20} />
+          <span>Menu</span>
+        </button>
+      </nav>
+    </div>
+  );
+}

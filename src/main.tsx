@@ -1,8 +1,10 @@
 import { render } from 'preact';
-import { useState } from 'preact/hooks';
+import './styles.css';
+import { App } from './App';
 
-function App() {
-  const [n, setN] = useState(0);
-  return <button onClick={() => setN(n + 1)}>Teste {n}</button>;
+const root = document.getElementById('app');
+if (root) {
+  // Limpa o splash inicial de index.html antes de montar a árvore Preact
+  root.replaceChildren();
+  render(<App />, root);
 }
-render(<App />, document.getElementById('app')!);

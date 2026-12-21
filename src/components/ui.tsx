@@ -143,7 +143,7 @@ export function Spinner({ label }: { label?: string }) {
   );
 }
 
-export function ProgressBar({ value, tone = 'accent', label, showValue }: { value: number; tone?: Tone; label?: string; showValue?: boolean }) {
+export function ProgressBar({ value, tone = 'accent', label, ariaLabel, showValue }: { value: number; tone?: Tone; label?: string; ariaLabel?: string; showValue?: boolean }) {
   const v = Math.max(0, Math.min(100, Math.round(value)));
   return (
     <div class="progress-wrap">
@@ -153,7 +153,7 @@ export function ProgressBar({ value, tone = 'accent', label, showValue }: { valu
           {showValue && <strong>{v}%</strong>}
         </div>
       )}
-      <div class={`progress tone-${tone}`} role="progressbar" aria-valuenow={v} aria-valuemin={0} aria-valuemax={100} aria-label={label}>
+      <div class={`progress tone-${tone}`} role="progressbar" aria-valuenow={v} aria-valuemin={0} aria-valuemax={100} aria-label={ariaLabel || label}>
         <div class="progress-fill" style={{ width: `${v}%` }} />
       </div>
     </div>
@@ -482,4 +482,94 @@ export function Toolbar({ children, class: cls = '' }: { children: ComponentChil
 export function MultiLine({ text, class: cls = '' }: { text: string } & Cls) {
   if (!text) return null;
   return <p class={`multiline ${cls}`}>{text}</p>;
+}
+
+/** Título discreto para separar seções dentro de uma página. */
+export function SectionHeader({ title, actions, class: cls = '' }: { title: ComponentChildren; actions?: ComponentChildren } & Cls) {
+  return (
+    <div class={`section-head ${cls}`}>
+      <h2 class="section-title">{title}</h2>
+      {actions && <div class="row-wrap">{actions}</div>}
+    </div>
+  );
+}
+
+/** Estado de carregamento acessível em painel. */
+export function LoadingState({ label = 'Carregando dados locais…' }: { label?: string }) {
+  return (
+    <div class="state-panel" role="status" aria-live="polite">
+      <Spinner label={label} />
+    </div>
+  );
+}
+
+/** Estado de erro com opção de tentar novamente. */
+export function ErrorState({
+  title = 'Não foi possível carregar os dados',
+  message,
+  onRetry,
+}: {
+  title?: string;
+  message?: string | null;
+  onRetry?: () => void;
+}) {
+  return (
+    <div class="state-panel state-panel-error" role="alert">
+      <div class="empty-icon">
+        <Icon name="alert" size={26} />
+      </div>
+      <h3>{title}</h3>
+      {message && <p class="muted">{message}</p>}
+      {onRetry && (
+        <Button variant="secondary" icon="refresh" onClick={onRetry}>
+          Tentar novamente
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Diálogo de confirmação reutilizável e acessível. */
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel = 'Confirmar',
+  cancelLabel = 'Cancelar',
+  variant = 'danger',
+  loading = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: ComponentChildren;
+  message: ComponentChildren;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  variant?: 'danger' | 'primary';
+  loading?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Modal
+      open={open}
+      size="sm"
+      title={title}
+      onClose={onCancel}
+      dismissable={!loading}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onCancel} disabled={loading}>
+            {cancelLabel}
+          </Button>
+          <Button variant={variant} onClick={onConfirm} loading={loading}>
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <p class="multiline">{message}</p>
+    </Modal>
+  );
 }
