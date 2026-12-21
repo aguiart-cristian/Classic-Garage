@@ -481,12 +481,24 @@ export interface MediaRecord extends BaseRecord {
   height: number | null;
   duration: number | null;
   description: string;
+  notes?: string;
   takenAt: ISODate;
   phase: MediaPhase;
   /** Id da categoria de inspeção (área do veículo). */
   categoryId: ID | '';
   refs: RefKey[];
   hasThumb: boolean;
+}
+
+/** Comparação salva entre duas fotos originais (não duplica Blobs). */
+export interface MediaComparison extends BaseRecord {
+  title: string;
+  beforeMediaId: ID;
+  afterMediaId: ID;
+  categoryId: ID | '';
+  inspectionItemId: ID | '';
+  projectItemId: ID | '';
+  notes: string;
 }
 
 export interface MediaBlob {

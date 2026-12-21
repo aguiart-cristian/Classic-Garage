@@ -34,6 +34,7 @@ import type {
   InspectionCategory,
   InspectionItem,
   MaintenanceRecord,
+  MediaComparison,
   MediaRecord,
   ProjectItem,
   Purchase,
@@ -1429,4 +1430,56 @@ export async function linkMedia(mediaIds: ID[], ref: RefKey): Promise<void> {
     if (m && !m.refs.includes(ref)) list.push({ ...m, refs: [...m.refs, ref], updatedAt: nowISO() });
   }
   await putMany('media', list);
+}
+
+/* ------------------------------------------------------------------ */
+/* Comparações visuais antes/depois (sem duplicar Blobs)               */
+/* ------------------------------------------------------------------ */
+
+export function newMediaComparison(vehicleId: ID, partial: Partial<MediaComparison> = {}): MediaComparison {
+  const now = nowISO();
+  return {
+    id: uid(),
+    vehicleId,
+    title: '',
+    beforeMediaId: '',
+    afterMediaId: '',
+    categoryId: '',
+    inspectionItemId: '',
+    projectItemId: '',
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+    ...partial,
+  };
+}
+
+export async function saveMediaComparison(c: MediaComparison): Promise<MediaComparison> {
+  if (!c.beforeMediaId || !c.afterMediaId) {
+    throw new Error('Selecione duas fotos existentes para salvar a comparação.');
+  }
+  if (c.beforeMediaId === c.afterMediaId) {
+    throw new Error('As fotos de antes e depois devem ser diferentes.');
+  }
+  const [before, after] = await Promise.all([
+    getOne<MediaRecord>('media', c.beforeMediaId),
+    getOne<MediaRecord>('media', c.afterMediaId),
+  ]);
+  if (!before || !after) {
+    throw new Error('Uma ou ambas as fotos selecionadas não foram encontradas.');
+  }
+  if (before.kind !== 'image' || after.kind !== 'image') {
+    throw new Error('A comparação antes/depois aceita apenas fotos.');
+  }
+  const next: MediaComparison = {
+    ...c,
+    title: c.title.trim() || `${before.description || before.name} → ${after.description || after.name}`,
+    updatedAt: nowISO(),
+  };
+  await putOne('mediaComparisons', next);
+  return next;
+}
+
+export async function deleteMediaComparison(id: ID): Promise<void> {
+  await deleteOne('mediaComparisons', id);
 }

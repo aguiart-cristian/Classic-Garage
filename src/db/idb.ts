@@ -8,7 +8,7 @@ import { MONEY_STORES, convertRecordMoneyToCents } from './migrations';
 import type { SchemaMeta } from '../types';
 
 export const DB_NAME = 'classic-garage';
-export const DB_VERSION = 3;
+export const DB_VERSION = 4;
 
 export const STORES = [
   'meta',
@@ -30,6 +30,7 @@ export const STORES = [
   'media',
   'mediaBlobs',
   'mediaThumbs',
+  'mediaComparisons',
   'analyses',
   'chats',
   'activity',
@@ -53,6 +54,7 @@ export const VEHICLE_STORES: StoreName[] = [
   'maintenance',
   'reminders',
   'media',
+  'mediaComparisons',
   'analyses',
   'chats',
   'activity',
@@ -152,6 +154,14 @@ function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
         const s = db.createObjectStore(name, { keyPath: 'id' });
         s.createIndex('vehicleId', 'vehicleId', { unique: false });
       }
+    }
+  }
+
+  if (oldVersion < 4) {
+    // v4: adiciona comparações antes/depois (referenciam IDs originais, sem duplicar Blobs).
+    if (!db.objectStoreNames.contains('mediaComparisons')) {
+      const s = db.createObjectStore('mediaComparisons', { keyPath: 'id' });
+      s.createIndex('vehicleId', 'vehicleId', { unique: false });
     }
     const metaStore = tx.objectStore('meta');
     const getMeta = metaStore.get('schema');

@@ -9,6 +9,7 @@ import { computeDashboardMetrics } from './lib/dashboard';
 import { formatBRL, formatNumber } from './lib/utils';
 import { DashboardPage } from './pages/DashboardPage';
 import { FinancePage } from './pages/FinancePage';
+import { GalleryPage } from './pages/GalleryPage';
 import { InspectionPage } from './pages/InspectionPage';
 import { MaintenancePage } from './pages/MaintenancePage';
 import { ProjectPage } from './pages/ProjectPage';
@@ -222,6 +223,8 @@ function Workspace() {
     content = <MaintenancePage routeParts={route.parts} query={route.query} />;
   } else if (activeNav.id === 'financeiro') {
     content = <FinancePage query={route.query} />;
+  } else if (activeNav.id === 'galeria') {
+    content = <GalleryPage />;
   } else if (activeNav.id === 'configuracoes') {
     content = <SettingsPage />;
   } else {

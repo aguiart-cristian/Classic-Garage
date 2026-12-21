@@ -5,7 +5,7 @@
 import { atomic, getAll, getAllByIndex, getByVehicle, getOne, putOne, txUpdateRecords } from '../db/idb';
 import { getSettings, logActivity } from '../db/repo';
 import { formatBytes, nowISO, todayISO, uid } from '../lib/utils';
-import type { AIAnalysis, ChatThread, ID, MediaBlob, MediaKind, MediaPhase, MediaRecord, RefKey, Vehicle } from '../types';
+import type { AIAnalysis, ChatThread, ID, MediaBlob, MediaComparison, MediaKind, MediaPhase, MediaRecord, RefKey, Vehicle } from '../types';
 
 export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'image/avif', 'image/bmp'];
 export const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/3gpp', 'video/x-matroska', 'video/ogg'];
@@ -342,7 +342,7 @@ export async function updateMedia(rec: MediaRecord): Promise<MediaRecord> {
 /** Exclui definitivamente a mídia (registro, arquivo, miniatura e referências) em uma única transação atômica. */
 export async function deleteMedia(id: ID): Promise<void> {
   revokeMediaUrl(id);
-  await atomic(['media', 'mediaBlobs', 'mediaThumbs', 'vehicles', 'analyses', 'chats'], (os) => {
+  await atomic(['media', 'mediaBlobs', 'mediaThumbs', 'mediaComparisons', 'vehicles', 'analyses', 'chats'], (os) => {
     const req = os('media').get(id);
     req.onsuccess = () => {
       const rec = req.result as MediaRecord | undefined;
@@ -356,6 +356,9 @@ export async function deleteMedia(id: ID): Promise<void> {
       );
 
       if (rec) {
+        txUpdateRecords<MediaComparison>(os('mediaComparisons'), 'vehicleId', rec.vehicleId, (cmp) =>
+          cmp.beforeMediaId === id || cmp.afterMediaId === id ? 'DELETE' : null,
+        );
         txUpdateRecords<AIAnalysis>(os('analyses'), 'vehicleId', rec.vehicleId, (a) =>
           a.mediaIds.includes(id) ? { ...a, mediaIds: a.mediaIds.filter((mId) => mId !== id), updatedAt: now } : null,
         );
@@ -390,7 +393,7 @@ export async function detachMediaFromRef(mediaId: ID, ref: RefKey): Promise<Deta
   const result: DetachMediaResult = { deleted: false, remainingRefs: 0 };
   let shouldRevoke = false;
 
-  await atomic(['media', 'mediaBlobs', 'mediaThumbs', 'vehicles', 'analyses', 'chats'], (os) => {
+  await atomic(['media', 'mediaBlobs', 'mediaThumbs', 'mediaComparisons', 'vehicles', 'analyses', 'chats'], (os) => {
     const req = os('media').get(mediaId);
     req.onsuccess = () => {
       const rec = req.result as MediaRecord | undefined;
@@ -404,9 +407,9 @@ export async function detachMediaFromRef(mediaId: ID, ref: RefKey): Promise<Deta
         return;
       }
 
-      // Verifica se ainda está referenciada em mainPhotoId, análises ou mensagens de chat
+      // Verifica se ainda está referenciada em mainPhotoId, comparações, análises ou chats
       let stillReferenced = false;
-      let pendingChecks = 3;
+      let pendingChecks = 4;
 
       const finalize = () => {
         pendingChecks -= 1;
@@ -425,6 +428,14 @@ export async function detachMediaFromRef(mediaId: ID, ref: RefKey): Promise<Deta
       const vReq = os('vehicles').getAll();
       vReq.onsuccess = () => {
         if ((vReq.result as Vehicle[]).some((v) => v.mainPhotoId === mediaId)) stillReferenced = true;
+        finalize();
+      };
+
+      const cmpReq = os('mediaComparisons').index('vehicleId').getAll(rec.vehicleId);
+      cmpReq.onsuccess = () => {
+        if ((cmpReq.result as MediaComparison[]).some((c) => c.beforeMediaId === mediaId || c.afterMediaId === mediaId)) {
+          stillReferenced = true;
+        }
         finalize();
       };
 
@@ -498,6 +509,8 @@ export async function hasOtherMediaReferences(mediaId: ID, ref: RefKey): Promise
   if (rec.refs.some((r) => r !== ref)) return true;
   const vehicles = await getAll<Vehicle>('vehicles');
   if (vehicles.some((v) => v.mainPhotoId === mediaId)) return true;
+  const cmps = await getByVehicle<MediaComparison>('mediaComparisons', rec.vehicleId);
+  if (cmps.some((c) => c.beforeMediaId === mediaId || c.afterMediaId === mediaId)) return true;
   const analyses = await getByVehicle<AIAnalysis>('analyses', rec.vehicleId);
   if (analyses.some((a) => a.mediaIds.includes(mediaId))) return true;
   const chats = await getByVehicle<ChatThread>('chats', rec.vehicleId);

@@ -15,7 +15,7 @@ import {
 import { nowISO, todayISO } from '../lib/utils';
 import { createZipBlob, readZipBlob, type ZipWriteEntry } from '../lib/zip';
 import { clearMediaUrlCache } from './media';
-import type { AIAnalysis, AppSettings, ChatThread, MediaBlob, MediaRecord, SchemaMeta, Vehicle } from '../types';
+import type { AIAnalysis, AppSettings, ChatThread, MediaBlob, MediaComparison, MediaRecord, SchemaMeta, Vehicle } from '../types';
 
 export const BACKUP_APP_ID = 'classic-garage';
 export const BACKUP_FORMAT_VERSION = 1;
@@ -547,6 +547,12 @@ export async function inspectBackupZip(file: Blob, fileName = 'backup.zip'): Pro
   const brokenChatMedia = chats.some((c) => c.messages?.some((m) => m.mediaIds?.some((id) => !mediaIdSet.has(id))));
   if (brokenAnalysisMedia || brokenChatMedia) {
     warnings.push('Algumas análises ou conversas citam mídias ausentes neste backup.');
+  }
+
+  const comparisons = (stagedData.mediaComparisons ?? []) as unknown as MediaComparison[];
+  const brokenComparisons = comparisons.filter((c) => !mediaIdSet.has(c.beforeMediaId) || !mediaIdSet.has(c.afterMediaId));
+  if (brokenComparisons.length > 0) {
+    warnings.push(`${brokenComparisons.length} comparação(ões) antes/depois apontam para fotos ausentes neste backup.`);
   }
 
   if (manifest.strippedSecrets?.length) {
