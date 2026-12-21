@@ -9,6 +9,8 @@ import { computeDashboardMetrics } from './lib/dashboard';
 import { formatBRL, formatNumber } from './lib/utils';
 import { DashboardPage } from './pages/DashboardPage';
 import { InspectionPage } from './pages/InspectionPage';
+import { MaintenancePage } from './pages/MaintenancePage';
+import { ProjectPage } from './pages/ProjectPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { VehiclePage } from './pages/VehiclePage';
 import { AppContext, useApp, useCollection, useLive, useOnline, useRoute } from './state/hooks';
@@ -213,6 +215,10 @@ function Workspace() {
     content = <VehiclePage />;
   } else if (activeNav.id === 'inspecao') {
     content = <InspectionPage routeParts={route.parts} />;
+  } else if (activeNav.id === 'projeto') {
+    content = <ProjectPage routeParts={route.parts} query={route.query} />;
+  } else if (activeNav.id === 'manutencao') {
+    content = <MaintenancePage routeParts={route.parts} query={route.query} />;
   } else if (activeNav.id === 'configuracoes') {
     content = <SettingsPage />;
   } else {

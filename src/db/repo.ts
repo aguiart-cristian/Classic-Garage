@@ -19,6 +19,7 @@ import {
 import { INSPECTION_CATALOG, parseCatalogItem } from '../data/inspectionCatalog';
 import { assertCents, formatBRL, maintenanceTotalCents, nowISO, todayISO, uid } from '../lib/utils';
 import { diffInspectionHistory, makeHistoryEntry } from '../lib/inspection';
+import { wouldCreateCycle } from '../lib/project-maintenance';
 import { INSPECTION_STATUS, PROJECT_STATUS, labelOf } from '../data/options';
 import type {
   Activity,
@@ -371,7 +372,7 @@ export async function appendInspectionMediaHistory(
 /** Exclui um item de inspeção e limpa todas as referências em uma única transação atômica. */
 export async function deleteInspectionItem(itemId: ID): Promise<void> {
   const ref: RefKey = `inspection:${itemId}`;
-  await atomic(['inspectionItems', 'projectItems', 'recommendations', 'media'], (os) => {
+  await atomic(['inspectionItems', 'projectItems', 'recommendations', 'maintenance', 'media'], (os) => {
     const req = os('inspectionItems').get(itemId);
     req.onsuccess = () => {
       const item = req.result as InspectionItem | undefined;
@@ -386,6 +387,9 @@ export async function deleteInspectionItem(itemId: ID): Promise<void> {
         r.inspectionItemIds.includes(itemId)
           ? { ...r, inspectionItemIds: r.inspectionItemIds.filter((i) => i !== itemId), updatedAt: now }
           : null,
+      );
+      txUpdateRecords<MaintenanceRecord>(os('maintenance'), 'vehicleId', item.vehicleId, (m) =>
+        m.inspectionItemId === itemId ? { ...m, inspectionItemId: '', updatedAt: now } : null,
       );
       txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', item.vehicleId, (m) =>
         m.refs.includes(ref) ? { ...m, refs: m.refs.filter((r) => r !== ref), updatedAt: now } : null,
@@ -421,7 +425,7 @@ export function newCategory(vehicleId: ID, partial: Partial<InspectionCategory> 
 
 /** Exclui uma categoria, seus itens e limpa todos os vínculos em uma única transação atômica. */
 export async function deleteCategory(categoryId: ID): Promise<void> {
-  await atomic(['inspectionCategories', 'inspectionItems', 'projectItems', 'recommendations', 'analyses', 'media'], (os) => {
+  await atomic(['inspectionCategories', 'inspectionItems', 'projectItems', 'recommendations', 'maintenance', 'analyses', 'media'], (os) => {
     const catReq = os('inspectionCategories').get(categoryId);
     catReq.onsuccess = () => {
       const cat = catReq.result as InspectionCategory | undefined;
@@ -457,6 +461,10 @@ export async function deleteCategory(categoryId: ID): Promise<void> {
             updatedAt: now,
           };
         });
+
+        txUpdateRecords<MaintenanceRecord>(os('maintenance'), 'vehicleId', cat.vehicleId, (m) =>
+          m.inspectionItemId && deletedItemIds.has(m.inspectionItemId) ? { ...m, inspectionItemId: '', updatedAt: now } : null,
+        );
 
         txUpdateRecords<AIAnalysis>(os('analyses'), 'vehicleId', cat.vehicleId, (a) =>
           a.categoryId === categoryId ? { ...a, categoryId: '', updatedAt: now } : null,
@@ -505,6 +513,10 @@ export function newProjectItem(vehicleId: ID, partial: Partial<ProjectItem> = {}
     dependsOn: [],
     inspectionItemIds: [],
     recommendationIds: [],
+    maintenanceIds: [],
+    parentId: '',
+    supplier: '',
+    links: '',
     createdAt: now,
     updatedAt: now,
     ...partial,
@@ -512,7 +524,15 @@ export function newProjectItem(vehicleId: ID, partial: Partial<ProjectItem> = {}
 }
 
 export async function saveProjectItem(item: ProjectItem): Promise<ProjectItem> {
-  const prev = await getOne<ProjectItem>('projectItems', item.id);
+  const [prev, allItems] = await Promise.all([
+    getOne<ProjectItem>('projectItems', item.id),
+    getByVehicle<ProjectItem>('projectItems', item.vehicleId),
+  ]);
+  for (const depId of item.dependsOn) {
+    if (wouldCreateCycle(allItems, item.id, depId)) {
+      throw new Error('Dependência inválida: esta relação criaria um ciclo entre tarefas.');
+    }
+  }
   const next: ProjectItem = {
     ...item,
     estimatedCost: assertCents(item.estimatedCost, 'Custo estimado'),
@@ -532,22 +552,32 @@ export async function saveProjectItem(item: ProjectItem): Promise<ProjectItem> {
 /** Exclui um item de projeto e limpa dependências e vínculos em uma única transação atômica. */
 export async function deleteProjectItem(id: ID): Promise<void> {
   const ref: RefKey = `project:${id}`;
-  await atomic(['projectItems', 'purchases', 'expenses', 'media'], (os) => {
+  await atomic(['projectItems', 'purchases', 'expenses', 'maintenance', 'media'], (os) => {
     const req = os('projectItems').get(id);
     req.onsuccess = () => {
       const item = req.result as ProjectItem | undefined;
       if (!item) return;
       const now = nowISO();
-      txUpdateRecords<ProjectItem>(os('projectItems'), 'vehicleId', item.vehicleId, (p) =>
-        p.id !== id && p.dependsOn.includes(id)
-          ? { ...p, dependsOn: p.dependsOn.filter((d) => d !== id), updatedAt: now }
-          : null,
-      );
+      txUpdateRecords<ProjectItem>(os('projectItems'), 'vehicleId', item.vehicleId, (p) => {
+        if (p.id === id) return null;
+        const hasDep = p.dependsOn.includes(id);
+        const hasParent = p.parentId === id;
+        if (!hasDep && !hasParent) return null;
+        return {
+          ...p,
+          dependsOn: hasDep ? p.dependsOn.filter((d) => d !== id) : p.dependsOn,
+          parentId: hasParent ? '' : p.parentId,
+          updatedAt: now,
+        };
+      });
       txUpdateRecords<Purchase>(os('purchases'), 'vehicleId', item.vehicleId, (p) =>
         p.projectItemId === id ? { ...p, projectItemId: '', updatedAt: now } : null,
       );
       txUpdateRecords<Expense>(os('expenses'), 'vehicleId', item.vehicleId, (e) =>
         e.projectItemId === id ? { ...e, projectItemId: '', updatedAt: now } : null,
+      );
+      txUpdateRecords<MaintenanceRecord>(os('maintenance'), 'vehicleId', item.vehicleId, (m) =>
+        m.projectItemId === id ? { ...m, projectItemId: '', updatedAt: now } : null,
       );
       txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', item.vehicleId, (m) =>
         m.refs.includes(ref) ? { ...m, refs: m.refs.filter((r) => r !== ref), updatedAt: now } : null,
@@ -771,6 +801,8 @@ export function newMaintenance(vehicleId: ID, partial: Partial<MaintenanceRecord
     id: uid(),
     vehicleId,
     type: 'revisao',
+    component: '',
+    status: 'concluida',
     date: todayISO(),
     mileage: null,
     description: '',
@@ -779,8 +811,12 @@ export function newMaintenance(vehicleId: ID, partial: Partial<MaintenanceRecord
     laborCost: null,
     totalCost: null,
     provider: '',
+    responsible: '',
+    warranty: '',
     notes: '',
     reminderId: '',
+    inspectionItemId: '',
+    projectItemId: '',
     createdAt: now,
     updatedAt: now,
     ...partial,
@@ -792,48 +828,79 @@ export async function saveMaintenance(m: MaintenanceRecord): Promise<Maintenance
   const laborCost = assertCents(m.laborCost, 'Custo da mão de obra');
   const rawTotal = assertCents(m.totalCost, 'Custo total');
   const totalCost = maintenanceTotalCents({ partsCost, laborCost, totalCost: rawTotal });
+  const status = m.status ?? 'concluida';
   const now = nowISO();
-  const next: MaintenanceRecord = { ...m, partsCost, laborCost, totalCost, updatedAt: now };
+  const next: MaintenanceRecord = { ...m, status, partsCost, laborCost, totalCost, updatedAt: now };
 
   let isNew = false;
-  await atomic(['maintenance', 'reminders', 'vehicles'], (os) => {
+  await atomic(['maintenance', 'reminders', 'vehicles', 'projectItems'], (os) => {
     const prevReq = os('maintenance').get(m.id);
     prevReq.onsuccess = () => {
       isNew = !prevReq.result;
     };
     os('maintenance').put(next);
 
-    // Atualiza o lembrete vinculado (último serviço) na mesma transação
-    if (next.reminderId) {
-      const remReq = os('reminders').get(next.reminderId);
-      remReq.onsuccess = () => {
-        const r = remReq.result as Reminder | undefined;
-        if (r && (!r.lastDate || next.date >= r.lastDate)) {
-          os('reminders').put({ ...r, lastDate: next.date, lastKm: next.mileage ?? r.lastKm, updatedAt: now });
-        }
-      };
+    // Somente manutenções concluídas atualizam lembrete e quilometragem do veículo
+    if (status === 'concluida') {
+      if (next.reminderId) {
+        const remReq = os('reminders').get(next.reminderId);
+        remReq.onsuccess = () => {
+          const r = remReq.result as Reminder | undefined;
+          if (r && (!r.lastDate || next.date >= r.lastDate)) {
+            os('reminders').put({
+              ...r,
+              lastDate: next.date,
+              lastKm: next.mileage ?? r.lastKm,
+              nextDueDate: '',
+              nextDueKm: null,
+              completedAt: next.date,
+              updatedAt: now,
+            });
+          }
+        };
+      }
+
+      if (next.mileage !== null && next.mileage !== undefined) {
+        const vehReq = os('vehicles').get(next.vehicleId);
+        vehReq.onsuccess = () => {
+          const v = vehReq.result as Vehicle | undefined;
+          if (v && (v.mileage ?? 0) < next.mileage!) {
+            os('vehicles').put({ ...v, mileage: next.mileage, updatedAt: now });
+          }
+        };
+      }
     }
 
-    // Atualiza a quilometragem do veículo se for maior na mesma transação
-    if (next.mileage !== null && next.mileage !== undefined) {
-      const vehReq = os('vehicles').get(next.vehicleId);
-      vehReq.onsuccess = () => {
-        const v = vehReq.result as Vehicle | undefined;
-        if (v && (v.mileage ?? 0) < next.mileage!) {
-          os('vehicles').put({ ...v, mileage: next.mileage, updatedAt: now });
+    // Mantém vínculo bidirecional em projectItems.maintenanceIds (sem alterar status ou criar despesa)
+    if (next.projectItemId) {
+      const pReq = os('projectItems').get(next.projectItemId);
+      pReq.onsuccess = () => {
+        const p = pReq.result as ProjectItem | undefined;
+        if (p) {
+          const ids = p.maintenanceIds ?? [];
+          if (!ids.includes(next.id)) {
+            os('projectItems').put({ ...p, maintenanceIds: [...ids, next.id], updatedAt: now });
+          }
         }
       };
     }
   });
 
-  if (isNew) await logActivity(m.vehicleId, `Manutenção registrada: ${m.description || 'serviço'}`, 'wrench', '#/manutencao');
+  if (isNew) {
+    await logActivity(
+      m.vehicleId,
+      `Manutenção ${status === 'planejada' ? 'planejada' : 'registrada'}: ${m.description || m.component || 'serviço'}`,
+      'wrench',
+      `#/manutencao/${next.id}`,
+    );
+  }
   return next;
 }
 
 /** Exclui um registro de manutenção e limpa os vínculos em uma única transação atômica. */
 export async function deleteMaintenance(id: ID): Promise<void> {
   const ref: RefKey = `maintenance:${id}`;
-  await atomic(['maintenance', 'expenses', 'media'], (os) => {
+  await atomic(['maintenance', 'expenses', 'projectItems', 'media'], (os) => {
     const req = os('maintenance').get(id);
     req.onsuccess = () => {
       const m = req.result as MaintenanceRecord | undefined;
@@ -842,6 +909,10 @@ export async function deleteMaintenance(id: ID): Promise<void> {
       txUpdateRecords<Expense>(os('expenses'), 'vehicleId', m.vehicleId, (e) =>
         e.maintenanceId === id ? { ...e, maintenanceId: '', updatedAt: now } : null,
       );
+      txUpdateRecords<ProjectItem>(os('projectItems'), 'vehicleId', m.vehicleId, (p) => {
+        const ids = p.maintenanceIds ?? [];
+        return ids.includes(id) ? { ...p, maintenanceIds: ids.filter((mid) => mid !== id), updatedAt: now } : null;
+      });
       txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', m.vehicleId, (media) =>
         media.refs.includes(ref) ? { ...media, refs: media.refs.filter((r) => r !== ref), updatedAt: now } : null,
       );
@@ -857,10 +928,14 @@ export function newReminder(vehicleId: ID, partial: Partial<Reminder> = {}): Rem
     vehicleId,
     title: '',
     type: 'troca-oleo',
+    component: '',
     intervalKm: null,
     intervalMonths: null,
     lastDate: '',
     lastKm: null,
+    nextDueDate: '',
+    nextDueKm: null,
+    completedAt: '',
     source: 'dono',
     sourceNote: '',
     active: true,

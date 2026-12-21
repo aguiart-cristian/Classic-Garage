@@ -231,19 +231,25 @@ export const PAYMENT_STATUS: Option<PaymentStatus>[] = [
 /* Manutenção ---------------------------------------------------------- */
 
 export const MAINTENANCE_TYPE: Option<MaintenanceType>[] = [
-  { value: 'troca-oleo', label: 'Troca de óleo', icon: 'oil' },
-  { value: 'filtros', label: 'Troca de filtros', icon: 'filter' },
+  { value: 'troca-oleo', label: 'Óleo do motor', icon: 'oil' },
+  { value: 'filtro-oleo', label: 'Filtro de óleo', icon: 'filter' },
+  { value: 'filtro-ar', label: 'Filtro de ar', icon: 'filter' },
+  { value: 'filtro-combustivel', label: 'Filtro de combustível', icon: 'filter' },
+  { value: 'filtro-cabine', label: 'Filtro de cabine (ar interno)', icon: 'filter' },
+  { value: 'filtros', label: 'Filtros (conjunto)', icon: 'filter' },
   { value: 'pneus', label: 'Pneus', icon: 'tire' },
   { value: 'freios', label: 'Freios', icon: 'disc' },
   { value: 'suspensao', label: 'Suspensão', icon: 'spring' },
   { value: 'bateria', label: 'Bateria', icon: 'battery' },
   { value: 'arrefecimento', label: 'Arrefecimento (radiador)', icon: 'thermo' },
+  { value: 'direcao', label: 'Direção', icon: 'steering' },
+  { value: 'ar-condicionado', label: 'Ar-condicionado (se equipado)', icon: 'snow' },
   { value: 'motor', label: 'Motor', icon: 'engine' },
-  { value: 'eletrica', label: 'Elétrica', icon: 'bolt' },
+  { value: 'eletrica', label: 'Sistema elétrico', icon: 'bolt' },
   { value: 'cambio', label: 'Câmbio e embreagem', icon: 'gearshift' },
   { value: 'alinhamento', label: 'Alinhamento e balanceamento', icon: 'target' },
-  { value: 'revisao', label: 'Revisão / inspeção geral', icon: 'check' },
-  { value: 'outro', label: 'Outro serviço', icon: 'dots' },
+  { value: 'revisao', label: 'Manutenção geral / revisão', icon: 'check' },
+  { value: 'outro', label: 'Outro componente / serviço', icon: 'dots' },
 ];
 
 export const REMINDER_SOURCE: Option<ReminderSource>[] = [

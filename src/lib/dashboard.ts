@@ -13,7 +13,8 @@ import {
   UPGRADE_TYPES,
   WISH_STATUSES,
 } from '../data/options';
-import { addMonths, daysBetween, parseISODate, pct, sumCents, todayISO } from './utils';
+import { evaluateReminder, sortEvaluatedReminders, type EvaluatedReminder, type ReminderDueStatus } from './project-maintenance';
+import { pct, sumCents, todayISO } from './utils';
 import type {
   Activity,
   AppSettings,
@@ -71,16 +72,7 @@ export interface ProjectSummary {
   topPending: ProjectItem[];
 }
 
-export type ReminderDueStatus = 'atrasado' | 'proximo' | 'em-dia' | 'sem-base';
-
-export interface EvaluatedReminder {
-  reminder: Reminder;
-  status: ReminderDueStatus;
-  nextDate: string | null;
-  daysLeft: number | null;
-  nextKm: number | null;
-  kmLeft: number | null;
-}
+export type { EvaluatedReminder, ReminderDueStatus };
 
 export interface MaintenanceSummary {
   activeCount: number;
@@ -284,59 +276,10 @@ function evaluateReminders(
   settings: AppSettings,
   todayStr: string,
 ): MaintenanceSummary {
-  const todayDate = parseISODate(todayStr) ?? new Date();
   const active = reminders.filter((r) => r.active);
-  const items: EvaluatedReminder[] = active.map((reminder) => {
-    let nextDate: string | null = null;
-    let daysLeft: number | null = null;
-    let nextKm: number | null = null;
-    let kmLeft: number | null = null;
-
-    if (reminder.intervalMonths && reminder.intervalMonths > 0 && reminder.lastDate) {
-      const computed = addMonths(reminder.lastDate, reminder.intervalMonths);
-      if (computed) {
-        nextDate = computed;
-        const nextD = parseISODate(computed);
-        if (nextD) daysLeft = daysBetween(todayDate, nextD);
-      }
-    }
-
-    if (reminder.intervalKm && reminder.intervalKm > 0 && reminder.lastKm !== null && currentKm !== null) {
-      nextKm = reminder.lastKm + reminder.intervalKm;
-      kmLeft = nextKm - currentKm;
-    }
-
-    let status: ReminderDueStatus = 'sem-base';
-    if (daysLeft === null && kmLeft === null) {
-      status = 'sem-base';
-    } else if ((daysLeft !== null && daysLeft < 0) || (kmLeft !== null && kmLeft < 0)) {
-      status = 'atrasado';
-    } else if (
-      (daysLeft !== null && daysLeft <= settings.reminderLeadDays) ||
-      (kmLeft !== null && kmLeft <= settings.reminderLeadKm)
-    ) {
-      status = 'proximo';
-    } else {
-      status = 'em-dia';
-    }
-
-    return { reminder, status, nextDate, daysLeft, nextKm, kmLeft };
-  });
-
-  const statusOrder: Record<ReminderDueStatus, number> = {
-    atrasado: 0,
-    proximo: 1,
-    'em-dia': 2,
-    'sem-base': 3,
-  };
-
-  items.sort((a, b) => {
-    if (statusOrder[a.status] !== statusOrder[b.status]) return statusOrder[a.status] - statusOrder[b.status];
-    const ad = a.daysLeft ?? Number.POSITIVE_INFINITY;
-    const bd = b.daysLeft ?? Number.POSITIVE_INFINITY;
-    if (ad !== bd) return ad - bd;
-    return (a.kmLeft ?? Number.POSITIVE_INFINITY) - (b.kmLeft ?? Number.POSITIVE_INFINITY);
-  });
+  const items = sortEvaluatedReminders(
+    active.map((r) => evaluateReminder(r, currentKm, settings, todayStr)),
+  );
 
   return {
     activeCount: active.length,

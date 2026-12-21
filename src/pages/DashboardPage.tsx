@@ -327,7 +327,7 @@ export function DashboardPage() {
               </div>
               <div class="item-list">
                 {metrics.project.topPending.map((task) => (
-                  <div class="item-row" key={task.id}>
+                  <a class="item-row item-row-link" href={`#/projeto/${task.id}`} key={task.id}>
                     <div class="item-row-main">
                       <div class="item-row-title">{task.title}</div>
                       <div class="item-row-sub">
@@ -337,8 +337,9 @@ export function DashboardPage() {
                     </div>
                     <div class="item-row-end">
                       <OptionBadge options={PRIORITY} value={task.priority} />
+                      <Icon name="right" size={15} class="muted" />
                     </div>
-                  </div>
+                  </a>
                 ))}
               </div>
             </>
@@ -364,7 +365,7 @@ export function DashboardPage() {
           ) : (
             <div class="item-list">
               {metrics.maintenance.items.map(({ reminder, status, nextDate, daysLeft, nextKm, kmLeft }) => (
-                <div class="item-row" key={reminder.id}>
+                <a class="item-row item-row-link" href="#/manutencao?tab=lembretes" key={reminder.id}>
                   <div class="item-row-main">
                     <div class="item-row-title">{reminder.title}</div>
                     <div class="item-row-sub tabular">
@@ -377,7 +378,7 @@ export function DashboardPage() {
                   <div class="item-row-end">
                     <Badge tone={reminderTone(status)}>{reminderLabel(status)}</Badge>
                   </div>
-                </div>
+                </a>
               ))}
             </div>
           )}

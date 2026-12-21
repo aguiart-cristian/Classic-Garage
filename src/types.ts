@@ -178,6 +178,10 @@ export interface ProjectItem extends BaseRecord {
   dependsOn: ID[];
   inspectionItemIds: ID[];
   recommendationIds: ID[];
+  maintenanceIds?: ID[];
+  parentId?: ID | '';
+  supplier?: string;
+  links?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -315,12 +319,18 @@ export interface Expense extends BaseRecord {
 
 export type MaintenanceType =
   | 'troca-oleo'
+  | 'filtro-oleo'
+  | 'filtro-ar'
+  | 'filtro-combustivel'
+  | 'filtro-cabine'
   | 'filtros'
   | 'pneus'
   | 'freios'
   | 'suspensao'
   | 'bateria'
   | 'arrefecimento'
+  | 'direcao'
+  | 'ar-condicionado'
   | 'motor'
   | 'eletrica'
   | 'cambio'
@@ -328,8 +338,12 @@ export type MaintenanceType =
   | 'revisao'
   | 'outro';
 
+export type MaintenanceStatus = 'concluida' | 'planejada';
+
 export interface MaintenanceRecord extends BaseRecord {
   type: MaintenanceType;
+  component?: string;
+  status?: MaintenanceStatus;
   date: ISODate;
   mileage: number | null;
   description: string;
@@ -338,8 +352,12 @@ export interface MaintenanceRecord extends BaseRecord {
   laborCost: Cents | null;
   totalCost: Cents | null;
   provider: string;
+  responsible?: string;
+  warranty?: string;
   notes: string;
   reminderId: ID | '';
+  inspectionItemId?: ID | '';
+  projectItemId?: ID | '';
 }
 
 export type ReminderSource = 'dono' | 'fabricante' | 'mecanico';
@@ -347,10 +365,15 @@ export type ReminderSource = 'dono' | 'fabricante' | 'mecanico';
 export interface Reminder extends BaseRecord {
   title: string;
   type: MaintenanceType;
+  component?: string;
   intervalKm: number | null;
   intervalMonths: number | null;
   lastDate: ISODate | '';
   lastKm: number | null;
+  /** Data/km alvo manual (usado quando o dono reagenda o lembrete). */
+  nextDueDate?: ISODate | '';
+  nextDueKm?: number | null;
+  completedAt?: ISODate | '';
   source: ReminderSource;
   sourceNote: string;
   active: boolean;

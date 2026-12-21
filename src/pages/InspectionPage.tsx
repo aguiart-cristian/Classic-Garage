@@ -816,7 +816,15 @@ function InspectionItemDetail({
         </form>
 
         <div class="stack">
-          <Card title="Tarefas relacionadas" icon="roadmap">
+          <Card
+            title="Tarefas relacionadas"
+            icon="roadmap"
+            actions={
+              <a class="btn btn-secondary btn-sm" href={`#/projeto/novo?fromInspection=${item.id}`}>
+                <Icon name="plus" size={14} /> Criar tarefa
+              </a>
+            }
+          >
             {relatedProjects.length === 0 ? (
               <p class="muted">
                 Nenhuma tarefa do módulo Meu projeto vinculada a este item ainda.
@@ -824,13 +832,13 @@ function InspectionItemDetail({
             ) : (
               <div class="item-list">
                 {relatedProjects.map((p) => (
-                  <div class="item-row" key={p.id}>
+                  <a class="item-row item-row-link" href={`#/projeto/${p.id}`} key={p.id}>
                     <div class="item-row-main">
                       <div class="item-row-title">{p.title}</div>
                       <div class="item-row-sub">{labelOf(PROJECT_STATUS, p.status)}</div>
                     </div>
                     <OptionBadge options={PRIORITY} value={p.priority} />
-                  </div>
+                  </a>
                 ))}
               </div>
             )}
