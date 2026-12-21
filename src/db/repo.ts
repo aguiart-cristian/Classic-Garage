@@ -45,6 +45,7 @@ import type {
   Reminder,
   Vehicle,
   AIAnalysis,
+  AnalysisDossierRecord,
   ChatThread,
   RefKey,
 } from '../types';
@@ -1683,4 +1684,54 @@ export async function saveMediaComparison(c: MediaComparison): Promise<MediaComp
 
 export async function deleteMediaComparison(id: ID): Promise<void> {
   await deleteOne('mediaComparisons', id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Central de Análises (configurações e histórico de dossiês .md)      */
+/* ------------------------------------------------------------------ */
+
+export function newAnalysisDossier(
+  vehicleId: ID,
+  partial: Pick<AnalysisDossierRecord, 'title' | 'generatedDate' | 'filename' | 'config' | 'charCount' | 'mediaCount'>,
+): AnalysisDossierRecord {
+  const now = nowISO();
+  return {
+    id: uid(),
+    vehicleId,
+    title: partial.title,
+    generatedDate: partial.generatedDate,
+    filename: partial.filename,
+    config: {
+      ...partial.config,
+      // Garante que identificadores sensíveis nunca fiquem marcados ao salvar por descuido?
+      // Preserva a configuração do usuário explicitamente, apenas valida valores monetários abaixo.
+      selectedMediaIds: [...partial.config.selectedMediaIds],
+      categories: [...partial.config.categories],
+      priorities: [...partial.config.priorities],
+    },
+    charCount: partial.charCount,
+    mediaCount: partial.mediaCount,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export async function saveAnalysisDossier(rec: AnalysisDossierRecord): Promise<AnalysisDossierRecord> {
+  const next: AnalysisDossierRecord = {
+    ...rec,
+    title: rec.title.trim() || 'Análise',
+    config: {
+      ...rec.config,
+      budgetMax: assertCents(rec.config.budgetMax, 'Orçamento máximo'),
+      budgetMin: assertCents(rec.config.budgetMin, 'Orçamento mínimo'),
+    },
+    updatedAt: nowISO(),
+  };
+  await putOne('analysisDossiers', next);
+  await logActivity(rec.vehicleId, `Dossiê salvo na Central de Análises: "${next.title}"`, 'doc', '#/analises');
+  return next;
+}
+
+export async function deleteAnalysisDossier(id: ID): Promise<void> {
+  await deleteOne('analysisDossiers', id);
 }

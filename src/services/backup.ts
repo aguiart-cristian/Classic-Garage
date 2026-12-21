@@ -323,6 +323,12 @@ function validateCentsFields(
     check(record.creditLimit, 'creditLimit', true);
   } else if (storeName === 'financeRecurring') {
     check(record.amount, 'amount', true);
+  } else if (storeName === 'analysisDossiers') {
+    if (record.config && typeof record.config === 'object') {
+      const cfg = record.config as Record<string, unknown>;
+      check(cfg.budgetMax, 'config.budgetMax');
+      check(cfg.budgetMin, 'config.budgetMin');
+    }
   }
 }
 

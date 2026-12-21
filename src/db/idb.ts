@@ -8,7 +8,7 @@ import { MONEY_STORES, convertRecordMoneyToCents } from './migrations';
 import type { SchemaMeta } from '../types';
 
 export const DB_NAME = 'classic-garage';
-export const DB_VERSION = 5;
+export const DB_VERSION = 6;
 
 export const STORES = [
   'meta',
@@ -34,6 +34,7 @@ export const STORES = [
   'mediaThumbs',
   'mediaComparisons',
   'analyses',
+  'analysisDossiers',
   'chats',
   'activity',
 ] as const;
@@ -60,6 +61,7 @@ export const VEHICLE_STORES: StoreName[] = [
   'media',
   'mediaComparisons',
   'analyses',
+  'analysisDossiers',
   'chats',
   'activity',
 ];
@@ -176,6 +178,28 @@ function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
         const s = db.createObjectStore(name, { keyPath: 'id' });
         s.createIndex('vehicleId', 'vehicleId', { unique: false });
       }
+    }
+    const metaStore = tx.objectStore('meta');
+    const getMeta = metaStore.get('schema');
+    getMeta.onsuccess = () => {
+      const prev = getMeta.result as SchemaMeta | undefined;
+      metaStore.put({
+        key: 'schema',
+        version: DB_VERSION,
+        moneyUnit: 'cents',
+        migratedFrom: prev ? prev.migratedFrom : oldVersion,
+        migratedAt: new Date().toISOString(),
+        convertedRecords: prev?.convertedRecords ?? 0,
+        warnings: prev?.warnings ?? [],
+      } satisfies SchemaMeta);
+    };
+  }
+
+  if (oldVersion < 6) {
+    // v6: adiciona configurações e histórico da Central de Análises (dossiês Markdown).
+    if (!db.objectStoreNames.contains('analysisDossiers')) {
+      const s = db.createObjectStore('analysisDossiers', { keyPath: 'id' });
+      s.createIndex('vehicleId', 'vehicleId', { unique: false });
     }
     const metaStore = tx.objectStore('meta');
     const getMeta = metaStore.get('schema');

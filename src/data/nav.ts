@@ -93,6 +93,15 @@ export const NAV_ITEMS: NavItem[] = [
     description: 'Relatórios completos do projeto e exportação para impressão/PDF.',
   },
   {
+    id: 'analises',
+    path: '/analises',
+    label: 'Central de Análises',
+    shortLabel: 'Análises',
+    icon: 'sparkle',
+    section: 'sistema',
+    description: 'Gere dossiês em Markdown (.md) prontos para análise em IAs externas, 100% offline.',
+  },
+  {
     id: 'assistente',
     path: '/assistente',
     label: 'Assistente IA',

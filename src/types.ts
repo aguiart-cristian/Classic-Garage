@@ -565,6 +565,86 @@ export interface MediaBlob {
 }
 
 /* ------------------------------------------------------------------ */
+/* Central de Análises (Dossiê Markdown)                               */
+/* ------------------------------------------------------------------ */
+
+export type AnalysisDossierCategory =
+  | 'mecanica-manutencao'
+  | 'personalizacao'
+  | 'audio-tecnologia'
+  | 'desempenho-dirigibilidade'
+  | 'produtos-acessorios'
+  | 'projetos-melhorias'
+  | 'completa';
+
+export type AnalysisObjective =
+  | 'resolver-problema'
+  | 'melhorar-recurso'
+  | 'personalizar'
+  | 'planejar-futuro'
+  | 'comparar-alternativas'
+  | 'avaliacao-completa';
+
+export type AnalysisBudgetMode = 'nao-definido' | 'maximo' | 'faixa';
+
+export type AnalysisPriorityKey =
+  | 'seguranca'
+  | 'confiabilidade'
+  | 'manutencao'
+  | 'conforto'
+  | 'tecnologia'
+  | 'aparencia'
+  | 'desempenho'
+  | 'custo-beneficio';
+
+export type AnalysisStyleKey =
+  | 'original'
+  | 'discreto'
+  | 'esportivo'
+  | 'moderno'
+  | 'personalizado'
+  | 'sem-preferencia';
+
+export type AnalysisPartsPref = 'originais' | 'paralelas-qualidade' | 'comparar-ambas';
+export type AnalysisInstallPref = 'profissional' | 'faca-voce-mesmo' | 'comparar-ambas';
+export type AnalysisDepth = 'concisa' | 'detalhada' | 'abrangente';
+
+export interface AnalysisDossierConfig {
+  title: string;
+  categories: AnalysisDossierCategory[];
+  objective: AnalysisObjective;
+  budgetMode: AnalysisBudgetMode;
+  budgetMax: Cents | null;
+  budgetMin: Cents | null;
+  budgetIncludesLabor: boolean;
+  priorities: AnalysisPriorityKey[];
+  style: AnalysisStyleKey;
+  partsPreference: AnalysisPartsPref;
+  installPreference: AnalysisInstallPref;
+  depth: AnalysisDepth;
+  internetResearch: boolean;
+  additionalInstructions: string;
+  // Privacidade financeira explícita
+  includeBudget: boolean;
+  includeProjectCosts: boolean;
+  includeMaintenanceCosts: boolean;
+  includeProductPrices: boolean;
+  // Privacidade de identificadores (sempre FALSE por padrão)
+  includeSensitiveVehicleIds: boolean;
+  // Referências opcionais da galeria (nunca duplica Blobs)
+  selectedMediaIds: ID[];
+}
+
+export interface AnalysisDossierRecord extends BaseRecord {
+  title: string;
+  generatedDate: ISODate;
+  filename: string;
+  config: AnalysisDossierConfig;
+  charCount: number;
+  mediaCount: number;
+}
+
+/* ------------------------------------------------------------------ */
 /* IA                                                                  */
 /* ------------------------------------------------------------------ */
 

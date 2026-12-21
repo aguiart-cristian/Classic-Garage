@@ -3496,3 +3496,68 @@ a.btn:hover {
 .pwa-update-wrap {
   margin-bottom: 14px;
 }
+
+/* Central de Análises (Dossiê Markdown) */
+.dossier-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 0.85fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.dossier-cat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.dossier-pre {
+  margin: 0;
+  padding: 16px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 70vh;
+  overflow: auto;
+}
+
+.dossier-hist-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  flex-wrap: wrap;
+}
+
+.dossier-hist-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dossier-hist-main strong {
+  font-size: 13px;
+}
+
+.dossier-hist-main small {
+  font-size: 11px;
+  word-break: break-all;
+}
+
+@media (max-width: 960px) {
+  .dossier-layout {
+    grid-template-columns: 1fr;
+  }
+}
