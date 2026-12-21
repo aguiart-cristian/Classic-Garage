@@ -8,7 +8,7 @@ import { MONEY_STORES, convertRecordMoneyToCents } from './migrations';
 import type { SchemaMeta } from '../types';
 
 export const DB_NAME = 'classic-garage';
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
 export const STORES = [
   'meta',
@@ -20,6 +20,11 @@ export const STORES = [
   'recommendations',
   'purchases',
   'expenses',
+  'financeAccounts',
+  'financeCategories',
+  'creditCards',
+  'creditInvoices',
+  'financeRecurring',
   'maintenance',
   'reminders',
   'media',
@@ -40,6 +45,11 @@ export const VEHICLE_STORES: StoreName[] = [
   'recommendations',
   'purchases',
   'expenses',
+  'financeAccounts',
+  'financeCategories',
+  'creditCards',
+  'creditInvoices',
+  'financeRecurring',
   'maintenance',
   'reminders',
   'media',
@@ -126,6 +136,37 @@ function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
         cursor.continue();
       };
     }
+  }
+
+  if (oldVersion < 3) {
+    // v3: adiciona tabelas do módulo financeiro completo de forma não destrutiva.
+    const financeStores: StoreName[] = [
+      'financeAccounts',
+      'financeCategories',
+      'creditCards',
+      'creditInvoices',
+      'financeRecurring',
+    ];
+    for (const name of financeStores) {
+      if (!db.objectStoreNames.contains(name)) {
+        const s = db.createObjectStore(name, { keyPath: 'id' });
+        s.createIndex('vehicleId', 'vehicleId', { unique: false });
+      }
+    }
+    const metaStore = tx.objectStore('meta');
+    const getMeta = metaStore.get('schema');
+    getMeta.onsuccess = () => {
+      const prev = getMeta.result as SchemaMeta | undefined;
+      metaStore.put({
+        key: 'schema',
+        version: DB_VERSION,
+        moneyUnit: 'cents',
+        migratedFrom: prev ? prev.migratedFrom : oldVersion,
+        migratedAt: new Date().toISOString(),
+        convertedRecords: prev?.convertedRecords ?? 0,
+        warnings: prev?.warnings ?? [],
+      } satisfies SchemaMeta);
+    };
   }
 }
 

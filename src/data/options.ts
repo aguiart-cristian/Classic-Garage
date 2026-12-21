@@ -223,9 +223,25 @@ export const EXPENSE_CATEGORY: Option<ExpenseCategory>[] = [
 
 export const PAYMENT_STATUS: Option<PaymentStatus>[] = [
   { value: 'pago', label: 'Pago', tone: 'success' },
+  { value: 'parcial', label: 'Parcialmente pago', tone: 'info' },
   { value: 'pendente', label: 'Pendente', tone: 'warning' },
   { value: 'parcelado', label: 'Parcelado (em andamento)', tone: 'info' },
   { value: 'orcamento', label: 'Orçamento (ainda não gasto)', tone: 'muted' },
+];
+
+export const ACCOUNT_TYPES: Option<'corrente' | 'dinheiro' | 'poupanca' | 'investimento'>[] = [
+  { value: 'corrente', label: 'Conta corrente / banco', icon: 'money' },
+  { value: 'dinheiro', label: 'Carteira / dinheiro', icon: 'money' },
+  { value: 'poupanca', label: 'Poupança / reserva', icon: 'shield' },
+  { value: 'investimento', label: 'Investimentos', icon: 'chart' },
+];
+
+export const OPERATION_KINDS: Option<'expense' | 'income' | 'transfer' | 'adjustment' | 'card-payment'>[] = [
+  { value: 'expense', label: 'Despesa', tone: 'danger' },
+  { value: 'income', label: 'Receita', tone: 'success' },
+  { value: 'transfer', label: 'Transferência', tone: 'info' },
+  { value: 'adjustment', label: 'Ajuste de saldo', tone: 'warning' },
+  { value: 'card-payment', label: 'Pagamento de fatura', tone: 'purple' },
 ];
 
 /* Manutenção ---------------------------------------------------------- */

@@ -13,6 +13,7 @@ import {
   UPGRADE_TYPES,
   WISH_STATUSES,
 } from '../data/options';
+import { computeFinancialSummary, type CategorySpend, type FinancialSummary } from './finance';
 import { evaluateReminder, sortEvaluatedReminders, type EvaluatedReminder, type ReminderDueStatus } from './project-maintenance';
 import { pct, sumCents, todayISO } from './utils';
 import type {
@@ -83,26 +84,8 @@ export interface MaintenanceSummary {
   items: EvaluatedReminder[];
 }
 
-export interface CategorySpend {
-  category: ExpenseCategory;
-  totalCents: Cents;
-  sharePct: number;
-}
-
-export interface FinanceSummary {
-  count: number;
-  paidCents: Cents;
-  pendingCents: Cents;
-  installmentCents: Cents;
-  quotedCents: Cents;
-  committedCents: Cents;
-  monthPaidCents: Cents;
-  budgetTotalCents: Cents | null;
-  budgetMonthlyCents: Cents | null;
-  budgetTotalPct: number | null;
-  budgetMonthlyPct: number | null;
-  byCategory: CategorySpend[];
-}
+export type { CategorySpend };
+export type FinanceSummary = FinancialSummary;
 
 export interface VehicleCompleteness {
   filled: number;
@@ -291,56 +274,8 @@ function evaluateReminders(
   };
 }
 
-function computeFinance(expenses: Expense[], settings: AppSettings, todayStr: string): FinanceSummary {
-  const monthPrefix = todayStr.slice(0, 7);
-  const paidExpenses = expenses.filter((e) => e.paymentStatus === 'pago');
-  const pendingExpenses = expenses.filter((e) => e.paymentStatus === 'pendente');
-  const installmentExpenses = expenses.filter((e) => e.paymentStatus === 'parcelado');
-  const quotedExpenses = expenses.filter((e) => e.paymentStatus === 'orcamento');
-
-  const paidCents = sumCents(paidExpenses.map((e) => e.amount));
-  const pendingCents = sumCents(pendingExpenses.map((e) => e.amount));
-  const installmentCents = sumCents(installmentExpenses.map((e) => e.amount));
-  const quotedCents = sumCents(quotedExpenses.map((e) => e.amount));
-  const committedCents = sumCents([paidCents, pendingCents, installmentCents]);
-
-  const monthPaidCents = sumCents(
-    paidExpenses.filter((e) => e.date.startsWith(monthPrefix)).map((e) => e.amount),
-  );
-
-  const byCatMap = new Map<ExpenseCategory, Cents[]>();
-  for (const e of expenses) {
-    if (e.paymentStatus === 'orcamento') continue;
-    const list = byCatMap.get(e.category) ?? [];
-    list.push(e.amount);
-    byCatMap.set(e.category, list);
-  }
-
-  const byCategory: CategorySpend[] = [...byCatMap.entries()]
-    .map(([category, amounts]) => {
-      const totalCents = sumCents(amounts);
-      return { category, totalCents, sharePct: pct(totalCents, committedCents) };
-    })
-    .sort((a, b) => b.totalCents - a.totalCents)
-    .slice(0, 5);
-
-  const budgetTotalCents = settings.budgetTotal;
-  const budgetMonthlyCents = settings.budgetMonthly;
-
-  return {
-    count: expenses.length,
-    paidCents,
-    pendingCents,
-    installmentCents,
-    quotedCents,
-    committedCents,
-    monthPaidCents,
-    budgetTotalCents,
-    budgetMonthlyCents,
-    budgetTotalPct: budgetTotalCents && budgetTotalCents > 0 ? pct(committedCents, budgetTotalCents) : null,
-    budgetMonthlyPct: budgetMonthlyCents && budgetMonthlyCents > 0 ? pct(monthPaidCents, budgetMonthlyCents) : null,
-    byCategory,
-  };
+function computeFinance(expenses: Expense[], settings: AppSettings, todayStr: string): FinancialSummary {
+  return computeFinancialSummary(expenses, settings, todayStr);
 }
 
 export function computeDashboardMetrics(input: DashboardInput): DashboardMetrics {

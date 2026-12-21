@@ -8,6 +8,7 @@ import { ensureInitialData, getSettings, listVehicles } from './db/repo';
 import { computeDashboardMetrics } from './lib/dashboard';
 import { formatBRL, formatNumber } from './lib/utils';
 import { DashboardPage } from './pages/DashboardPage';
+import { FinancePage } from './pages/FinancePage';
 import { InspectionPage } from './pages/InspectionPage';
 import { MaintenancePage } from './pages/MaintenancePage';
 import { ProjectPage } from './pages/ProjectPage';
@@ -219,6 +220,8 @@ function Workspace() {
     content = <ProjectPage routeParts={route.parts} query={route.query} />;
   } else if (activeNav.id === 'manutencao') {
     content = <MaintenancePage routeParts={route.parts} query={route.query} />;
+  } else if (activeNav.id === 'financeiro') {
+    content = <FinancePage query={route.query} />;
   } else if (activeNav.id === 'configuracoes') {
     content = <SettingsPage />;
   } else {

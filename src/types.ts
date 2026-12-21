@@ -297,20 +297,101 @@ export type ExpenseCategory =
   | 'documentacao'
   | 'outros';
 
-export type PaymentStatus = 'pago' | 'pendente' | 'parcelado' | 'orcamento';
+export type PaymentStatus = 'pago' | 'pendente' | 'parcial' | 'parcelado' | 'orcamento';
+export type OperationKind = 'expense' | 'income' | 'transfer' | 'adjustment' | 'card-payment';
 
+export type FinanceAccountType = 'corrente' | 'dinheiro' | 'poupanca' | 'investimento';
+
+export interface FinanceAccount extends BaseRecord {
+  name: string;
+  type: FinanceAccountType;
+  institution: string;
+  description: string;
+  color: string;
+  openingBalance: Cents;
+  archived: boolean;
+}
+
+export interface FinanceCategory extends BaseRecord {
+  name: string;
+  kind: 'despesa' | 'receita';
+  color: string;
+  icon: string;
+  budgetMonthly: Cents | null;
+  archived: boolean;
+}
+
+export interface CreditCard extends BaseRecord {
+  name: string;
+  issuer: string;
+  /** Somente os 4 últimos dígitos (opcional). Nunca armazenar número completo ou CVV. */
+  lastFour: string;
+  creditLimit: Cents;
+  closingDay: number;
+  dueDay: number;
+  accountId: ID | '';
+  color: string;
+  archived: boolean;
+}
+
+export interface CreditInvoice extends BaseRecord {
+  cardId: ID;
+  month: string; // 'AAAA-MM'
+  closingDate: ISODate;
+  dueDate: ISODate;
+  notes: string;
+}
+
+export type RecurringFrequency = 'mensal' | 'semanal' | 'anual';
+
+export interface RecurringOperation extends BaseRecord {
+  description: string;
+  kind: 'expense' | 'income';
+  amount: Cents;
+  accountId: ID | '';
+  category: ExpenseCategory;
+  categoryId: ID | '';
+  frequency: RecurringFrequency;
+  nextDate: ISODate;
+  lastGeneratedDate: ISODate | '';
+  active: boolean;
+  notes: string;
+}
+
+/**
+ * Lançamento financeiro canônico (único livro-razão).
+ * Compatível com registros v1/v2 de despesas (campos novos são opcionais).
+ * `amount` é sempre em centavos inteiros de BRL (pode ser negativo apenas em `adjustment`).
+ */
 export interface Expense extends BaseRecord {
+  kind?: OperationKind;
   description: string;
   category: ExpenseCategory;
+  categoryId?: ID | '';
+  accountId?: ID | '';
+  /** Conta de destino quando `kind === 'transfer'`. */
+  toAccountId?: ID | '';
+  transferId?: ID | '';
   date: ISODate;
+  dueDate?: ISODate | '';
+  paidDate?: ISODate | '';
   amount: Cents;
+  /** Valor já pago quando `paymentStatus === 'parcial'`. */
+  paidAmount?: Cents | null;
   paymentStatus: PaymentStatus;
   installments: number | null;
+  installmentNumber?: number | null;
+  installmentGroupId?: ID | '';
+  cardId?: ID | '';
+  invoiceMonth?: string;
+  isCardPurchase?: boolean;
+  recurringId?: ID | '';
   store: string;
   notes: string;
   projectItemId: ID | '';
   purchaseId: ID | '';
   maintenanceId: ID | '';
+  inspectionItemId?: ID | '';
 }
 
 /* ------------------------------------------------------------------ */

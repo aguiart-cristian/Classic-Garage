@@ -281,8 +281,10 @@ function validateCentsFields(
       });
     }
   } else if (storeName === 'purchases') check(record.price, 'price');
-  else if (storeName === 'expenses') check(record.amount, 'amount', true);
-  else if (storeName === 'maintenance') {
+  else if (storeName === 'expenses') {
+    check(record.amount, 'amount', true, record.kind === 'adjustment');
+    check(record.paidAmount, 'paidAmount');
+  } else if (storeName === 'maintenance') {
     check(record.partsCost, 'partsCost');
     check(record.laborCost, 'laborCost');
     check(record.totalCost, 'totalCost');

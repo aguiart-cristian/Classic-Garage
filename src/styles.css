@@ -2509,3 +2509,42 @@ a.btn:hover {
   display: flex;
   align-items: center;
 }
+
+/* Financeiro */
+.op-row-btn {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+.op-row-btn:hover .insp-item-title {
+  color: var(--accent);
+}
+.text-success {
+  color: var(--success);
+}
+.text-danger {
+  color: var(--danger);
+}
+.color-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.color-input {
+  width: 60px;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  padding: 2px;
+  cursor: pointer;
+}
+.acct-balance {
+  font-size: 22px;
+  font-weight: 700;
+  margin-top: 2px;
+}
