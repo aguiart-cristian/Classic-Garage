@@ -1,6 +1,7 @@
 import { useMemo } from 'preact/hooks';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { PlaceholderPage, type PlaceholderSpec } from './components/PlaceholderPage';
 import { EmptyState, ErrorState, LoadingState } from './components/ui';
 import { findNavByPath } from './data/nav';
@@ -247,6 +248,7 @@ function Workspace() {
       pageSubtitle={pageSubtitle}
       overdueRemindersCount={overdueCount}
     >
+      <PWAUpdateBanner />
       <ErrorBoundary>{content}</ErrorBoundary>
     </AppShell>
   );

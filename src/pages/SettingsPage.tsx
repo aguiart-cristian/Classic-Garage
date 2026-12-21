@@ -14,6 +14,14 @@ import {
   storageLevel,
   type StorageInfo,
 } from '../services/media';
+import { getInstallInstructions } from '../lib/pwa';
+import {
+  applyUpdate,
+  checkForUpdates,
+  getPWAState,
+  promptInstall,
+  subscribePWAState,
+} from '../services/pwa';
 import { useApp } from '../state/hooks';
 import type { AppSettings } from '../types';
 import {
@@ -61,6 +69,39 @@ export function SettingsPage() {
   const [restoring, setRestoring] = useState(false);
   const [restoreResult, setRestoreResult] = useState<RestoreResult | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+
+  // PWA (instalação, offline e atualizações)
+  const [pwa, setPwa] = useState(getPWAState);
+  const [updateMsg, setUpdateMsg] = useState<{ tone: 'success' | 'info' | 'warning' | 'danger'; text: string } | null>(null);
+  const [installMsg, setInstallMsg] = useState<{ tone: 'success' | 'info' | 'warning'; text: string } | null>(null);
+
+  useEffect(() => subscribePWAState(setPwa), []);
+
+  async function handleInstallApp() {
+    setInstallMsg(null);
+    const outcome = await promptInstall();
+    if (outcome === 'accepted') {
+      setInstallMsg({ tone: 'success', text: 'Instalação solicitada com sucesso. O ícone será adicionado ao seu dispositivo.' });
+    } else if (outcome === 'dismissed') {
+      setInstallMsg({ tone: 'info', text: 'Instalação cancelada. Você pode instalar mais tarde pelo menu do navegador.' });
+    } else {
+      setInstallMsg({ tone: 'warning', text: 'Este navegador não disponibilizou o botão automático de instalação. Siga as instruções manuais abaixo.' });
+    }
+  }
+
+  async function handleCheckUpdates() {
+    setUpdateMsg(null);
+    const res = await checkForUpdates();
+    if (res === 'update-found') {
+      setUpdateMsg({ tone: 'info', text: 'Nova versão encontrada e pronta para ser aplicada quando você confirmar.' });
+    } else if (res === 'up-to-date') {
+      setUpdateMsg({ tone: 'success', text: 'Você já está usando a versão mais recente armazenada neste dispositivo.' });
+    } else if (res === 'unsupported') {
+      setUpdateMsg({ tone: 'warning', text: 'Verificação automática indisponível neste navegador ou fora do modo de produção.' });
+    } else {
+      setUpdateMsg({ tone: 'danger', text: 'Não foi possível verificar atualizações agora. Verifique sua conexão.' });
+    }
+  }
 
   async function refreshStorage() {
     const info = await storageEstimate();
@@ -454,7 +495,104 @@ export function SettingsPage() {
           </Alert>
         </Card>
 
-        {/* 4. Aparência */}
+        {/* 4. Aplicativo e modo offline (PWA) */}
+        <Card
+          title="Aplicativo e modo offline (PWA)"
+          subtitle="Instale o Classic Garage no dispositivo e gerencie atualizações seguras sem perder seus dados."
+          icon="phone"
+          actions={
+            pwa.installed ? (
+              <Badge tone="success">Instalado</Badge>
+            ) : pwa.swStatus === 'active' ? (
+              <Badge tone="accent">Offline pronto</Badge>
+            ) : pwa.swStatus === 'update-ready' ? (
+              <Badge tone="warning">Atualização pronta</Badge>
+            ) : pwa.swStatus === 'unsupported' ? (
+              <Badge tone="muted">SW não suportado</Badge>
+            ) : (
+              <Badge tone="neutral">Navegador</Badge>
+            )
+          }
+        >
+          <KeyValue
+            items={[
+              [
+                'Status de instalação',
+                pwa.installed
+                  ? 'Em execução como aplicativo instalado'
+                  : pwa.canPromptInstall
+                    ? 'Disponível para instalação neste navegador'
+                    : 'Uso pelo navegador (instalação manual quando suportada)',
+              ],
+              [
+                'Service Worker / offline',
+                pwa.swStatus === 'active'
+                  ? 'Ativo — shell e ativos estáticos em cache'
+                  : pwa.swStatus === 'update-ready'
+                    ? 'Nova versão aguardando sua confirmação'
+                    : pwa.swStatus === 'registering'
+                      ? 'Registrando cache offline…'
+                      : pwa.swStatus === 'error'
+                        ? `Falha: ${pwa.swError || 'erro ao registrar'}`
+                        : pwa.swStatus === 'unsupported'
+                          ? 'Não suportado por este navegador'
+                          : 'Aguardando registro',
+              ],
+            ]}
+          />
+
+          <div class="row-wrap mt">
+            {!pwa.installed && pwa.canPromptInstall && (
+              <Button variant="primary" icon="download" onClick={handleInstallApp}>
+                Instalar Classic Garage
+              </Button>
+            )}
+            {pwa.updateReady && (
+              <Button variant="primary" icon="refresh" onClick={() => applyUpdate()}>
+                Aplicar atualização agora
+              </Button>
+            )}
+            {pwa.swSupported && (
+              <Button
+                variant="secondary"
+                icon="refresh"
+                loading={pwa.checkingUpdate}
+                onClick={handleCheckUpdates}
+              >
+                Verificar atualizações
+              </Button>
+            )}
+          </div>
+
+          {installMsg && (
+            <Alert tone={installMsg.tone} class="mt-sm">
+              {installMsg.text}
+            </Alert>
+          )}
+          {updateMsg && (
+            <Alert tone={updateMsg.tone} class="mt-sm">
+              {updateMsg.text}
+            </Alert>
+          )}
+
+          {!pwa.installed && !pwa.canPromptInstall && (
+            <div class="backup-preview mt">
+              <strong>{getInstallInstructions(pwa.platform).title}</strong>
+              <ol class="backup-list mt-sm">
+                {getInstallInstructions(pwa.platform).steps.map((step, i) => (
+                  <li key={i}>{step}</li>
+                ))}
+              </ol>
+              <p class="field-hint mt-sm">{getInstallInstructions(pwa.platform).note}</p>
+            </div>
+          )}
+
+          <p class="field-hint mt-sm">
+            Atualizações nunca apagam dados do IndexedDB e nunca recarregam a tela automaticamente enquanto você edita registros. Os recursos de IA continuam exigindo conexão com a internet.
+          </p>
+        </Card>
+
+        {/* 5. Aparência */}
         <Card
           title="Aparência"
           subtitle="As preferências visuais ficam salvas localmente e são incluídas no backup."

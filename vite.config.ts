@@ -24,11 +24,16 @@ function serviceWorkerPlugin(): Plugin {
     generateBundle(_options, bundle) {
       const files = new Set<string>(['./', 'index.html']);
       for (const fileName of Object.keys(bundle)) {
-        if (fileName.endsWith('.map')) continue;
+        if (fileName.endsWith('.map') || fileName === 'sw.js') continue;
         files.add(fileName);
       }
-      for (const f of listPublic(publicDir)) files.add(f);
-      const version = new Date().toISOString();
+      for (const f of listPublic(publicDir)) {
+        if (f === 'sw.js') continue;
+        files.add(f);
+      }
+      const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version?: string };
+      const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+      const version = `${pkg.version || '1.0.0'}-${stamp}`;
       const template = readFileSync(join(process.cwd(), 'src', 'sw', 'sw-template.js'), 'utf8');
       const source = template
         .replace('__PRECACHE_LIST__', JSON.stringify([...files].sort(), null, 2))

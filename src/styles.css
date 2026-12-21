@@ -3491,3 +3491,8 @@ a.btn:hover {
     max-width: 100%;
   }
 }
+
+/* PWA update banner */
+.pwa-update-wrap {
+  margin-bottom: 14px;
+}

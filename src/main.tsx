@@ -1,6 +1,7 @@
 import { render } from 'preact';
 import './styles.css';
 import { App } from './App';
+import { registerServiceWorker } from './services/pwa';
 
 const root = document.getElementById('app');
 if (root) {
@@ -8,3 +9,6 @@ if (root) {
   root.replaceChildren();
   render(<App />, root);
 }
+
+// Registra o Service Worker apenas em build de produção (com feature detection segura)
+registerServiceWorker({ enabled: import.meta.env.PROD });

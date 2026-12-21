@@ -1,7 +1,7 @@
 {
   "name": "Classic Garage",
   "short_name": "Classic Garage",
-  "description": "Gestão completa de restauração, manutenção e personalização do seu veículo. Funciona offline.",
+  "description": "Gestão completa de restauração, manutenção, finanças e personalização do seu veículo. Funciona offline.",
   "lang": "pt-BR",
   "dir": "ltr",
   "start_url": "./",
@@ -9,13 +9,56 @@
   "id": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#121418",
-  "theme_color": "#121418",
+  "background_color": "#0e1116",
+  "theme_color": "#0e1116",
   "categories": ["productivity", "utilities"],
   "icons": [
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
-    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Inspeções",
+      "short_name": "Inspeções",
+      "description": "Abrir checklist de inspeção do veículo",
+      "url": "./#/inspecao",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Manutenção",
+      "short_name": "Manutenção",
+      "description": "Consultar serviços e lembretes de manutenção",
+      "url": "./#/manutencao",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Financeiro",
+      "short_name": "Financeiro",
+      "description": "Registrar despesas e consultar saldos",
+      "url": "./#/financeiro",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
   ]
 }
