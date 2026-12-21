@@ -14,6 +14,7 @@ import { InspectionPage } from './pages/InspectionPage';
 import { MaintenancePage } from './pages/MaintenancePage';
 import { ProductsPage } from './pages/ProductsPage';
 import { ProjectPage } from './pages/ProjectPage';
+import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { VehiclePage } from './pages/VehiclePage';
 import { AppContext, useApp, useCollection, useLive, useOnline, useRoute } from './state/hooks';
@@ -228,6 +229,8 @@ function Workspace() {
     content = <GalleryPage />;
   } else if (activeNav.id === 'comparar') {
     content = <ProductsPage routeParts={route.parts} query={route.query} />;
+  } else if (activeNav.id === 'relatorios') {
+    content = <ReportsPage />;
   } else if (activeNav.id === 'configuracoes') {
     content = <SettingsPage />;
   } else {
