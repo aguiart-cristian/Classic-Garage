@@ -372,7 +372,16 @@ export function txUpdateRecords<T>(
 export async function atomic(stores: StoreName[], fn: (get: (s: StoreName) => IDBObjectStore, tx: IDBTransaction) => void): Promise<void> {
   const db = await openDB();
   const tx = db.transaction(stores, 'readwrite');
-  fn((s) => tx.objectStore(s), tx);
+  try {
+    fn((s) => tx.objectStore(s), tx);
+  } catch (err) {
+    try {
+      tx.abort();
+    } catch {
+      /* transação já encerrada */
+    }
+    throw err;
+  }
   await txDone(tx);
   emitChange(stores);
 }
