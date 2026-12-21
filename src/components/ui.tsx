@@ -2,7 +2,7 @@ import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Icon } from './Icon';
 import type { Option, Tone } from '../data/options';
-import { formatBRL, parseBRL } from '../lib/utils';
+import { centsToReais, formatBRL, parseBRL } from '../lib/utils';
 
 type Cls = { class?: string };
 
@@ -10,7 +10,7 @@ type Cls = { class?: string };
 /* Botões                                                              */
 /* ------------------------------------------------------------------ */
 
-export interface ButtonProps extends Omit<JSX.HTMLAttributes<HTMLButtonElement>, 'icon' | 'size' | 'loading'> {
+export interface ButtonProps extends Omit<JSX.IntrinsicElements['button'], 'icon' | 'size' | 'loading' | 'type' | 'disabled'> {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'subtle';
   size?: 'sm' | 'md' | 'lg';
   icon?: string;
@@ -249,8 +249,17 @@ export function Field({ label, hint, error, children, full, class: cls = '', htm
 
 type InputBase = { id?: string; placeholder?: string; disabled?: boolean; required?: boolean; class?: string; autoFocus?: boolean };
 
-export function TextInput({ value, onInput, type = 'text', ...rest }: InputBase & { value: string; onInput: (v: string) => void; type?: string; list?: string; maxLength?: number; inputMode?: string; autocomplete?: string }) {
-  return <input class="input" type={type} value={value ?? ''} onInput={(e) => onInput((e.target as HTMLInputElement).value)} {...(rest as object)} />;
+export type TextInputType = 'text' | 'email' | 'password' | 'search' | 'tel' | 'url' | 'number' | 'date' | 'time' | 'datetime-local' | 'month' | 'week';
+
+export function TextInput({ value, onInput, type = 'text', ...rest }: InputBase & { value: string; onInput: (v: string) => void; type?: TextInputType; list?: string; maxLength?: number; inputMode?: JSX.IntrinsicElements['input']['inputMode']; autocomplete?: string }) {
+  const inputProps = {
+    class: 'input',
+    type,
+    value: value ?? '',
+    onInput: (e: Event) => onInput((e.target as HTMLInputElement).value),
+    ...rest,
+  };
+  return <input {...(inputProps as JSX.IntrinsicElements['input'])} />;
 }
 
 export function TextArea({ value, onInput, rows = 3, ...rest }: InputBase & { value: string; onInput: (v: string) => void; rows?: number }) {
@@ -279,9 +288,12 @@ export function NumberInput({ value, onChange, min, max, step, suffix, ...rest }
   );
 }
 
-/** Campo de valor em reais com formatação brasileira. */
-export function MoneyInput({ value, onChange, ...rest }: InputBase & { value: number | null; onChange: (v: number | null) => void }) {
-  const fmt = (v: number | null) => (v === null || v === undefined ? '' : v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+/** Campo de valor monetário em CENTAVOS inteiros, exibido em reais (pt-BR). */
+export function MoneyInput({ value, onChange, ...rest }: InputBase & { value: number | null; onChange: (cents: number | null) => void }) {
+  const fmt = (cents: number | null) => {
+    const reais = centsToReais(cents);
+    return reais === null ? '' : reais.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
   const [text, setText] = useState(fmt(value));
   const focused = useRef(false);
   useEffect(() => {
@@ -300,11 +312,17 @@ export function MoneyInput({ value, onChange, ...rest }: InputBase & { value: nu
         onInput={(e) => {
           const t = (e.target as HTMLInputElement).value;
           setText(t);
-          onChange(parseBRL(t));
+          if (t.trim() === '') onChange(null);
+          else {
+            const parsed = parseBRL(t);
+            if (parsed !== null) onChange(parsed);
+          }
         }}
         onBlur={() => {
           focused.current = false;
-          setText(fmt(parseBRL(text)));
+          const parsed = parseBRL(text);
+          setText(fmt(parsed));
+          onChange(parsed);
         }}
         id={rest.id}
         disabled={rest.disabled}
@@ -377,6 +395,8 @@ export function SearchInput({ value, onInput, placeholder = 'Buscar…' }: { val
 /* Modal                                                               */
 /* ------------------------------------------------------------------ */
 
+let openModalCount = 0;
+
 export function Modal({ open, title, subtitle, onClose, children, footer, size = 'md', dismissable = true }: { open: boolean; title: ComponentChildren; subtitle?: ComponentChildren; onClose: () => void; children: ComponentChildren; footer?: ComponentChildren; size?: 'sm' | 'md' | 'lg' | 'xl' | 'full'; dismissable?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -389,6 +409,7 @@ export function Modal({ open, title, subtitle, onClose, children, footer, size =
       }
     };
     document.addEventListener('keydown', onKey);
+    openModalCount += 1;
     document.body.classList.add('modal-open');
     setTimeout(() => {
       const el = ref.current?.querySelector<HTMLElement>('[autofocus], input, textarea, select, button.btn-primary');
@@ -396,7 +417,8 @@ export function Modal({ open, title, subtitle, onClose, children, footer, size =
     }, 30);
     return () => {
       document.removeEventListener('keydown', onKey);
-      if (!document.querySelector('.modal-backdrop + .modal-backdrop')) document.body.classList.remove('modal-open');
+      openModalCount = Math.max(0, openModalCount - 1);
+      if (openModalCount === 0) document.body.classList.remove('modal-open');
       prev?.focus?.();
     };
   }, [open]);

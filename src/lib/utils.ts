@@ -19,20 +19,156 @@ const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' 
 const brlShort = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
 const num = new Intl.NumberFormat('pt-BR');
 
-export function formatBRL(v: number | null | undefined, short = false): string {
-  if (v === null || v === undefined || Number.isNaN(v)) return '—';
-  return (short ? brlShort : brl).format(v);
+/**
+ * Formata um valor em CENTAVOS inteiros (ex.: 123456 -> "R$ 1.234,56").
+ */
+export function formatBRL(cents: number | null | undefined, short = false): string {
+  if (cents === null || cents === undefined || !Number.isFinite(cents)) return '—';
+  return (short ? brlShort : brl).format(cents / 100);
 }
 
-/** Aceita "1.234,56", "1234.56", "R$ 1.234", etc. */
-export function parseBRL(input: string): number | null {
+/** Converte reais (number) para centavos inteiros seguros. */
+export function reaisToCents(reais: number | null | undefined): number | null {
+  if (reais === null || reais === undefined) return null;
+  if (typeof reais !== 'number' || !Number.isFinite(reais)) {
+    throw new RangeError('Valor monetário inválido.');
+  }
+  const scaled = (reais + Math.sign(reais) * Number.EPSILON) * 100;
+  const rounded = Math.round(scaled);
+  if (!Number.isSafeInteger(rounded)) {
+    throw new RangeError('Valor monetário fora do limite suportado.');
+  }
+  return rounded === 0 ? 0 : rounded;
+}
+
+/** Converte centavos inteiros para reais (apenas para exibição/edição). */
+export function centsToReais(cents: number | null | undefined): number | null {
+  if (cents === null || cents === undefined) return null;
+  if (typeof cents !== 'number' || !Number.isFinite(cents)) return null;
+  return cents / 100;
+}
+
+/** Valida que um valor monetário está em centavos inteiros seguros. */
+export function assertCents(
+  value: number | null | undefined,
+  label = 'Valor',
+  opts: { allowNegative?: boolean; required?: boolean } = {},
+): number | null {
+  if (value === null || value === undefined) {
+    if (opts.required) throw new Error(`${label}: informe um valor válido.`);
+    return null;
+  }
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+    throw new Error(`${label}: o valor deve estar em centavos inteiros.`);
+  }
+  if (!opts.allowNegative && value < 0) {
+    throw new Error(`${label}: o valor não pode ser negativo.`);
+  }
+  return value === 0 ? 0 : value;
+}
+
+/** Soma segura de valores em centavos inteiros. Ignora null/undefined. */
+export function sumCents(values: (number | null | undefined)[]): number {
+  let total = 0;
+  for (const v of values) {
+    if (v === null || v === undefined) continue;
+    if (typeof v !== 'number' || !Number.isSafeInteger(v)) {
+      throw new Error('Soma financeira recebeu um valor que não está em centavos inteiros.');
+    }
+    const next = total + v;
+    if (!Number.isSafeInteger(next)) {
+      throw new RangeError('Soma financeira ultrapassou o limite seguro de centavos.');
+    }
+    total = next;
+  }
+  return total === 0 ? 0 : total;
+}
+
+/** Calcula o total da manutenção em centavos. Peças + mão de obra prevalecem quando preenchidos. */
+export function maintenanceTotalCents(m: {
+  partsCost: number | null | undefined;
+  laborCost: number | null | undefined;
+  totalCost: number | null | undefined;
+}): number | null {
+  const hasParts = m.partsCost !== null && m.partsCost !== undefined;
+  const hasLabor = m.laborCost !== null && m.laborCost !== undefined;
+  if (hasParts || hasLabor) return sumCents([m.partsCost, m.laborCost]);
+  return m.totalCost ?? null;
+}
+
+/**
+ * Converte texto monetário (pt-BR ou EN) para CENTAVOS inteiros sem usar ponto flutuante.
+ * Exemplos: "1.234,56" -> 123456, "1,234.56" -> 123456, "R$ 1.234" -> 123400, "10,5" -> 1050.
+ * Rejeita valores negativos por padrão e textos com mais de 2 casas decimais.
+ */
+export function parseBRL(input: string, opts: { allowNegative?: boolean } = {}): number | null {
   if (input === null || input === undefined) return null;
-  let s = String(input).trim().replace(/[R$\s]/g, '');
+  let s = String(input).trim().replace(/R\$/gi, '').replace(/\s+/g, '');
   if (!s) return null;
-  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
-  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
-  const n = Number(s);
-  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+
+  let negative = false;
+  if (s.startsWith('-')) {
+    if (!opts.allowNegative) return null;
+    negative = true;
+    s = s.slice(1);
+  } else if (s.startsWith('+')) {
+    s = s.slice(1);
+  }
+  if (!s || !/^[0-9.,]+$/.test(s)) return null;
+
+  const lastComma = s.lastIndexOf(',');
+  const lastDot = s.lastIndexOf('.');
+  let intPart = '';
+  let fracPart = '';
+
+  if (lastComma !== -1 && lastDot !== -1) {
+    // O separador mais à direita é o decimal
+    if (lastComma > lastDot) {
+      // pt-BR: 1.234,56
+      intPart = s.slice(0, lastComma).replace(/\./g, '');
+      fracPart = s.slice(lastComma + 1);
+      if (intPart.includes(',') || !/^\d{1,2}$/.test(fracPart)) return null;
+    } else {
+      // EN: 1,234.56
+      intPart = s.slice(0, lastDot).replace(/,/g, '');
+      fracPart = s.slice(lastDot + 1);
+      if (intPart.includes('.') || !/^\d{1,2}$/.test(fracPart)) return null;
+    }
+  } else if (lastComma !== -1) {
+    // Apenas vírgula
+    const parts = s.split(',');
+    if (parts.length > 2) return null;
+    if (/^\d{1,2}$/.test(parts[1])) {
+      intPart = parts[0];
+      fracPart = parts[1];
+    } else {
+      return null;
+    }
+  } else if (lastDot !== -1) {
+    // Apenas ponto: pode ser milhar (1.234 ou 1.234.567) ou decimal (12.34 ou 12.5)
+    if (/^\d{1,3}(\.\d{3})+$/.test(s)) {
+      intPart = s.replace(/\./g, '');
+      fracPart = '';
+    } else {
+      const parts = s.split('.');
+      if (parts.length === 2 && /^\d{1,2}$/.test(parts[1])) {
+        intPart = parts[0];
+        fracPart = parts[1];
+      } else {
+        return null;
+      }
+    }
+  } else {
+    intPart = s;
+    fracPart = '';
+  }
+
+  if (!/^\d+$/.test(intPart)) return null;
+  const paddedFrac = (fracPart + '00').slice(0, 2);
+  const cents = Number(intPart) * 100 + Number(paddedFrac);
+  if (!Number.isSafeInteger(cents)) return null;
+  if (cents === 0) return 0;
+  return negative ? -cents : cents;
 }
 
 export function formatNumber(v: number | null | undefined, suffix = ''): string {
@@ -88,8 +224,11 @@ export function daysBetween(a: Date, b: Date): number {
 export function addMonths(iso: string, months: number): string {
   const d = parseISODate(iso);
   if (!d) return '';
-  d.setMonth(d.getMonth() + months);
-  return todayISO(d);
+  const day = d.getDate();
+  const target = new Date(d.getFullYear(), d.getMonth() + months, 1);
+  const lastDayOfTarget = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  target.setDate(Math.min(day, lastDayOfTarget));
+  return todayISO(target);
 }
 
 export function formatBytes(bytes: number | null | undefined): string {
@@ -112,7 +251,7 @@ export function formatDuration(sec: number | null | undefined): string {
 }
 
 export function sum(values: (number | null | undefined)[]): number {
-  return Math.round(values.reduce<number>((a, b) => a + (typeof b === 'number' && Number.isFinite(b) ? b : 0), 0) * 100) / 100;
+  return values.reduce<number>((a, b) => a + (typeof b === 'number' && Number.isFinite(b) ? b : 0), 0);
 }
 
 export function clamp(v: number, min: number, max: number) {

@@ -4,10 +4,14 @@
  * para que as telas se atualizem automaticamente (inclusive em outras abas).
  */
 
+import { MONEY_STORES, convertRecordMoneyToCents } from './migrations';
+import type { SchemaMeta } from '../types';
+
 export const DB_NAME = 'classic-garage';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
 export const STORES = [
+  'meta',
   'vehicles',
   'settings',
   'inspectionCategories',
@@ -46,7 +50,7 @@ export const VEHICLE_STORES: StoreName[] = [
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
-function upgrade(db: IDBDatabase, oldVersion: number) {
+function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
   if (oldVersion < 1) {
     db.createObjectStore('vehicles', { keyPath: 'id' });
     db.createObjectStore('settings', { keyPath: 'key' });
@@ -59,6 +63,70 @@ function upgrade(db: IDBDatabase, oldVersion: number) {
       if (name === 'media') s.createIndex('refs', 'refs', { unique: false, multiEntry: true });
     }
   }
+
+  if (oldVersion < 2) {
+    const metaStore = db.objectStoreNames.contains('meta')
+      ? tx.objectStore('meta')
+      : db.createObjectStore('meta', { keyPath: 'key' });
+
+    if (oldVersion === 0) {
+      const meta: SchemaMeta = {
+        key: 'schema',
+        version: DB_VERSION,
+        moneyUnit: 'cents',
+        migratedFrom: 0,
+        migratedAt: new Date().toISOString(),
+        convertedRecords: 0,
+        warnings: [],
+      };
+      metaStore.put(meta);
+      return;
+    }
+
+    // Migração segura e atômica v1 (reais) -> v2 (centavos inteiros).
+    // Executada integralmente dentro da transação versionchange: qualquer erro faz rollback total.
+    let remaining = MONEY_STORES.length;
+    let convertedRecords = 0;
+    const warnings: string[] = [];
+
+    const finishStore = () => {
+      remaining -= 1;
+      if (remaining === 0) {
+        const meta: SchemaMeta = {
+          key: 'schema',
+          version: DB_VERSION,
+          moneyUnit: 'cents',
+          migratedFrom: oldVersion,
+          migratedAt: new Date().toISOString(),
+          convertedRecords,
+          warnings,
+        };
+        metaStore.put(meta);
+      }
+    };
+
+    for (const storeName of MONEY_STORES) {
+      if (!db.objectStoreNames.contains(storeName)) {
+        finishStore();
+        continue;
+      }
+      const req = tx.objectStore(storeName).openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          finishStore();
+          return;
+        }
+        const res = convertRecordMoneyToCents(storeName, cursor.value as Record<string, unknown>);
+        if (res.warnings.length) warnings.push(...res.warnings);
+        if (res.changed) {
+          convertedRecords += 1;
+          cursor.update(res.record);
+        }
+        cursor.continue();
+      };
+    }
+  }
 }
 
 export function openDB(): Promise<IDBDatabase> {
@@ -68,18 +136,50 @@ export function openDB(): Promise<IDBDatabase> {
       reject(new Error('Este navegador não oferece armazenamento local (IndexedDB).'));
       return;
     }
+    let settled = false;
+    let blockTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearBlockTimer = () => {
+      if (blockTimer) {
+        clearTimeout(blockTimer);
+        blockTimer = null;
+      }
+    };
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = (ev) => upgrade(req.result, ev.oldVersion);
+    req.onupgradeneeded = (ev) => {
+      if (req.transaction) upgrade(req.result, ev.oldVersion, req.transaction);
+    };
     req.onsuccess = () => {
+      clearBlockTimer();
       const db = req.result;
       db.onversionchange = () => {
         db.close();
         dbPromise = null;
       };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      if (settled) {
+        db.close();
+        return;
+      }
+      settled = true;
       resolve(db);
     };
-    req.onerror = () => reject(req.error ?? new Error('Falha ao abrir o banco de dados local.'));
-    req.onblocked = () => reject(new Error('O banco de dados está bloqueado por outra aba do Classic Garage. Feche as outras abas e tente novamente.'));
+    req.onerror = () => {
+      clearBlockTimer();
+      if (settled) return;
+      settled = true;
+      reject(req.error ?? new Error('Falha ao abrir o banco de dados local.'));
+    };
+    req.onblocked = () => {
+      // Aguarda um curto prazo caso outra aba esteja fechando via onversionchange.
+      if (blockTimer || settled) return;
+      blockTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('O banco de dados está bloqueado por outra aba do Classic Garage. Feche as outras abas e tente novamente.'));
+      }, 3000);
+    };
   });
   dbPromise.catch(() => (dbPromise = null));
   return dbPromise;
@@ -238,14 +338,41 @@ export async function countStore(store: StoreName): Promise<number> {
   return reqToPromise(tx.objectStore(store).count());
 }
 
+export async function getSchemaMeta(): Promise<SchemaMeta | undefined> {
+  return getOne<SchemaMeta>('meta', 'schema');
+}
+
+/**
+ * Percorre todos os registros (ou os que casam com um índice) dentro de uma
+ * transação já aberta, permitindo atualizar ou excluir de forma atômica.
+ */
+export function txUpdateRecords<T>(
+  store: IDBObjectStore,
+  indexName: string | null,
+  key: IDBValidKey | null,
+  transform: (row: T) => T | null | 'DELETE',
+): void {
+  const req = indexName
+    ? store.index(indexName).openCursor(key === null ? undefined : key)
+    : store.openCursor();
+  req.onsuccess = () => {
+    const cursor = req.result;
+    if (!cursor) return;
+    const res = transform(cursor.value as T);
+    if (res === 'DELETE') cursor.delete();
+    else if (res !== null) cursor.update(res as unknown as object);
+    cursor.continue();
+  };
+}
+
 /**
  * Executa várias gravações em uma única transação atômica
  * (tudo é salvo ou nada é salvo).
  */
-export async function atomic(stores: StoreName[], fn: (get: (s: StoreName) => IDBObjectStore) => void): Promise<void> {
+export async function atomic(stores: StoreName[], fn: (get: (s: StoreName) => IDBObjectStore, tx: IDBTransaction) => void): Promise<void> {
   const db = await openDB();
   const tx = db.transaction(stores, 'readwrite');
-  fn((s) => tx.objectStore(s));
+  fn((s) => tx.objectStore(s), tx);
   await txDone(tx);
   emitChange(stores);
 }

@@ -1,12 +1,23 @@
 /**
  * Modelo de dados do Classic Garage.
  * Todos os registros ficam no IndexedDB do próprio dispositivo.
- * Valores monetários são armazenados em reais (number, 2 casas decimais).
+ * Todos os valores monetários são armazenados como INTEIROS em centavos de BRL (ex.: R$ 12,34 = 1234).
  */
 
 export type ID = string;
+export type Cents = number; // inteiro seguro em centavos de Real (BRL)
 export type ISODate = string; // 'AAAA-MM-DD'
 export type ISODateTime = string; // ISO completo
+
+export interface SchemaMeta {
+  key: 'schema';
+  version: number;
+  moneyUnit: 'cents';
+  migratedFrom: number;
+  migratedAt: ISODateTime;
+  convertedRecords: number;
+  warnings: string[];
+}
 
 export interface BaseRecord {
   id: ID;
@@ -38,7 +49,7 @@ export interface Vehicle {
   renavam: string;
   mileage: number | null;
   purchaseDate: ISODate | '';
-  purchaseValue: number | null;
+  purchaseValue: Cents | null;
   condition: ConditionLevel;
   projectPhase: ProjectPhase;
   notes: string;
@@ -99,8 +110,8 @@ export interface InspectionItem extends BaseRecord {
   description: string;
   notes: string;
   inspectedAt: ISODate | '';
-  estimatedCost: number | null;
-  actualCost: number | null;
+  estimatedCost: Cents | null;
+  actualCost: Cents | null;
   order: number;
   custom: boolean;
 }
@@ -140,8 +151,8 @@ export interface ProjectItem extends BaseRecord {
   categoryId: ID | '';
   priority: Priority;
   status: ProjectStatus;
-  estimatedCost: number | null;
-  actualCost: number | null;
+  estimatedCost: Cents | null;
+  actualCost: Cents | null;
   plannedDate: ISODate | '';
   completedAt: ISODate | '';
   notes: string;
@@ -179,7 +190,7 @@ export interface ProductSuggestion {
   name: string;
   brand: string;
   model: string;
-  estimatedPrice: number | null;
+  estimatedPrice: Cents | null;
   priceNote: string;
   compatibility: Compatibility;
   adaptations: string;
@@ -195,8 +206,8 @@ export interface Recommendation extends BaseRecord {
   reason: string;
   benefits: string;
   estimatedCostText: string;
-  estimatedCostMin: number | null;
-  estimatedCostMax: number | null;
+  estimatedCostMin: Cents | null;
+  estimatedCostMax: Cents | null;
   difficulty: Difficulty;
   compatibility: Compatibility;
   compatibilityNotes: string;
@@ -233,7 +244,7 @@ export interface Purchase extends BaseRecord {
   features: string;
   pros: string;
   cons: string;
-  price: number | null;
+  price: Cents | null;
   store: string;
   url: string;
   compatibility: Compatibility;
@@ -270,7 +281,7 @@ export interface Expense extends BaseRecord {
   description: string;
   category: ExpenseCategory;
   date: ISODate;
-  amount: number;
+  amount: Cents;
   paymentStatus: PaymentStatus;
   installments: number | null;
   store: string;
@@ -305,9 +316,9 @@ export interface MaintenanceRecord extends BaseRecord {
   mileage: number | null;
   description: string;
   parts: string;
-  partsCost: number | null;
-  laborCost: number | null;
-  totalCost: number | null;
+  partsCost: Cents | null;
+  laborCost: Cents | null;
+  totalCost: Cents | null;
   provider: string;
   notes: string;
   reminderId: ID | '';
@@ -483,9 +494,9 @@ export interface AppSettings {
   preferences: PreferenceKey[];
   preferencesNotes: string;
   useBudgetInAI: boolean;
-  budgetTotal: number | null;
-  budgetMonthly: number | null;
-  categoryBudgets: Partial<Record<ExpenseCategory, number>>;
+  budgetTotal: Cents | null;
+  budgetMonthly: Cents | null;
+  categoryBudgets: Partial<Record<ExpenseCategory, Cents>>;
   reminderLeadDays: number;
   reminderLeadKm: number;
   ai: AISettings;

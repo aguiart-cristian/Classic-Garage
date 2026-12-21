@@ -2,10 +2,10 @@
  * Serviço de mídia: grava fotos e vídeos no IndexedDB (como Blob),
  * gera miniaturas, valida tamanhos e extrai quadros de vídeos para a IA.
  */
-import { atomic, getAll, getAllByIndex, getByVehicle, getOne, putOne } from '../db/idb';
+import { atomic, getAllByIndex, getByVehicle, getOne, putOne, txUpdateRecords } from '../db/idb';
 import { getSettings, logActivity } from '../db/repo';
 import { formatBytes, nowISO, todayISO, uid } from '../lib/utils';
-import type { ID, MediaBlob, MediaKind, MediaPhase, MediaRecord, RefKey } from '../types';
+import type { AIAnalysis, ChatThread, ID, MediaBlob, MediaKind, MediaPhase, MediaRecord, RefKey, Vehicle } from '../types';
 
 export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'image/avif', 'image/bmp'];
 export const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/3gpp', 'video/x-matroska', 'video/ogg'];
@@ -285,23 +285,39 @@ export async function getThumbBlob(id: ID): Promise<Blob | null> {
   return r?.blob ?? null;
 }
 
-/* Cache de URLs de objeto (evita recriar a cada render) */
+/* Cache limitado de URLs de objeto (evita vazar memória em galerias grandes) */
+const MAX_URL_CACHE = 150;
 const urlCache = new Map<string, Promise<string | null>>();
+
+function evictOldestUrlIfNeeded() {
+  while (urlCache.size > MAX_URL_CACHE) {
+    const oldestKey = urlCache.keys().next().value;
+    if (!oldestKey) break;
+    const p = urlCache.get(oldestKey);
+    urlCache.delete(oldestKey);
+    if (p) p.then((u) => u && URL.revokeObjectURL(u));
+  }
+}
 
 export function mediaUrl(id: ID, variant: 'thumb' | 'full' = 'full'): Promise<string | null> {
   const key = `${variant}:${id}`;
-  let p = urlCache.get(key);
-  if (!p) {
-    p = (async () => {
-      const blob = variant === 'thumb' ? (await getThumbBlob(id)) ?? (await getMediaBlob(id)) : await getMediaBlob(id);
-      return blob ? URL.createObjectURL(blob) : null;
-    })();
-    urlCache.set(key, p);
+  const existing = urlCache.get(key);
+  if (existing) {
+    // Move para o fim (LRU)
+    urlCache.delete(key);
+    urlCache.set(key, existing);
+    return existing;
   }
+  const p = (async () => {
+    const blob = variant === 'thumb' ? (await getThumbBlob(id)) ?? (await getMediaBlob(id)) : await getMediaBlob(id);
+    return blob ? URL.createObjectURL(blob) : null;
+  })();
+  urlCache.set(key, p);
+  evictOldestUrlIfNeeded();
   return p;
 }
 
-function revokeCached(id: ID) {
+export function revokeMediaUrl(id: ID) {
   for (const variant of ['thumb', 'full']) {
     const key = `${variant}:${id}`;
     const p = urlCache.get(key);
@@ -310,23 +326,53 @@ function revokeCached(id: ID) {
   }
 }
 
+export function clearMediaUrlCache() {
+  for (const p of urlCache.values()) {
+    p.then((u) => u && URL.revokeObjectURL(u));
+  }
+  urlCache.clear();
+}
+
 export async function updateMedia(rec: MediaRecord): Promise<MediaRecord> {
   const next = { ...rec, updatedAt: nowISO() };
   await putOne('media', next);
   return next;
 }
 
-/** Exclui definitivamente a mídia (registro + arquivo). */
+/** Exclui definitivamente a mídia (registro, arquivo, miniatura e referências) em uma única transação atômica. */
 export async function deleteMedia(id: ID): Promise<void> {
-  revokeCached(id);
-  await atomic(['media', 'mediaBlobs', 'mediaThumbs'], (os) => {
-    os('media').delete(id);
-    os('mediaBlobs').delete(id);
-    os('mediaThumbs').delete(id);
+  revokeMediaUrl(id);
+  await atomic(['media', 'mediaBlobs', 'mediaThumbs', 'vehicles', 'analyses', 'chats'], (os) => {
+    const req = os('media').get(id);
+    req.onsuccess = () => {
+      const rec = req.result as MediaRecord | undefined;
+      const now = nowISO();
+      os('media').delete(id);
+      os('mediaBlobs').delete(id);
+      os('mediaThumbs').delete(id);
+
+      txUpdateRecords<Vehicle>(os('vehicles'), null, null, (v) =>
+        v.mainPhotoId === id ? { ...v, mainPhotoId: null, updatedAt: now } : null,
+      );
+
+      if (rec) {
+        txUpdateRecords<AIAnalysis>(os('analyses'), 'vehicleId', rec.vehicleId, (a) =>
+          a.mediaIds.includes(id) ? { ...a, mediaIds: a.mediaIds.filter((mId) => mId !== id), updatedAt: now } : null,
+        );
+        txUpdateRecords<ChatThread>(os('chats'), 'vehicleId', rec.vehicleId, (chat) => {
+          let changed = false;
+          const nextMsgs = chat.messages.map((msg) => {
+            if (msg.mediaIds?.includes(id)) {
+              changed = true;
+              return { ...msg, mediaIds: msg.mediaIds.filter((mId) => mId !== id) };
+            }
+            return msg;
+          });
+          return changed ? { ...chat, messages: nextMsgs, updatedAt: now } : null;
+        });
+      }
+    };
   });
-  // Se for a foto principal de algum veículo, limpa a referência
-  const vehicles = await getAll<{ id: string; mainPhotoId: string | null }>('vehicles');
-  for (const v of vehicles) if (v.mainPhotoId === id) await putOne('vehicles', { ...v, mainPhotoId: null });
 }
 
 export async function mediaByRef(ref: RefKey): Promise<MediaRecord[]> {
