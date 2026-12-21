@@ -486,8 +486,9 @@ export function SettingsPage() {
             </Field>
           </div>
           <p class="field-hint mt-sm">
-            Configurações de preferências do projeto, orçamento e provedor opcional de IA serão
-            adicionadas nas respectivas etapas.
+            Para configurar o provedor opcional de IA, acesse{' '}
+            <a href="#/assistente">Assistente IA</a>. Chaves de API ficam apenas na memória da sessão
+            e nunca são gravadas no IndexedDB ou incluídas em backups.
           </p>
         </Card>
       </div>

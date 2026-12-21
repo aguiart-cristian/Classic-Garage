@@ -119,7 +119,10 @@ function sanitizeSettingsForExport(records: Record<string, unknown>[]): {
     if (typeof ai.apiKey === 'string' && ai.apiKey.length > 0) {
       ai.apiKey = '';
       stripped.push('ai.apiKey');
+    } else {
+      ai.apiKey = '';
     }
+    ai.rememberKey = false;
     return { ...rec, ai };
   });
   return { records: next, stripped };
@@ -642,6 +645,9 @@ export async function restoreFromPreview(preview: BackupPreview): Promise<Restor
     const s = { ...row } as unknown as AppSettings;
     if (s.activeVehicleId && !vehicleIds.has(s.activeVehicleId)) {
       s.activeVehicleId = vehicles[0]?.id ?? null;
+    }
+    if (s.ai) {
+      s.ai = { ...s.ai, apiKey: '', rememberKey: false };
     }
     return s as unknown as Record<string, unknown>;
   });

@@ -93,6 +93,15 @@ export const NAV_ITEMS: NavItem[] = [
     description: 'Relatórios completos do projeto e exportação para impressão/PDF.',
   },
   {
+    id: 'assistente',
+    path: '/assistente',
+    label: 'Assistente IA',
+    shortLabel: 'Assistente',
+    icon: 'ai',
+    section: 'sistema',
+    description: 'Assistente opcional com chave apenas em memória, contexto controlado e aprovação manual.',
+  },
+  {
     id: 'configuracoes',
     path: '/configuracoes',
     label: 'Configurações',

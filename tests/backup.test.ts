@@ -128,7 +128,10 @@ describe('Backup completo, validação e restauração atômica', () => {
     expect(exp.manifest.moneyUnit).toBe('cents');
     expect(exp.manifest.mediaCount).toBe(1);
     expect(exp.manifest.thumbCount).toBe(1);
-    expect(exp.manifest.strippedSecrets).toContain('ai.apiKey');
+    // A chave NUNCA foi persistida no IndexedDB por saveSettings
+    const rawSettings = await getOne<{ ai: { apiKey: string; rememberKey: boolean } }>('settings', 'app');
+    expect(rawSettings?.ai.apiKey).toBe('');
+    expect(rawSettings?.ai.rememberKey).toBe(false);
     expect(exp.manifest.stores).toContain('vehicles');
     expect(exp.manifest.stores).toContain('expenses');
     expect(exp.manifest.stores).toContain('inspectionItems');
