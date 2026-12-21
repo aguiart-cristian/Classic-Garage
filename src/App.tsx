@@ -8,6 +8,8 @@ import { ensureInitialData, getSettings, listVehicles } from './db/repo';
 import { computeDashboardMetrics } from './lib/dashboard';
 import { formatBRL, formatNumber } from './lib/utils';
 import { DashboardPage } from './pages/DashboardPage';
+import { InspectionPage } from './pages/InspectionPage';
+import { VehiclePage } from './pages/VehiclePage';
 import { AppContext, useApp, useCollection, useLive, useOnline, useRoute } from './state/hooks';
 import type {
   AIAnalysis,
@@ -206,6 +208,10 @@ function Workspace() {
     );
   } else if (activeNav.id === 'dashboard') {
     content = <DashboardPage />;
+  } else if (activeNav.id === 'veiculo') {
+    content = <VehiclePage />;
+  } else if (activeNav.id === 'inspecao') {
+    content = <InspectionPage routeParts={route.parts} />;
   } else {
     content = <PlaceholderPage nav={activeNav} spec={placeholderSpecs[activeNav.id]} />;
   }
@@ -222,18 +228,25 @@ function Workspace() {
   );
 }
 
+import { newVehicle } from './db/repo';
+import { useRef } from 'preact/hooks';
+
 export function App() {
   const online = useOnline();
+  const initializedRef = useRef(false);
 
   const { data, loading, error, reload } = useLive<{
     settings: AppSettings;
-    vehicle: Vehicle;
+    vehicle: Vehicle | null;
     vehicles: Vehicle[];
   }>(
     async () => {
-      const init = await ensureInitialData();
+      if (!initializedRef.current) {
+        await ensureInitialData();
+        initializedRef.current = true;
+      }
       const [settings, vehicles] = await Promise.all([getSettings(), listVehicles()]);
-      const active = vehicles.find((v) => v.id === settings.activeVehicleId) || init.vehicle;
+      const active = vehicles.find((v) => v.id === settings.activeVehicleId) || vehicles[0] || null;
       return { settings, vehicle: active, vehicles };
     },
     [],
@@ -271,6 +284,17 @@ export function App() {
           onRetry={reload}
         />
       </main>
+    );
+  }
+
+  if (!data.vehicle) {
+    const emptyVehicle = newVehicle({ make: 'Garagem', model: 'vazia', year: null });
+    return (
+      <AppContext.Provider value={{ settings: data.settings, vehicle: emptyVehicle, vehicles: [], online }}>
+        <AppShell activeNav={findNavByPath('/veiculo')} pageTitle="Meu veículo" pageSubtitle="Nenhum veículo cadastrado">
+          <VehiclePage emptyGarage />
+        </AppShell>
+      </AppContext.Provider>
     );
   }
 

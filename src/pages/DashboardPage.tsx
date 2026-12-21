@@ -277,15 +277,16 @@ export function DashboardPage() {
           ) : (
             <div class="item-list">
               {metrics.inspection.pendingItems.map((item) => (
-                <div class="item-row" key={item.id}>
+                <a class="item-row item-row-link" href={`#/inspecao/item/${item.id}`} key={item.id}>
                   <div class="item-row-main">
                     <div class="item-row-title">{item.name}</div>
                     <div class="item-row-sub">{labelOf(INSPECTION_STATUS, item.status)}</div>
                   </div>
                   <div class="item-row-end">
                     {item.priority && <OptionBadge options={PRIORITY} value={item.priority} />}
+                    <Icon name="right" size={15} class="muted" />
                   </div>
-                </div>
+                </a>
               ))}
             </div>
           )}

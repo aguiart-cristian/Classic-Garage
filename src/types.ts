@@ -98,6 +98,22 @@ export interface InspectionCategory extends BaseRecord {
   custom: boolean;
 }
 
+export type InspectionHistoryKind =
+  | 'status'
+  | 'prioridade'
+  | 'observacao'
+  | 'descricao'
+  | 'conclusao'
+  | 'midia-adicionada'
+  | 'midia-removida';
+
+export interface InspectionHistoryEntry {
+  id: ID;
+  at: ISODateTime;
+  kind: InspectionHistoryKind;
+  summary: string;
+}
+
 export interface InspectionItem extends BaseRecord {
   categoryId: ID;
   name: string;
@@ -110,10 +126,12 @@ export interface InspectionItem extends BaseRecord {
   description: string;
   notes: string;
   inspectedAt: ISODate | '';
+  completedAt?: ISODate | '';
   estimatedCost: Cents | null;
   actualCost: Cents | null;
   order: number;
   custom: boolean;
+  history?: InspectionHistoryEntry[];
 }
 
 /* ------------------------------------------------------------------ */

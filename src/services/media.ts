@@ -2,7 +2,7 @@
  * Serviço de mídia: grava fotos e vídeos no IndexedDB (como Blob),
  * gera miniaturas, valida tamanhos e extrai quadros de vídeos para a IA.
  */
-import { atomic, getAllByIndex, getByVehicle, getOne, putOne, txUpdateRecords } from '../db/idb';
+import { atomic, getAll, getAllByIndex, getByVehicle, getOne, putOne, txUpdateRecords } from '../db/idb';
 import { getSettings, logActivity } from '../db/repo';
 import { formatBytes, nowISO, todayISO, uid } from '../lib/utils';
 import type { AIAnalysis, ChatThread, ID, MediaBlob, MediaKind, MediaPhase, MediaRecord, RefKey, Vehicle } from '../types';
@@ -373,6 +373,135 @@ export async function deleteMedia(id: ID): Promise<void> {
       }
     };
   });
+}
+
+export interface DetachMediaResult {
+  deleted: boolean;
+  remainingRefs: number;
+}
+
+/**
+ * Remove um vínculo específico de uma mídia em transação atômica única.
+ * Se a mídia NÃO possuir mais nenhum vínculo (refs, mainPhotoId, análises ou chats),
+ * o registro, Blob e miniatura são removidos para evitar arquivos órfãos.
+ * Caso ainda seja usada em outro registro, o arquivo é preservado intacto.
+ */
+export async function detachMediaFromRef(mediaId: ID, ref: RefKey): Promise<DetachMediaResult> {
+  const result: DetachMediaResult = { deleted: false, remainingRefs: 0 };
+  let shouldRevoke = false;
+
+  await atomic(['media', 'mediaBlobs', 'mediaThumbs', 'vehicles', 'analyses', 'chats'], (os) => {
+    const req = os('media').get(mediaId);
+    req.onsuccess = () => {
+      const rec = req.result as MediaRecord | undefined;
+      if (!rec) return;
+
+      const nextRefs = rec.refs.filter((r) => r !== ref);
+      result.remainingRefs = nextRefs.length;
+
+      if (nextRefs.length > 0) {
+        os('media').put({ ...rec, refs: nextRefs, updatedAt: nowISO() });
+        return;
+      }
+
+      // Verifica se ainda está referenciada em mainPhotoId, análises ou mensagens de chat
+      let stillReferenced = false;
+      let pendingChecks = 3;
+
+      const finalize = () => {
+        pendingChecks -= 1;
+        if (pendingChecks > 0) return;
+        if (stillReferenced) {
+          os('media').put({ ...rec, refs: nextRefs, updatedAt: nowISO() });
+        } else {
+          os('media').delete(mediaId);
+          os('mediaBlobs').delete(mediaId);
+          os('mediaThumbs').delete(mediaId);
+          result.deleted = true;
+          shouldRevoke = true;
+        }
+      };
+
+      const vReq = os('vehicles').getAll();
+      vReq.onsuccess = () => {
+        if ((vReq.result as Vehicle[]).some((v) => v.mainPhotoId === mediaId)) stillReferenced = true;
+        finalize();
+      };
+
+      const aReq = os('analyses').index('vehicleId').getAll(rec.vehicleId);
+      aReq.onsuccess = () => {
+        if ((aReq.result as AIAnalysis[]).some((a) => a.mediaIds.includes(mediaId))) stillReferenced = true;
+        finalize();
+      };
+
+      const cReq = os('chats').index('vehicleId').getAll(rec.vehicleId);
+      cReq.onsuccess = () => {
+        if (
+          (cReq.result as ChatThread[]).some((c) =>
+            c.messages.some((m) => m.mediaIds?.includes(mediaId)),
+          )
+        ) {
+          stillReferenced = true;
+        }
+        finalize();
+      };
+    };
+  });
+
+  if (shouldRevoke) revokeMediaUrl(mediaId);
+  return result;
+}
+
+/**
+ * Remove (ou substitui) a foto principal do veículo de forma atômica,
+ * limpando o Blob antigo se ele não for mais referenciado em nenhum outro registro.
+ */
+export async function setVehicleMainPhoto(
+  vehicleId: ID,
+  newMediaId: ID | null,
+  options: { removeOldIfUnreferenced?: boolean } = {},
+): Promise<{ removedOldBlob: boolean }> {
+  let oldPhotoId: ID | null = null;
+  const ref: RefKey = `vehicle:${vehicleId}`;
+
+  await atomic(['vehicles', 'media'], (os) => {
+    const vReq = os('vehicles').get(vehicleId);
+    vReq.onsuccess = () => {
+      const v = vReq.result as Vehicle | undefined;
+      if (!v) return;
+      oldPhotoId = v.mainPhotoId;
+      os('vehicles').put({ ...v, mainPhotoId: newMediaId, updatedAt: nowISO() });
+
+      if (newMediaId) {
+        const mReq = os('media').get(newMediaId);
+        mReq.onsuccess = () => {
+          const m = mReq.result as MediaRecord | undefined;
+          if (m && !m.refs.includes(ref)) {
+            os('media').put({ ...m, refs: [...m.refs, ref], updatedAt: nowISO() });
+          }
+        };
+      }
+    };
+  });
+
+  if (options.removeOldIfUnreferenced && oldPhotoId && oldPhotoId !== newMediaId) {
+    const res = await detachMediaFromRef(oldPhotoId, ref);
+    return { removedOldBlob: res.deleted };
+  }
+  return { removedOldBlob: false };
+}
+
+/** Verifica rapidamente se uma mídia possui outros vínculos além do informado. */
+export async function hasOtherMediaReferences(mediaId: ID, ref: RefKey): Promise<boolean> {
+  const rec = await getOne<MediaRecord>('media', mediaId);
+  if (!rec) return false;
+  if (rec.refs.some((r) => r !== ref)) return true;
+  const vehicles = await getAll<Vehicle>('vehicles');
+  if (vehicles.some((v) => v.mainPhotoId === mediaId)) return true;
+  const analyses = await getByVehicle<AIAnalysis>('analyses', rec.vehicleId);
+  if (analyses.some((a) => a.mediaIds.includes(mediaId))) return true;
+  const chats = await getByVehicle<ChatThread>('chats', rec.vehicleId);
+  return chats.some((c) => c.messages.some((m) => m.mediaIds?.includes(mediaId)));
 }
 
 export async function mediaByRef(ref: RefKey): Promise<MediaRecord[]> {

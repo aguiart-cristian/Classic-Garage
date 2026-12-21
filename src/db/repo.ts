@@ -18,6 +18,7 @@ import {
 } from './idb';
 import { INSPECTION_CATALOG, parseCatalogItem } from '../data/inspectionCatalog';
 import { assertCents, formatBRL, maintenanceTotalCents, nowISO, todayISO, uid } from '../lib/utils';
+import { diffInspectionHistory, makeHistoryEntry } from '../lib/inspection';
 import { INSPECTION_STATUS, PROJECT_STATUS, labelOf } from '../data/options';
 import type {
   Activity,
@@ -212,10 +213,12 @@ export function newInspectionItem(vehicleId: ID, categoryId: ID, partial: Partia
     description: '',
     notes: '',
     inspectedAt: '',
+    completedAt: '',
     estimatedCost: null,
     actualCost: null,
     order: 999,
     custom: true,
+    history: [],
     createdAt: now,
     updatedAt: now,
     ...partial,
@@ -316,17 +319,53 @@ export async function deleteVehicleCascade(vehicleId: ID): Promise<void> {
 
 export async function saveInspectionItem(item: InspectionItem, opts: { log?: boolean } = {}): Promise<InspectionItem> {
   const prev = await getOne<InspectionItem>('inspectionItems', item.id);
+  const now = nowISO();
+  const baseHistory = item.history ?? prev?.history ?? [];
+  const addedEntries = prev ? diffInspectionHistory(prev, item, now) : [];
+  const completedAt =
+    item.status === 'concluido'
+      ? item.completedAt || todayISO()
+      : prev?.status === 'concluido' && prev.completedAt === item.completedAt
+        ? ''
+        : item.completedAt ?? '';
+
   const next: InspectionItem = {
     ...item,
+    completedAt,
     estimatedCost: assertCents(item.estimatedCost, 'Custo estimado'),
     actualCost: assertCents(item.actualCost, 'Custo real'),
+    history: addedEntries.length ? [...addedEntries, ...baseHistory].slice(0, 100) : baseHistory,
+    updatedAt: now,
+  };
+  await putOne('inspectionItems', next);
+  if (opts.log !== false && prev && addedEntries.length > 0) {
+    if (prev.status !== next.status) {
+      await logActivity(item.vehicleId, `Inspeção: "${item.name}" → ${labelOf(INSPECTION_STATUS, next.status)}`, 'check', `#/inspecao/item/${item.id}`);
+    } else if (prev.priority !== next.priority) {
+      await logActivity(item.vehicleId, `Inspeção: prioridade de "${item.name}" atualizada`, 'flag', `#/inspecao/item/${item.id}`);
+    } else if (prev.notes.trim() !== next.notes.trim()) {
+      await logActivity(item.vehicleId, `Inspeção: observações de "${item.name}" atualizadas`, 'edit', `#/inspecao/item/${item.id}`);
+    }
+  }
+  return next;
+}
+
+/** Adiciona um registro de mídia ao histórico do item de inspeção sem alterar demais campos. */
+export async function appendInspectionMediaHistory(
+  itemId: ID,
+  kind: 'midia-adicionada' | 'midia-removida',
+  summary: string,
+): Promise<void> {
+  const item = await getOne<InspectionItem>('inspectionItems', itemId);
+  if (!item) return;
+  const entry = makeHistoryEntry(kind, summary);
+  const next: InspectionItem = {
+    ...item,
+    history: [entry, ...(item.history ?? [])].slice(0, 100),
     updatedAt: nowISO(),
   };
   await putOne('inspectionItems', next);
-  if (opts.log !== false && prev && prev.status !== next.status) {
-    await logActivity(item.vehicleId, `Inspeção: "${item.name}" → ${labelOf(INSPECTION_STATUS, next.status)}`, 'check', `#/inspecao/item/${item.id}`);
-  }
-  return next;
+  await logActivity(item.vehicleId, `Inspeção "${item.name}": ${summary}`, 'camera', `#/inspecao/item/${itemId}`);
 }
 
 /** Exclui um item de inspeção e limpa todas as referências em uma única transação atômica. */
