@@ -15,7 +15,7 @@ import {
 import { nowISO, todayISO } from '../lib/utils';
 import { createZipBlob, readZipBlob, type ZipWriteEntry } from '../lib/zip';
 import { clearMediaUrlCache } from './media';
-import type { AIAnalysis, AppSettings, ChatThread, MediaBlob, MediaComparison, MediaRecord, SchemaMeta, Vehicle } from '../types';
+import type { AIAnalysis, AppSettings, ChatThread, MediaBlob, MediaComparison, MediaRecord, ProductComparison, Purchase, SchemaMeta, Vehicle } from '../types';
 
 export const BACKUP_APP_ID = 'classic-garage';
 export const BACKUP_FORMAT_VERSION = 1;
@@ -284,8 +284,20 @@ function validateCentsFields(
         if (p && typeof p === 'object') check((p as Record<string, unknown>).estimatedPrice, `products[${idx}].estimatedPrice`);
       });
     }
-  } else if (storeName === 'purchases') check(record.price, 'price');
-  else if (storeName === 'expenses') {
+  } else if (storeName === 'purchases') {
+    check(record.price, 'price');
+    check(record.originalPrice, 'originalPrice');
+    check(record.shippingCost, 'shippingCost');
+    check(record.extraCost, 'extraCost');
+    if (Array.isArray(record.priceHistory)) {
+      record.priceHistory.forEach((h, idx) => {
+        if (h && typeof h === 'object') {
+          check((h as Record<string, unknown>).price, `priceHistory[${idx}].price`, true);
+          check((h as Record<string, unknown>).shippingCost, `priceHistory[${idx}].shippingCost`);
+        }
+      });
+    }
+  } else if (storeName === 'expenses') {
     check(record.amount, 'amount', true, record.kind === 'adjustment');
     check(record.paidAmount, 'paidAmount');
   } else if (storeName === 'maintenance') {
@@ -553,6 +565,13 @@ export async function inspectBackupZip(file: Blob, fileName = 'backup.zip'): Pro
   const brokenComparisons = comparisons.filter((c) => !mediaIdSet.has(c.beforeMediaId) || !mediaIdSet.has(c.afterMediaId));
   if (brokenComparisons.length > 0) {
     warnings.push(`${brokenComparisons.length} comparação(ões) antes/depois apontam para fotos ausentes neste backup.`);
+  }
+
+  const purchaseIds = new Set(((stagedData.purchases ?? []) as unknown as Purchase[]).map((p) => p.id));
+  const prodComparisons = (stagedData.productComparisons ?? []) as unknown as ProductComparison[];
+  const brokenProdCmps = prodComparisons.filter((c) => c.productIds.some((id) => !purchaseIds.has(id)));
+  if (brokenProdCmps.length > 0) {
+    warnings.push(`${brokenProdCmps.length} comparação(ões) de produtos referenciam produtos ausentes neste backup.`);
   }
 
   if (manifest.strippedSecrets?.length) {

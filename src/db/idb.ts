@@ -8,7 +8,7 @@ import { MONEY_STORES, convertRecordMoneyToCents } from './migrations';
 import type { SchemaMeta } from '../types';
 
 export const DB_NAME = 'classic-garage';
-export const DB_VERSION = 4;
+export const DB_VERSION = 5;
 
 export const STORES = [
   'meta',
@@ -19,6 +19,8 @@ export const STORES = [
   'projectItems',
   'recommendations',
   'purchases',
+  'productCategories',
+  'productComparisons',
   'expenses',
   'financeAccounts',
   'financeCategories',
@@ -45,6 +47,8 @@ export const VEHICLE_STORES: StoreName[] = [
   'projectItems',
   'recommendations',
   'purchases',
+  'productCategories',
+  'productComparisons',
   'expenses',
   'financeAccounts',
   'financeCategories',
@@ -162,6 +166,16 @@ function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
     if (!db.objectStoreNames.contains('mediaComparisons')) {
       const s = db.createObjectStore('mediaComparisons', { keyPath: 'id' });
       s.createIndex('vehicleId', 'vehicleId', { unique: false });
+    }
+  }
+
+  if (oldVersion < 5) {
+    // v5: adiciona categorias personalizadas de produtos e comparações salvas.
+    for (const name of ['productCategories', 'productComparisons'] as StoreName[]) {
+      if (!db.objectStoreNames.contains(name)) {
+        const s = db.createObjectStore(name, { keyPath: 'id' });
+        s.createIndex('vehicleId', 'vehicleId', { unique: false });
+      }
     }
     const metaStore = tx.objectStore('meta');
     const getMeta = metaStore.get('schema');

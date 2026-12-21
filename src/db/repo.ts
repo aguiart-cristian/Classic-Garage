@@ -36,6 +36,8 @@ import type {
   MaintenanceRecord,
   MediaComparison,
   MediaRecord,
+  ProductCategory,
+  ProductComparison,
   ProjectItem,
   Purchase,
   Recommendation,
@@ -691,21 +693,40 @@ export function newPurchase(vehicleId: ID, partial: Partial<Purchase> = {}): Pur
     name: '',
     brand: '',
     model: '',
+    manufacturer: '',
+    sku: '',
+    category: '',
     description: '',
     features: '',
     pros: '',
     cons: '',
     price: null,
+    originalPrice: null,
+    shippingCost: null,
+    extraCost: null,
+    priceDate: todayISO(),
+    priceNotes: '',
+    priceSource: 'manual',
     store: '',
     url: '',
+    warranty: '',
     compatibility: 'verificar',
+    compatibilitySource: '',
+    compatibilityVerifiedAt: '',
     adaptations: '',
+    requiredModifications: '',
+    limitations: '',
     priority: 'media',
     plannedDate: '',
-    status: 'desejado',
+    status: 'pesquisando',
     chosen: false,
+    decisionReason: '',
+    specs: [],
+    priceHistory: [],
     recommendationId: '',
     projectItemId: '',
+    maintenanceId: '',
+    expenseId: '',
     notes: '',
     createdAt: now,
     updatedAt: now,
@@ -715,11 +736,24 @@ export function newPurchase(vehicleId: ID, partial: Partial<Purchase> = {}): Pur
 
 export async function savePurchase(p: Purchase): Promise<Purchase> {
   const prev = await getOne<Purchase>('purchases', p.id);
-  const next: Purchase = { ...p, price: assertCents(p.price, 'Preço'), updatedAt: nowISO() };
+  const priceHistory = (p.priceHistory ?? []).map((h) => ({
+    ...h,
+    price: assertCents(h.price, 'Preço no histórico', { required: true }) as number,
+    shippingCost: assertCents(h.shippingCost, 'Frete no histórico'),
+  }));
+  const next: Purchase = {
+    ...p,
+    price: assertCents(p.price, 'Preço'),
+    originalPrice: assertCents(p.originalPrice, 'Preço original'),
+    shippingCost: assertCents(p.shippingCost, 'Frete'),
+    extraCost: assertCents(p.extraCost, 'Custos extras'),
+    priceHistory,
+    updatedAt: nowISO(),
+  };
   await putOne('purchases', next);
-  if (!prev) await logActivity(p.vehicleId, `Lista de compras: "${p.name}" adicionado`, 'cart', `#/compras`);
+  if (!prev) await logActivity(p.vehicleId, `Produto adicionado: "${p.name}"`, 'cart', `#/comparar/${next.id}`);
   else if (prev.status !== next.status && (next.status === 'comprado' || next.status === 'instalado')) {
-    await logActivity(p.vehicleId, `"${p.name}" marcado como ${next.status}`, 'cart', `#/compras`);
+    await logActivity(p.vehicleId, `"${p.name}" marcado como ${next.status}`, 'cart', `#/comparar/${next.id}`);
   }
   return next;
 }
@@ -727,7 +761,7 @@ export async function savePurchase(p: Purchase): Promise<Purchase> {
 /** Exclui um item de compra e limpa os vínculos em uma única transação atômica. */
 export async function deletePurchase(id: ID): Promise<void> {
   const ref: RefKey = `purchase:${id}`;
-  await atomic(['purchases', 'expenses', 'media'], (os) => {
+  await atomic(['purchases', 'productComparisons', 'expenses', 'media'], (os) => {
     const req = os('purchases').get(id);
     req.onsuccess = () => {
       const p = req.result as Purchase | undefined;
@@ -736,12 +770,136 @@ export async function deletePurchase(id: ID): Promise<void> {
       txUpdateRecords<Expense>(os('expenses'), 'vehicleId', p.vehicleId, (e) =>
         e.purchaseId === id ? { ...e, purchaseId: '', updatedAt: now } : null,
       );
+      txUpdateRecords<ProductComparison>(os('productComparisons'), 'vehicleId', p.vehicleId, (cmp) =>
+        cmp.productIds.includes(id)
+          ? { ...cmp, productIds: cmp.productIds.filter((pid) => pid !== id), updatedAt: now }
+          : null,
+      );
       txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', p.vehicleId, (m) =>
         m.refs.includes(ref) ? { ...m, refs: m.refs.filter((r) => r !== ref), updatedAt: now } : null,
       );
       os('purchases').delete(id);
     };
   });
+}
+
+/* Categorias personalizadas de produtos (sem "Outros" automático) */
+export function newProductCategory(vehicleId: ID, name: string): ProductCategory {
+  const now = nowISO();
+  return { id: uid(), vehicleId, name: name.trim(), createdAt: now, updatedAt: now };
+}
+
+export async function saveProductCategory(cat: ProductCategory): Promise<ProductCategory> {
+  if (!cat.name.trim()) throw new Error('Informe o nome da categoria.');
+  const next = { ...cat, name: cat.name.trim(), updatedAt: nowISO() };
+  await putOne('productCategories', next);
+  return next;
+}
+
+export async function deleteProductCategory(id: ID): Promise<void> {
+  const cat = await getOne<ProductCategory>('productCategories', id);
+  if (!cat) return;
+  const products = await getByVehicle<Purchase>('purchases', cat.vehicleId);
+  if (products.some((p) => p.category === id || p.category === cat.name)) {
+    throw new Error('Esta categoria está em uso por produtos cadastrados e não pode ser excluída.');
+  }
+  await deleteOne('productCategories', id);
+}
+
+/* Comparações salvas de produtos */
+export function newProductComparison(vehicleId: ID, partial: Partial<ProductComparison> = {}): ProductComparison {
+  const now = nowISO();
+  return {
+    id: uid(),
+    vehicleId,
+    title: '',
+    productIds: [],
+    projectItemId: '',
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+    ...partial,
+  };
+}
+
+export async function saveProductComparison(cmp: ProductComparison): Promise<ProductComparison> {
+  const uniqueIds = [...new Set(cmp.productIds)].slice(0, 3);
+  if (uniqueIds.length < 2) throw new Error('Selecione pelo menos 2 produtos para salvar a comparação.');
+  const next = { ...cmp, productIds: uniqueIds, title: cmp.title.trim() || 'Comparação de produtos', updatedAt: nowISO() };
+  await putOne('productComparisons', next);
+  return next;
+}
+
+export async function deleteProductComparison(id: ID): Promise<void> {
+  await deleteOne('productComparisons', id);
+}
+
+/**
+ * Cria uma despesa financeira a partir de um produto comprado (APENAS após confirmação explícita).
+ * Bloqueia duplicatas verificando `purchase.expenseId` e `expenses.purchaseId`.
+ */
+export async function createExpenseFromPurchase(input: {
+  productId: ID;
+  amount: Cents;
+  date: string;
+  accountId: ID | '';
+  category: Expense['category'];
+  categoryId?: ID | '';
+  description?: string;
+  paymentStatus?: Expense['paymentStatus'];
+  notes?: string;
+}): Promise<Expense> {
+  const amount = assertCents(input.amount, 'Valor da despesa', { required: true }) as number;
+  let created!: Expense;
+  let validationErr: Error | null = null;
+
+  try {
+    await atomic(['purchases', 'expenses'], (os, tx) => {
+      const pReq = os('purchases').get(input.productId);
+      pReq.onsuccess = () => {
+        const product = pReq.result as Purchase | undefined;
+        if (!product) {
+          validationErr = new Error('Produto não encontrado.');
+          tx.abort();
+          return;
+        }
+        const expReq = os('expenses').index('vehicleId').getAll(product.vehicleId);
+        expReq.onsuccess = () => {
+          const list = expReq.result as Expense[];
+          const dup = list.find((e) => e.purchaseId === product.id || (product.expenseId && e.id === product.expenseId));
+          if (dup) {
+            validationErr = new Error('Já existe uma despesa vinculada a este produto.');
+            tx.abort();
+            return;
+          }
+          created = newExpense(product.vehicleId, {
+            kind: 'expense',
+            description: input.description?.trim() || product.name,
+            amount,
+            date: input.date || todayISO(),
+            paidDate: input.paymentStatus === 'pendente' ? '' : (input.date || todayISO()),
+            accountId: input.accountId,
+            category: input.category,
+            categoryId: input.categoryId || '',
+            paymentStatus: input.paymentStatus || 'pago',
+            store: product.store,
+            purchaseId: product.id,
+            projectItemId: product.projectItemId,
+            maintenanceId: product.maintenanceId || '',
+            notes: input.notes?.trim() || '',
+          });
+          os('expenses').put(created);
+          os('purchases').put({ ...product, expenseId: created.id, updatedAt: nowISO() });
+        };
+      };
+    });
+  } catch (err) {
+    if (validationErr) throw validationErr;
+    throw err;
+  }
+
+  await logActivity(created.vehicleId, `Despesa criada do produto: ${created.description} (${formatBRL(created.amount)})`, 'money', '#/financeiro');
+  return created;
 }
 
 /* ------------------------------------------------------------------ */

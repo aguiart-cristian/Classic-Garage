@@ -201,7 +201,7 @@ export type RecArea =
   | 'manutencao'
   | 'outro';
 
-export type Compatibility = 'confirmado' | 'provavel' | 'verificar' | 'incompativel';
+export type Compatibility = 'confirmado' | 'provavel' | 'verificar' | 'incompativel' | 'nao-aplicavel';
 export type Difficulty = '' | 'facil' | 'moderada' | 'dificil' | 'profissional';
 export type RecStatus = 'nova' | 'salva' | 'aprovada' | 'rejeitada';
 export type RecKind = 'necessaria' | 'opcional';
@@ -253,7 +253,46 @@ export interface Recommendation extends BaseRecord {
 /* Compras / lista de desejos                                          */
 /* ------------------------------------------------------------------ */
 
-export type PurchaseStatus = 'desejado' | 'pesquisando' | 'escolhido' | 'aguardando' | 'comprado' | 'instalado' | 'desistido';
+export type PurchaseStatus =
+  | 'pesquisando'
+  | 'desejado'
+  | 'verificar-compatibilidade'
+  | 'aguardando-orcamento'
+  | 'escolhido'
+  | 'aguardando'
+  | 'comprado'
+  | 'instalado'
+  | 'desistido';
+
+export interface ProductSpec {
+  id: ID;
+  key: string;
+  label: string;
+  value: string;
+  unit: string;
+}
+
+export interface PriceObservation {
+  id: ID;
+  price: Cents;
+  shippingCost: Cents | null;
+  store: string;
+  date: ISODate;
+  url: string;
+  notes: string;
+  source: 'manual' | 'online';
+}
+
+export interface ProductCategory extends BaseRecord {
+  name: string;
+}
+
+export interface ProductComparison extends BaseRecord {
+  title: string;
+  productIds: ID[];
+  projectItemId: ID | '';
+  notes: string;
+}
 
 export interface Purchase extends BaseRecord {
   /** Agrupa opções do mesmo upgrade (ex.: "Central multimídia"). */
@@ -262,21 +301,40 @@ export interface Purchase extends BaseRecord {
   name: string;
   brand: string;
   model: string;
+  manufacturer?: string;
+  sku?: string;
+  category?: string;
   description: string;
   features: string;
   pros: string;
   cons: string;
   price: Cents | null;
+  originalPrice?: Cents | null;
+  shippingCost?: Cents | null;
+  extraCost?: Cents | null;
+  priceDate?: ISODate | '';
+  priceNotes?: string;
+  priceSource?: 'manual' | 'online';
   store: string;
   url: string;
+  warranty?: string;
   compatibility: Compatibility;
+  compatibilitySource?: 'fabricante' | 'vendedor' | 'dono' | '';
+  compatibilityVerifiedAt?: ISODate | '';
   adaptations: string;
+  requiredModifications?: string;
+  limitations?: string;
   priority: Priority;
   plannedDate: ISODate | '';
   status: PurchaseStatus;
   chosen: boolean;
+  decisionReason?: string;
+  specs?: ProductSpec[];
+  priceHistory?: PriceObservation[];
   recommendationId: ID | '';
   projectItemId: ID | '';
+  maintenanceId?: ID | '';
+  expenseId?: ID | '';
   notes: string;
 }
 

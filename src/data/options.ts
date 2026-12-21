@@ -182,6 +182,7 @@ export const COMPATIBILITY: Option<Compatibility>[] = [
   { value: 'provavel', label: 'Provavelmente compatível', tone: 'info' },
   { value: 'verificar', label: 'Requer verificação', tone: 'warning' },
   { value: 'incompativel', label: 'Não compatível', tone: 'danger' },
+  { value: 'nao-aplicavel', label: 'Não aplicável', tone: 'muted' },
 ];
 
 export const DIFFICULTY: Option<Difficulty>[] = [
@@ -195,15 +196,24 @@ export const DIFFICULTY: Option<Difficulty>[] = [
 /* Compras ------------------------------------------------------------- */
 
 export const PURCHASE_STATUS: Option<PurchaseStatus>[] = [
-  { value: 'desejado', label: 'Desejado', tone: 'neutral' },
   { value: 'pesquisando', label: 'Pesquisando', tone: 'info' },
-  { value: 'escolhido', label: 'Escolhido', tone: 'accent' },
+  { value: 'desejado', label: 'Interessado', tone: 'neutral' },
+  { value: 'verificar-compatibilidade', label: 'Aguardando compatibilidade', tone: 'warning' },
+  { value: 'aguardando-orcamento', label: 'Aguardando orçamento', tone: 'warning' },
+  { value: 'escolhido', label: 'Selecionado', tone: 'accent' },
   { value: 'aguardando', label: 'Aguardando compra', tone: 'warning' },
   { value: 'comprado', label: 'Comprado', tone: 'success' },
   { value: 'instalado', label: 'Instalado', tone: 'success' },
-  { value: 'desistido', label: 'Desisti', tone: 'muted' },
+  { value: 'desistido', label: 'Descartado', tone: 'muted' },
 ];
-export const OPEN_PURCHASE_STATUSES: PurchaseStatus[] = ['desejado', 'pesquisando', 'escolhido', 'aguardando'];
+export const OPEN_PURCHASE_STATUSES: PurchaseStatus[] = [
+  'pesquisando',
+  'desejado',
+  'verificar-compatibilidade',
+  'aguardando-orcamento',
+  'escolhido',
+  'aguardando',
+];
 
 /* Financeiro ---------------------------------------------------------- */
 

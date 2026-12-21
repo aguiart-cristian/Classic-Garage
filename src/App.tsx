@@ -12,6 +12,7 @@ import { FinancePage } from './pages/FinancePage';
 import { GalleryPage } from './pages/GalleryPage';
 import { InspectionPage } from './pages/InspectionPage';
 import { MaintenancePage } from './pages/MaintenancePage';
+import { ProductsPage } from './pages/ProductsPage';
 import { ProjectPage } from './pages/ProjectPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { VehiclePage } from './pages/VehiclePage';
@@ -225,6 +226,8 @@ function Workspace() {
     content = <FinancePage query={route.query} />;
   } else if (activeNav.id === 'galeria') {
     content = <GalleryPage />;
+  } else if (activeNav.id === 'comparar') {
+    content = <ProductsPage routeParts={route.parts} query={route.query} />;
   } else if (activeNav.id === 'configuracoes') {
     content = <SettingsPage />;
   } else {
