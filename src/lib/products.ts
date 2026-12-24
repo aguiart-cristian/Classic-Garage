@@ -3,7 +3,7 @@
  * Todos os valores monetários em centavos inteiros BRL.
  */
 import { matches, normalize, sumCents } from './utils';
-import type { Cents, Compatibility, Expense, ID, InstallmentPurchase, PriceObservation, Purchase, PurchaseStatus } from '../types';
+import type { Cents, Compatibility, Expense, ID, PriceObservation, Purchase, PurchaseStatus } from '../types';
 
 /** Custo total estimado em centavos (preço + frete + custos extras). Retorna null se tudo vazio. */
 export function totalEstimatedProductCents(p: Pick<Purchase, 'price' | 'shippingCost' | 'extraCost'>): Cents | null {
@@ -169,12 +169,4 @@ export function filterAndSortProducts(
 /** Verifica se já existe uma despesa vinculada a este produto (evita duplicidade). */
 export function findLinkedExpense(product: Purchase, expenses: Expense[]): Expense | undefined {
   return expenses.find((e) => e.purchaseId === product.id || (product.expenseId && e.id === product.expenseId));
-}
-
-/** Verifica se já existe uma compra parcelada vinculada a este produto (evita duplicidade). */
-export function findLinkedInstallment(
-  product: Purchase,
-  installments: InstallmentPurchase[],
-): InstallmentPurchase | undefined {
-  return installments.find((ip) => ip.purchaseId === product.id || (product.expenseId && ip.id === product.expenseId));
 }

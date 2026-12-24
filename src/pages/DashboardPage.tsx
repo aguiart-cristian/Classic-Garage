@@ -16,7 +16,6 @@ import type {
   Expense,
   InspectionCategory,
   InspectionItem,
-  InstallmentPurchase,
   ProjectItem,
   Reminder,
 } from '../types';
@@ -30,6 +29,7 @@ import {
   ProgressBar,
   Stat,
 } from '../components/ui';
+import { VehicleBlueprint } from '../components/VehicleBlueprint';
 import { VehiclePhoto } from '../components/VehiclePhoto';
 
 function reminderTone(status: ReminderDueStatus): 'danger' | 'warning' | 'success' | 'muted' {
@@ -53,7 +53,6 @@ export function DashboardPage() {
   const items = useCollection<InspectionItem>('inspectionItems', vehicle.id);
   const projectItems = useCollection<ProjectItem>('projectItems', vehicle.id);
   const expenses = useCollection<Expense>('expenses', vehicle.id);
-  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', vehicle.id);
   const reminders = useCollection<Reminder>('reminders', vehicle.id);
   const activities = useCollection<Activity>('activity', vehicle.id);
 
@@ -65,12 +64,11 @@ export function DashboardPage() {
         items,
         projectItems,
         expenses,
-        installmentPurchases,
         reminders,
         activities,
         settings,
       }),
-    [vehicle, categories, items, projectItems, expenses, installmentPurchases, reminders, activities, settings],
+    [vehicle, categories, items, projectItems, expenses, reminders, activities, settings],
   );
 
   const vehicleName = `${vehicle.make} ${vehicle.model}`.trim() || 'Veículo sem nome';
@@ -149,10 +147,9 @@ export function DashboardPage() {
             </a>
           }
         >
-          Seu banco local já está pronto com as <strong>{categories.length} categorias</strong> e{' '}
-          <strong>{items.length} itens de inspeção</strong> padrão para o {vehicleName}. Comece
-          confirmando a versão e o motor do carro e avaliando os itens em <strong>Inspeções</strong>.
-          Nenhum número abaixo é simulado.
+          Sua oficina local está pronta com <strong>{categories.length} categorias</strong> e{' '}
+          <strong>{items.length} itens de inspeção</strong> para o {vehicleName}. Comece
+          confirmando versão, motor e quilometragem e avaliando os componentes em <strong>Inspeções</strong>.
         </Alert>
       )}
 
@@ -193,28 +190,28 @@ export function DashboardPage() {
         <Stat
           icon="money"
           tone="neutral"
-          label="Total gasto no veículo"
-          value={metrics.finance.recordCount > 0 ? formatBRL(metrics.finance.totalSpentCents) : 'R$ 0,00'}
+          label="Total pago registrado"
+          value={metrics.finance.count > 0 ? formatBRL(metrics.finance.paidCents) : 'R$ 0,00'}
           hint={
-            metrics.finance.pendingTotalCents > 0
-              ? `${formatBRL(metrics.finance.pendingTotalCents)} pendente(s)`
-              : metrics.finance.recordCount > 0
-                ? `${metrics.finance.recordCount} lançamento(s)`
+            metrics.finance.pendingCents + metrics.finance.installmentCents > 0
+              ? `${formatBRL(metrics.finance.pendingCents + metrics.finance.installmentCents)} pendente/parcelado`
+              : metrics.finance.count > 0
+                ? `${metrics.finance.count} lançamento(s)`
                 : 'Nenhum gasto registrado'
           }
           href="#/financeiro"
         />
       </div>
 
-      {/* Inspeção por área + itens pendentes */}
+      {/* Inspeção por área (Blueprint interativo) + itens pendentes */}
       <div class="dash-grid">
         <Card
-          title="Progresso das inspeções por área"
-          subtitle="Percentual de itens aplicáveis já avaliados (não representa nota mecânica profissional)."
+          title="Mapa de inspeção por área"
+          subtitle="Clique em uma zona do diagrama ou na barra correspondente para filtrar as inspeções."
           icon="checkCircle"
           actions={
             <a class="btn btn-ghost btn-sm" href="#/inspecao">
-              Abrir <Icon name="right" size={14} />
+              Ver todas <Icon name="right" size={14} />
             </a>
           }
         >
@@ -225,30 +222,7 @@ export function DashboardPage() {
               text="As categorias e itens de inspeção aparecerão aqui assim que estiverem disponíveis."
             />
           ) : (
-            <div class="area-list">
-              {metrics.inspection.byGroup.map((g) => (
-                <div class="area-row" key={g.group}>
-                  <div class="area-row-head">
-                    <span class="area-row-name">
-                      <Icon name={g.icon} size={15} />
-                      {g.label}
-                    </span>
-                    <span class="area-row-meta">
-                      {g.issues > 0 && <Badge tone="warning">{g.issues} pendência(s)</Badge>}
-                      {g.wishes > 0 && <Badge tone="purple">{g.wishes} melhoria(s)</Badge>}
-                      <span>
-                        {g.evaluated}/{g.applicable}
-                      </span>
-                    </span>
-                  </div>
-                  <ProgressBar
-                    value={g.percentEvaluated}
-                    tone={g.issues > 0 ? 'warning' : g.percentEvaluated === 100 ? 'success' : 'accent'}
-                    ariaLabel={`Progresso em ${g.label}`}
-                  />
-                </div>
-              ))}
-            </div>
+            <VehicleBlueprint vehicleName={vehicleName} groups={metrics.inspection.byGroup} />
           )}
         </Card>
 
@@ -312,7 +286,7 @@ export function DashboardPage() {
             <EmptyState
               icon="roadmap"
               title="Nenhuma tarefa no projeto ainda"
-              text="Quando o módulo Meu projeto estiver ativo, aqui você acompanhará reparos, personalizações, dependências e prioridades."
+              text="Adicione reparos, personalizações, dependências e prioridades no módulo Meu projeto para acompanhar o andamento por aqui."
               action={
                 <a class="btn btn-secondary btn-sm" href="#/projeto">
                   Abrir Meu projeto
@@ -363,7 +337,12 @@ export function DashboardPage() {
             <EmptyState
               icon="clock"
               title="Nenhum lembrete de manutenção ativo"
-              text="Nenhum intervalo é presumido automaticamente. Configure lembretes por data ou quilometragem quando o módulo Manutenção for liberado."
+              text="Configure lembretes por data ou quilometragem na aba Manutenção para acompanhar trocas e revisões."
+              action={
+                <a class="btn btn-secondary btn-sm" href="#/manutencao?tab=lembretes">
+                  Configurar lembretes
+                </a>
+              }
             />
           ) : (
             <div class="item-list">
@@ -392,7 +371,7 @@ export function DashboardPage() {
       <div class="dash-grid-equal">
         <Card
           title="Resumo financeiro"
-          subtitle="Valores registrados em centavos inteiros (R$)."
+          subtitle="Resumo consolidado dos gastos registrados para este veículo."
           icon="money"
           actions={
             <a class="btn btn-ghost btn-sm" href="#/financeiro">
@@ -402,16 +381,18 @@ export function DashboardPage() {
         >
           <div class="finance-strip">
             <div class="finance-box">
-              <span class="finance-box-label">Total no veículo</span>
-              <span class="finance-box-val">{formatBRL(metrics.finance.totalSpentCents)}</span>
-            </div>
-            <div class="finance-box">
               <span class="finance-box-label">Pago</span>
-              <span class="finance-box-val">{formatBRL(metrics.finance.paidTotalCents)}</span>
+              <span class="finance-box-val">{formatBRL(metrics.finance.paidCents)}</span>
             </div>
             <div class="finance-box">
-              <span class="finance-box-label">Pendente</span>
-              <span class="finance-box-val">{formatBRL(metrics.finance.pendingTotalCents)}</span>
+              <span class="finance-box-label">Pendente / parcelado</span>
+              <span class="finance-box-val">
+                {formatBRL(metrics.finance.pendingCents + metrics.finance.installmentCents)}
+              </span>
+            </div>
+            <div class="finance-box">
+              <span class="finance-box-label">Orçamentos</span>
+              <span class="finance-box-val">{formatBRL(metrics.finance.quotedCents)}</span>
             </div>
           </div>
 

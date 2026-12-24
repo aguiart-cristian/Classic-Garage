@@ -25,16 +25,16 @@ import {
   labelOf,
 } from '../data/options';
 import { computeDashboardMetrics } from './dashboard';
-import { computeVehicleFinanceSummary } from './finance';
+import { computeConsolidatedBalance, computeFinancialSummary, kindOfOp } from './finance';
 import { totalEstimatedProductCents } from './products';
 import { evaluateReminder, sortEvaluatedReminders } from './project-maintenance';
 import { formatBRL, formatDate, formatKm, maintenanceTotalCents, todayISO } from './utils';
 import type {
   AppSettings,
   Expense,
+  FinanceAccount,
   InspectionCategory,
   InspectionItem,
-  InstallmentPurchase,
   MaintenanceRecord,
   ProjectItem,
   Purchase,
@@ -72,7 +72,7 @@ export interface AIContextInput {
   maintenance: MaintenanceRecord[];
   reminders: Reminder[];
   expenses: Expense[];
-  installmentPurchases?: InstallmentPurchase[];
+  financeAccounts: FinanceAccount[];
   products: Purchase[];
   today?: string;
 }
@@ -253,29 +253,24 @@ export function buildAIContext(input: AIContextInput, scope: AIContextScope): Bu
 
   if (scope.finance) {
     includedSections.push('Resumo financeiro');
-    const summary = computeVehicleFinanceSummary(
-      input.expenses,
-      input.installmentPurchases ?? [],
-      input.projectItems,
-      todayStr,
-    );
-    const currentYear = todayStr.slice(0, 4);
-    const yearMonths = summary.byMonth.filter((m) => m.month.startsWith(currentYear));
-    const yearTotalCents = yearMonths.reduce((acc, m) => acc + m.totalCents, 0);
+    const summary = computeFinancialSummary(input.expenses, input.settings, todayStr);
+    const yearPrefix = todayStr.slice(0, 4);
+    const yearExpenses = input.expenses.filter((e) => kindOfOp(e) === 'expense' && e.date.startsWith(yearPrefix));
+    const yearSummary = computeFinancialSummary(yearExpenses, input.settings, todayStr);
+    const consolidated = computeConsolidatedBalance(input.financeAccounts, input.expenses);
 
     const lines: string[] = [
-      `Total gasto no veículo: ${formatBRL(summary.totalSpentCents)} | Pago: ${formatBRL(summary.paidTotalCents)} | Pendente: ${formatBRL(summary.pendingTotalCents)}.`,
-      `Gasto no mês atual: ${formatBRL(summary.currentMonthCents)} | Investido no projeto: ${formatBRL(summary.projectInvestedCents)}.`,
-      `Gastos no ano ${currentYear}: ${formatBRL(yearTotalCents)} | Compras parceladas em andamento: ${summary.activeInstallmentCount}.`,
-      `Manutenção: ${formatBRL(summary.maintenanceSpentCents)} | Restauração e personalização: ${formatBRL(summary.restorationSpentCents)}.`,
+      `Saldo consolidado das contas ativas: ${formatBRL(consolidated)}`,
+      `Receitas pagas: ${formatBRL(summary.incomePaidCents)} | Despesas pagas: ${formatBRL(summary.paidCents)} | Pendentes: ${formatBRL(summary.pendingCents)} | Total comprometido: ${formatBRL(summary.committedCents)}.`,
+      `Gasto comprometido no ano ${yearPrefix}: ${formatBRL(yearSummary.committedCents)} (compras no cartão contadas uma única vez; transferências, ajustes e pagamentos de fatura excluídos).`,
     ];
     if (summary.byCategory.length > 0) {
       lines.push(
         `Top categorias: ${summary.byCategory.slice(0, 5).map((c) => `${labelOf(EXPENSE_CATEGORY, c.category)} ${formatBRL(c.totalCents)}`).join(', ')}.`,
       );
     }
-    if (summary.recordCount === 0) missingInfo.push('Nenhum gasto ou compra parcelada cadastrado.');
-    blocks.push(`## Resumo financeiro do veículo\n${lines.join('\n')}`);
+    if (input.expenses.length === 0) missingInfo.push('Nenhum lançamento financeiro cadastrado.');
+    blocks.push(`## Resumo financeiro (sem dados bancários sensíveis)\n${lines.join('\n')}`);
   }
 
   if (scope.products) {

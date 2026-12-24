@@ -4,11 +4,8 @@ import type {
   Difficulty,
   ExpenseCategory,
   InspectionStatus,
-  InstallmentInterval,
-  InstallmentStatus,
   MaintenanceType,
   MediaPhase,
-  PaymentMethod,
   PaymentStatus,
   PreferenceKey,
   Priority,
@@ -221,42 +218,40 @@ export const OPEN_PURCHASE_STATUSES: PurchaseStatus[] = [
 /* Financeiro ---------------------------------------------------------- */
 
 export const EXPENSE_CATEGORY: Option<ExpenseCategory>[] = [
-  { value: 'manutencao-mecanica', label: 'Manutenção mecânica', icon: 'wrench', tone: 'info' },
-  { value: 'eletrica-eletronica', label: 'Elétrica e eletrônica', icon: 'bolt', tone: 'warning' },
-  { value: 'funilaria-pintura', label: 'Funilaria e pintura', icon: 'brush', tone: 'purple' },
-  { value: 'interior-acabamento', label: 'Interior e acabamento', icon: 'seat', tone: 'accent' },
-  { value: 'acessorios-personalizacao', label: 'Acessórios e personalização', icon: 'plus', tone: 'purple' },
-  { value: 'pneus-rodas', label: 'Pneus e rodas', icon: 'tire', tone: 'neutral' },
-  { value: 'combustivel', label: 'Combustível', icon: 'oil', tone: 'warning' },
-  { value: 'documentacao-impostos', label: 'Documentação e impostos', icon: 'doc', tone: 'neutral' },
-  { value: 'lavagem-estetica', label: 'Lavagem e estética', icon: 'sparkle', tone: 'accent' },
-  { value: 'outros-veiculo', label: 'Outros gastos do veículo', icon: 'dots', tone: 'muted' },
-];
-
-export const PAYMENT_METHOD: Option<PaymentMethod>[] = [
-  { value: 'dinheiro', label: 'Dinheiro' },
-  { value: 'pix', label: 'PIX' },
-  { value: 'debito', label: 'Débito' },
-  { value: 'credito', label: 'Crédito' },
-  { value: 'transferencia', label: 'Transferência' },
-  { value: 'outro', label: 'Outro' },
+  { value: 'pecas', label: 'Peças', icon: 'gear' },
+  { value: 'acessorios', label: 'Acessórios', icon: 'plus' },
+  { value: 'mao-de-obra', label: 'Mão de obra', icon: 'wrench' },
+  { value: 'reparos', label: 'Reparos', icon: 'tool' },
+  { value: 'manutencao', label: 'Manutenção', icon: 'oil' },
+  { value: 'instalacao', label: 'Instalações', icon: 'plug' },
+  { value: 'personalizacao', label: 'Personalização', icon: 'brush' },
+  { value: 'limpeza', label: 'Produtos de limpeza', icon: 'sparkle' },
+  { value: 'ferramentas', label: 'Ferramentas', icon: 'tool' },
+  { value: 'documentacao', label: 'Documentação e taxas', icon: 'doc' },
+  { value: 'outros', label: 'Outros', icon: 'dots' },
 ];
 
 export const PAYMENT_STATUS: Option<PaymentStatus>[] = [
   { value: 'pago', label: 'Pago', tone: 'success' },
+  { value: 'parcial', label: 'Parcialmente pago', tone: 'info' },
   { value: 'pendente', label: 'Pendente', tone: 'warning' },
+  { value: 'parcelado', label: 'Parcelado (em andamento)', tone: 'info' },
+  { value: 'orcamento', label: 'Orçamento (ainda não gasto)', tone: 'muted' },
 ];
 
-export const INSTALLMENT_INTERVAL: Option<InstallmentInterval>[] = [
-  { value: 'mensal', label: 'Mensal' },
-  { value: 'quinzenal', label: 'Quinzenal' },
-  { value: 'semanal', label: 'Semanal' },
+export const ACCOUNT_TYPES: Option<'corrente' | 'dinheiro' | 'poupanca' | 'investimento'>[] = [
+  { value: 'corrente', label: 'Conta corrente / banco', icon: 'money' },
+  { value: 'dinheiro', label: 'Carteira / dinheiro', icon: 'money' },
+  { value: 'poupanca', label: 'Poupança / reserva', icon: 'shield' },
+  { value: 'investimento', label: 'Investimentos', icon: 'chart' },
 ];
 
-export const INSTALLMENT_STATUS: Option<InstallmentStatus>[] = [
-  { value: 'em-andamento', label: 'Em andamento', tone: 'info' },
-  { value: 'quitada', label: 'Quitada', tone: 'success' },
-  { value: 'cancelada', label: 'Cancelada', tone: 'muted' },
+export const OPERATION_KINDS: Option<'expense' | 'income' | 'transfer' | 'adjustment' | 'card-payment'>[] = [
+  { value: 'expense', label: 'Despesa', tone: 'danger' },
+  { value: 'income', label: 'Receita', tone: 'success' },
+  { value: 'transfer', label: 'Transferência', tone: 'info' },
+  { value: 'adjustment', label: 'Ajuste de saldo', tone: 'warning' },
+  { value: 'card-payment', label: 'Pagamento de fatura', tone: 'purple' },
 ];
 
 /* Manutenção ---------------------------------------------------------- */

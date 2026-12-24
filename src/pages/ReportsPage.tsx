@@ -24,10 +24,9 @@ import {
 import {
   EXPENSE_CATEGORY,
   INSPECTION_STATUS,
-  INSTALLMENT_STATUS,
   MAINTENANCE_TYPE,
   MEDIA_PHASE,
-  PAYMENT_METHOD,
+  OPERATION_KINDS,
   PAYMENT_STATUS,
   PROJECT_STATUS,
   PURCHASE_STATUS,
@@ -49,20 +48,22 @@ import { getMediaBlob, mediaUrl } from '../services/media';
 import { blobToPdfJpeg, generateReportPdf } from '../services/pdf';
 import { useApp, useCollection } from '../state/hooks';
 import type {
+  CreditCard,
+  CreditInvoice,
   Expense,
   ExpenseCategory,
+  FinanceAccount,
+  FinanceCategory,
   ID,
   InspectionCategory,
   InspectionItem,
   InspectionStatus,
-  InstallmentPurchase,
-  InstallmentStatus,
   MaintenanceRecord,
   MaintenanceStatus,
   MaintenanceType,
   MediaComparison,
   MediaRecord,
-  PaymentMethod,
+  OperationKind,
   PaymentStatus,
   ProductCategory,
   ProductComparison,
@@ -246,7 +247,10 @@ export function ReportsPage() {
   const maintenance = useCollection<MaintenanceRecord>('maintenance', vehicle.id);
   const reminders = useCollection<Reminder>('reminders', vehicle.id);
   const expenses = useCollection<Expense>('expenses', vehicle.id);
-  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', vehicle.id);
+  const financeAccounts = useCollection<FinanceAccount>('financeAccounts', vehicle.id);
+  const financeCategories = useCollection<FinanceCategory>('financeCategories', vehicle.id);
+  const creditCards = useCollection<CreditCard>('creditCards', vehicle.id);
+  const creditInvoices = useCollection<CreditInvoice>('creditInvoices', vehicle.id);
   const products = useCollection<Purchase>('purchases', vehicle.id);
   const productCategories = useCollection<ProductCategory>('productCategories', vehicle.id);
   const productComparisons = useCollection<ProductComparison>('productComparisons', vehicle.id);
@@ -280,7 +284,10 @@ export function ReportsPage() {
         maintenance,
         reminders,
         expenses,
-        installmentPurchases,
+        financeAccounts,
+        financeCategories,
+        creditCards,
+        creditInvoices,
         products,
         productCategories,
         productComparisons,
@@ -297,7 +304,10 @@ export function ReportsPage() {
       maintenance,
       reminders,
       expenses,
-      installmentPurchases,
+      financeAccounts,
+      financeCategories,
+      creditCards,
+      creditInvoices,
       products,
       productCategories,
       productComparisons,
@@ -551,6 +561,22 @@ export function ReportsPage() {
 
               {config.type === 'financeiro' && (
                 <>
+                  <Field label="Conta">
+                    <Select
+                      value={config.accountId}
+                      onChange={(v) => patch({ accountId: v })}
+                      placeholder="Todas as contas"
+                      options={financeAccounts.map((a) => ({ value: a.id, label: a.name }))}
+                    />
+                  </Field>
+                  <Field label="Cartão de crédito">
+                    <Select
+                      value={config.cardId}
+                      onChange={(v) => patch({ cardId: v })}
+                      placeholder="Todos os cartões"
+                      options={creditCards.map((c) => ({ value: c.id, label: c.name }))}
+                    />
+                  </Field>
                   <Field label="Categoria">
                     <Select<ExpenseCategory | ''>
                       value={config.expenseCategory}
@@ -559,28 +585,20 @@ export function ReportsPage() {
                       options={EXPENSE_CATEGORY.map((o) => ({ value: o.value, label: o.label }))}
                     />
                   </Field>
-                  <Field label="Situação do pagamento">
+                  <Field label="Status de pagamento">
                     <Select<PaymentStatus | ''>
                       value={config.paymentStatus}
                       onChange={(v) => patch({ paymentStatus: v })}
-                      placeholder="Todas as situações"
+                      placeholder="Todos os status"
                       options={PAYMENT_STATUS.map((o) => ({ value: o.value, label: o.label }))}
                     />
                   </Field>
-                  <Field label="Forma de pagamento">
-                    <Select<PaymentMethod | ''>
-                      value={config.paymentMethod}
-                      onChange={(v) => patch({ paymentMethod: v })}
-                      placeholder="Todas as formas"
-                      options={PAYMENT_METHOD.map((o) => ({ value: o.value, label: o.label }))}
-                    />
-                  </Field>
-                  <Field label="Situação do parcelamento">
-                    <Select<InstallmentStatus | ''>
-                      value={config.installmentStatus}
-                      onChange={(v) => patch({ installmentStatus: v })}
-                      placeholder="Todas as situações"
-                      options={INSTALLMENT_STATUS.map((o) => ({ value: o.value, label: o.label }))}
+                  <Field label="Tipo de operação">
+                    <Select<OperationKind | ''>
+                      value={config.operationKind}
+                      onChange={(v) => patch({ operationKind: v })}
+                      placeholder="Todas as operações"
+                      options={OPERATION_KINDS.map((o) => ({ value: o.value, label: o.label }))}
                     />
                   </Field>
                 </>
@@ -664,11 +682,7 @@ export function ReportsPage() {
                     Nenhum registro corresponde aos filtros atuais. Você ainda pode abrir a pré-visualização ou ajustar os filtros.
                   </Alert>
                 )}
-                <div class="form-actions mt-sm">
-                  <Button variant="primary" icon="eye" block onClick={() => setStep('preview')}>
-                    Gerar pré-visualização
-                  </Button>
-                </div>
+
               </div>
             </Card>
           </div>

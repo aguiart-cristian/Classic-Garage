@@ -59,11 +59,11 @@ export const NAV_ITEMS: NavItem[] = [
   {
     id: 'financeiro',
     path: '/financeiro',
-    label: 'Financeiro',
+    label: 'Despesas e financeiro',
     shortLabel: 'Financeiro',
     icon: 'money',
     section: 'planejamento',
-    description: 'Controle de despesas, compras parceladas e relatórios de custos do veículo.',
+    description: 'Registro de gastos, pendências e controle financeiro do veículo.',
   },
   {
     id: 'galeria',
