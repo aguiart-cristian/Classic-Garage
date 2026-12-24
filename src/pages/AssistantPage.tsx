@@ -52,10 +52,10 @@ import { useApp, useCollection } from '../state/hooks';
 import type {
   AIProviderId,
   Expense,
-  FinanceAccount,
   ID,
   InspectionCategory,
   InspectionItem,
+  InstallmentPurchase,
   MaintenanceRecord,
   MediaRecord,
   Priority,
@@ -99,7 +99,7 @@ export function AssistantPage() {
   const maintenance = useCollection<MaintenanceRecord>('maintenance', vehicle.id);
   const reminders = useCollection<Reminder>('reminders', vehicle.id);
   const expenses = useCollection<Expense>('expenses', vehicle.id);
-  const financeAccounts = useCollection<FinanceAccount>('financeAccounts', vehicle.id);
+  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', vehicle.id);
   const products = useCollection<Purchase>('purchases', vehicle.id);
   const media = useCollection<MediaRecord>('media', vehicle.id);
 
@@ -187,12 +187,12 @@ export function AssistantPage() {
           maintenance,
           reminders,
           expenses,
-          financeAccounts,
+          installmentPurchases,
           products,
         },
         scope,
       ),
-    [vehicle, settings, categories, inspectionItems, projectItems, maintenance, reminders, expenses, financeAccounts, products, scope],
+    [vehicle, settings, categories, inspectionItems, projectItems, maintenance, reminders, expenses, installmentPurchases, products, scope],
   );
 
   const totalSelectedImages = selectedGalleryIds.length + uploadedImages.length;

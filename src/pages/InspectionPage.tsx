@@ -43,7 +43,7 @@ import {
   TextInput,
 } from '../components/ui';
 
-export function InspectionPage({ routeParts, query }: { routeParts: string[]; query?: URLSearchParams }) {
+export function InspectionPage({ routeParts }: { routeParts: string[] }) {
   // Rotas:
   //   /inspecao                 -> visão geral de categorias + busca global
   //   /inspecao/cat/:categoryId -> itens de uma categoria
@@ -133,15 +133,11 @@ export function InspectionPage({ routeParts, query }: { routeParts: string[]; qu
     );
   }
 
-  const initialGroupParam = (query?.get('group') || '') as AreaGroup | '';
-  const validInitialGroup = AREA_GROUPS.some((g) => g.value === initialGroupParam) ? initialGroupParam : '';
-
   return (
     <InspectionOverview
       categories={sortedCategories}
       items={items}
       mediaCountByItem={mediaCountByItem}
-      initialGroup={validInitialGroup}
     />
   );
 }
@@ -154,27 +150,15 @@ function InspectionOverview({
   categories,
   items,
   mediaCountByItem,
-  initialGroup = '',
 }: {
   categories: InspectionCategory[];
   items: InspectionItem[];
   mediaCountByItem: Map<string, number>;
-  initialGroup?: AreaGroup | '';
 }) {
   const { vehicle } = useApp();
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<InspectionStatus | ''>('');
   const [priorityFilter, setPriorityFilter] = useState<Priority | ''>('');
-  const [groupFilter, setGroupFilter] = useState<AreaGroup | ''>(initialGroup);
-
-  useEffect(() => {
-    setGroupFilter(initialGroup);
-  }, [initialGroup]);
-
-  const visibleCategories = useMemo(
-    () => (groupFilter ? categories.filter((c) => c.group === groupFilter) : categories),
-    [categories, groupFilter],
-  );
 
   const [newCatOpen, setNewCatOpen] = useState(false);
   const [catName, setCatName] = useState('');
@@ -296,38 +280,6 @@ function InspectionOverview({
         )}
       </div>
 
-      {/* Filtro rápido por área (sincronizado com o mapa do painel) */}
-      {!hasFilter && (
-        <div class="chips mb" role="group" aria-label="Filtrar categorias por área">
-          <button
-            type="button"
-            class={`chip ${groupFilter === '' ? 'active' : ''}`}
-            aria-pressed={groupFilter === ''}
-            onClick={() => setGroupFilter('')}
-          >
-            Todas as áreas
-            <span class="chip-count">{categories.length}</span>
-          </button>
-          {AREA_GROUPS.map((g) => {
-            const count = categories.filter((c) => c.group === g.value).length;
-            if (count === 0) return null;
-            return (
-              <button
-                key={g.value}
-                type="button"
-                class={`chip ${groupFilter === g.value ? 'active' : ''}`}
-                aria-pressed={groupFilter === g.value}
-                onClick={() => setGroupFilter(groupFilter === g.value ? '' : g.value)}
-              >
-                <Icon name={g.icon || 'folder'} size={13} />
-                {g.label}
-                <span class="chip-count">{count}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       {/* Resultados de busca ou grade de categorias */}
       {hasFilter ? (
         <Card
@@ -370,7 +322,7 @@ function InspectionOverview({
         </Card>
       ) : (
         <div class="category-grid">
-          {visibleCategories.map((cat) => {
+          {categories.map((cat) => {
             const catItems = items.filter((i) => i.categoryId === cat.id);
             const prog = computeCategoryProgress(catItems);
             return (
@@ -472,34 +424,8 @@ function InspectionCategoryView({
 
   const [deleteCatOpen, setDeleteCatOpen] = useState(false);
   const [deletingCat, setDeletingCat] = useState(false);
-  const [bulkOkOpen, setBulkOkOpen] = useState(false);
-  const [bulkBusy, setBulkBusy] = useState(false);
 
   const prog = useMemo(() => computeCategoryProgress(items), [items]);
-  const uninspectedItems = useMemo(
-    () => items.filter((i) => i.status === 'nao-avaliado'),
-    [items],
-  );
-
-  async function handleBulkMarkOk() {
-    setBulkBusy(true);
-    try {
-      const today = todayISO();
-      for (const it of uninspectedItems) {
-        await saveInspectionItem(
-          {
-            ...it,
-            status: 'bom',
-            inspectedAt: it.inspectedAt || today,
-          },
-          { log: false },
-        );
-      }
-      setBulkOkOpen(false);
-    } finally {
-      setBulkBusy(false);
-    }
-  }
   const filtered = useMemo(
     () => filterInspectionItems(items, { query, status: statusFilter, priority: priorityFilter }),
     [items, query, statusFilter, priorityFilter],
@@ -561,11 +487,6 @@ function InspectionCategoryView({
         back="#/inspecao"
         actions={
           <div class="row-wrap">
-            {uninspectedItems.length > 0 && (
-              <Button variant="subtle" size="sm" icon="check" onClick={() => setBulkOkOpen(true)}>
-                Marcar {uninspectedItems.length} como OK
-              </Button>
-            )}
             <Button variant="secondary" size="sm" icon="plus" onClick={() => setNewItemOpen(true)}>
               Novo item
             </Button>
@@ -688,17 +609,6 @@ function InspectionCategoryView({
           </Field>
         </div>
       </Modal>
-
-      <ConfirmDialog
-        open={bulkOkOpen}
-        variant="primary"
-        title="Marcar itens não avaliados como OK?"
-        message={`Os ${uninspectedItems.length} item(ns) ainda não avaliados em "${category.name}" serão marcados como "Original e em bom estado". Itens já avaliados não serão alterados.`}
-        confirmLabel="Confirmar e marcar"
-        loading={bulkBusy}
-        onCancel={() => setBulkOkOpen(false)}
-        onConfirm={handleBulkMarkOk}
-      />
 
       <ConfirmDialog
         open={deleteCatOpen}

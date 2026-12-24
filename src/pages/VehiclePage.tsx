@@ -7,7 +7,7 @@ import {
   saveSettings,
   saveVehicle,
 } from '../db/repo';
-import { computeSimpleExpensesSummary } from '../lib/finance';
+import { computeVehicleFinanceSummary } from '../lib/finance';
 import { validateVehicle, type VehicleValidationErrors } from '../lib/inspection';
 import { formatBRL, formatDate, formatKm, formatNumber } from '../lib/utils';
 import {
@@ -16,7 +16,7 @@ import {
   setVehicleMainPhoto,
 } from '../services/media';
 import { useApp, useCollection } from '../state/hooks';
-import type { Expense, InspectionItem, MediaRecord, ProjectItem, Vehicle } from '../types';
+import type { Expense, InspectionItem, InstallmentPurchase, MediaRecord, ProjectItem, Vehicle } from '../types';
 import { Icon } from '../components/Icon';
 import { MediaAttachments } from '../components/MediaAttachments';
 import { VehiclePhoto } from '../components/VehiclePhoto';
@@ -54,7 +54,6 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
   const [draft, setDraft] = useState<Vehicle>(vehicle);
   const [errors, setErrors] = useState<VehicleValidationErrors>({});
   const [saving, setSaving] = useState(false);
-  const [equipSaveState, setEquipSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'danger' | 'info'; text: string } | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
 
@@ -73,6 +72,7 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
   const items = useCollection<InspectionItem>('inspectionItems', emptyGarage ? null : vehicle.id);
   const projects = useCollection<ProjectItem>('projectItems', emptyGarage ? null : vehicle.id);
   const expenses = useCollection<Expense>('expenses', emptyGarage ? null : vehicle.id);
+  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', emptyGarage ? null : vehicle.id);
   const media = useCollection<MediaRecord>('media', emptyGarage ? null : vehicle.id);
 
   // Sincroniza rascunho quando o veículo ativo muda
@@ -158,7 +158,7 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
     );
   }
 
-  const paidTotalCents = computeSimpleExpensesSummary(expenses).paidCents;
+  const paidTotalCents = computeVehicleFinanceSummary(expenses, installmentPurchases, projects).paidTotalCents;
   const completedTasks = projects.filter((p) => p.status === 'concluido').length;
   const pendingTasks = projects.filter((p) => p.status !== 'concluido' && p.status !== 'desisti').length;
   const plannedUpgrades = projects.filter(
@@ -174,20 +174,15 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
     setFeedback(null);
   }
 
-  async function setEquipmentChoice(key: string, choice: EquipmentState) {
-    const equip = draft.equipment.filter((k) => k !== key);
-    const missing = draft.missingEquipment.filter((k) => k !== key);
-    if (choice === 'sim') equip.push(key);
-    if (choice === 'nao') missing.push(key);
-
-    setDraft((d) => ({ ...d, equipment: equip, missingEquipment: missing }));
-    setEquipSaveState('saving');
-    try {
-      await saveVehicle({ ...vehicle, equipment: equip, missingEquipment: missing });
-      setEquipSaveState('saved');
-    } catch {
-      setEquipSaveState('idle');
-    }
+  function setEquipmentChoice(key: string, choice: EquipmentState) {
+    setDraft((d) => {
+      const equip = d.equipment.filter((k) => k !== key);
+      const missing = d.missingEquipment.filter((k) => k !== key);
+      if (choice === 'sim') equip.push(key);
+      if (choice === 'nao') missing.push(key);
+      return { ...d, equipment: equip, missingEquipment: missing };
+    });
+    setFeedback(null);
   }
 
   async function handleSave(e: Event) {
@@ -226,7 +221,7 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
       });
       await logActivity(saved.id, `Dados do veículo ${saved.make} ${saved.model} atualizados`, 'car', '#/veiculo');
       setDraft(saved);
-      setFeedback({ tone: 'success', text: 'Dados do veículo salvos com sucesso.' });
+      setFeedback({ tone: 'success', text: 'Alterações salvas localmente no IndexedDB.' });
     } catch (err) {
       setFeedback({ tone: 'danger', text: (err as Error).message || 'Não foi possível salvar os dados do veículo.' });
     } finally {
@@ -520,7 +515,7 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
             <Field label="Data da compra (opcional)">
               <DateInput value={draft.purchaseDate} onChange={(v) => patch('purchaseDate', v)} />
             </Field>
-            <Field label="Valor de aquisição (opcional)" error={errors.purchaseValue}>
+            <Field label="Valor de aquisição (opcional)" error={errors.purchaseValue} hint="Armazenado localmente em centavos inteiros (R$).">
               <MoneyInput value={draft.purchaseValue} onChange={(v) => patch('purchaseValue', v)} />
             </Field>
             <Field label="Condição geral percebida">
@@ -566,15 +561,8 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
 
         <Card
           title="Equipamentos confirmados"
-          subtitle="Marque o que você já conferiu — cada alteração é salva automaticamente. Itens ausentes de fábrica não contam como defeito."
+          subtitle="Marque apenas o que você já conferiu. Itens que o carro nunca teve não são tratados como defeito."
           icon="layers"
-          actions={
-            equipSaveState === 'saving' ? (
-              <Badge tone="info">Salvando…</Badge>
-            ) : equipSaveState === 'saved' ? (
-              <Badge tone="success">Salvo automaticamente</Badge>
-            ) : undefined
-          }
         >
           <div class="equipment-grid">
             {EQUIPMENT.map((eq) => {
@@ -615,14 +603,18 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
               );
             })}
           </div>
-
+          <div class="form-actions mt">
+            <Button type="submit" variant="primary" icon="save" loading={saving}>
+              Salvar equipamentos
+            </Button>
+          </div>
         </Card>
       </form>
 
       {/* Fotos adicionais */}
       <Card
         title="Fotos adicionais do veículo"
-        subtitle="Armazenadas localmente no dispositivo para consulta offline."
+        subtitle="Salvas localmente no IndexedDB como arquivos binários (sem conversão Base64)."
         icon="image"
         class="mt"
       >

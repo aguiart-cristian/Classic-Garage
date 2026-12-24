@@ -12,13 +12,11 @@ import {
   putMany,
   putOne,
   txUpdateRecords,
-  type StoreName,
   VEHICLE_STORES,
   emitChange,
 } from './idb';
 import { INSPECTION_CATALOG, parseCatalogItem } from '../data/inspectionCatalog';
 import { assertCents, formatBRL, maintenanceTotalCents, nowISO, todayISO, uid } from '../lib/utils';
-import { addCycleMonth, computeCardCycleMonth, nextRecurringDate, splitCents } from '../lib/finance';
 import { diffInspectionHistory, makeHistoryEntry } from '../lib/inspection';
 import { wouldCreateCycle } from '../lib/project-maintenance';
 import { INSPECTION_STATUS, PROJECT_STATUS, labelOf } from '../data/options';
@@ -26,22 +24,20 @@ import type {
   Activity,
   AppSettings,
   Cents,
-  CreditCard,
   Expense,
-  FinanceAccount,
-  FinanceCategory,
   ID,
   InspectionCategory,
   InspectionItem,
+  InstallmentPurchase,
   MaintenanceRecord,
   MediaComparison,
   MediaRecord,
+  PaymentMethod,
   ProductCategory,
   ProductComparison,
   ProjectItem,
   Purchase,
   Recommendation,
-  RecurringOperation,
   Reminder,
   Vehicle,
   AIAnalysis,
@@ -58,17 +54,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   key: 'app',
   activeVehicleId: null,
   theme: 'escuro',
-  accent: 'ambar',
+  accent: 'ciano',
   compactMode: false,
   optimizeImages: true,
   maxImageMB: 25,
   maxVideoMB: 300,
   preferences: ['equilibrado'],
   preferencesNotes: '',
-  useBudgetInAI: false,
-  budgetTotal: null,
-  budgetMonthly: null,
-  categoryBudgets: {},
   reminderLeadDays: 30,
   reminderLeadKm: 1000,
   ai: {
@@ -142,16 +134,6 @@ export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSett
   const current = await getSettings();
   const nextAi = { ...current.ai, ...(patch.ai || {}), rememberKey: false };
   const next: AppSettings = { ...current, ...patch, key: 'app', ai: nextAi };
-  next.budgetTotal = assertCents(next.budgetTotal, 'Orçamento total');
-  next.budgetMonthly = assertCents(next.budgetMonthly, 'Orçamento mensal');
-  if (next.categoryBudgets) {
-    const validated: AppSettings['categoryBudgets'] = {};
-    for (const [k, v] of Object.entries(next.categoryBudgets)) {
-      if (v === undefined || v === null) continue;
-      validated[k as keyof AppSettings['categoryBudgets']] = assertCents(v, `Orçamento (${k})`) ?? undefined;
-    }
-    next.categoryBudgets = validated;
-  }
 
   // Atualiza chave apenas em memória; nunca persiste no IndexedDB
   if (patch.ai && 'apiKey' in patch.ai) {
@@ -425,7 +407,7 @@ export async function appendInspectionMediaHistory(
 /** Exclui um item de inspeção e limpa todas as referências em uma única transação atômica. */
 export async function deleteInspectionItem(itemId: ID): Promise<void> {
   const ref: RefKey = `inspection:${itemId}`;
-  await atomic(['inspectionItems', 'projectItems', 'recommendations', 'maintenance', 'media'], (os) => {
+  await atomic(['inspectionItems', 'projectItems', 'recommendations', 'maintenance', 'expenses', 'installmentPurchases', 'media'], (os) => {
     const req = os('inspectionItems').get(itemId);
     req.onsuccess = () => {
       const item = req.result as InspectionItem | undefined;
@@ -443,6 +425,12 @@ export async function deleteInspectionItem(itemId: ID): Promise<void> {
       );
       txUpdateRecords<MaintenanceRecord>(os('maintenance'), 'vehicleId', item.vehicleId, (m) =>
         m.inspectionItemId === itemId ? { ...m, inspectionItemId: '', updatedAt: now } : null,
+      );
+      txUpdateRecords<Expense>(os('expenses'), 'vehicleId', item.vehicleId, (e) =>
+        e.inspectionItemId === itemId ? { ...e, inspectionItemId: '', updatedAt: now } : null,
+      );
+      txUpdateRecords<InstallmentPurchase>(os('installmentPurchases'), 'vehicleId', item.vehicleId, (ip) =>
+        ip.inspectionItemId === itemId ? { ...ip, inspectionItemId: '', updatedAt: now } : null,
       );
       txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', item.vehicleId, (m) =>
         m.refs.includes(ref) ? { ...m, refs: m.refs.filter((r) => r !== ref), updatedAt: now } : null,
@@ -478,7 +466,7 @@ export function newCategory(vehicleId: ID, partial: Partial<InspectionCategory> 
 
 /** Exclui uma categoria, seus itens e limpa todos os vínculos em uma única transação atômica. */
 export async function deleteCategory(categoryId: ID): Promise<void> {
-  await atomic(['inspectionCategories', 'inspectionItems', 'projectItems', 'recommendations', 'maintenance', 'analyses', 'media'], (os) => {
+  await atomic(['inspectionCategories', 'inspectionItems', 'projectItems', 'recommendations', 'maintenance', 'expenses', 'installmentPurchases', 'analyses', 'media'], (os) => {
     const catReq = os('inspectionCategories').get(categoryId);
     catReq.onsuccess = () => {
       const cat = catReq.result as InspectionCategory | undefined;
@@ -517,6 +505,14 @@ export async function deleteCategory(categoryId: ID): Promise<void> {
 
         txUpdateRecords<MaintenanceRecord>(os('maintenance'), 'vehicleId', cat.vehicleId, (m) =>
           m.inspectionItemId && deletedItemIds.has(m.inspectionItemId) ? { ...m, inspectionItemId: '', updatedAt: now } : null,
+        );
+
+        txUpdateRecords<Expense>(os('expenses'), 'vehicleId', cat.vehicleId, (e) =>
+          e.inspectionItemId && deletedItemIds.has(e.inspectionItemId) ? { ...e, inspectionItemId: '', updatedAt: now } : null,
+        );
+
+        txUpdateRecords<InstallmentPurchase>(os('installmentPurchases'), 'vehicleId', cat.vehicleId, (ip) =>
+          ip.inspectionItemId && deletedItemIds.has(ip.inspectionItemId) ? { ...ip, inspectionItemId: '', updatedAt: now } : null,
         );
 
         txUpdateRecords<AIAnalysis>(os('analyses'), 'vehicleId', cat.vehicleId, (a) =>
@@ -605,7 +601,7 @@ export async function saveProjectItem(item: ProjectItem): Promise<ProjectItem> {
 /** Exclui um item de projeto e limpa dependências e vínculos em uma única transação atômica. */
 export async function deleteProjectItem(id: ID): Promise<void> {
   const ref: RefKey = `project:${id}`;
-  await atomic(['projectItems', 'purchases', 'expenses', 'maintenance', 'media'], (os) => {
+  await atomic(['projectItems', 'purchases', 'expenses', 'installmentPurchases', 'maintenance', 'media'], (os) => {
     const req = os('projectItems').get(id);
     req.onsuccess = () => {
       const item = req.result as ProjectItem | undefined;
@@ -628,6 +624,9 @@ export async function deleteProjectItem(id: ID): Promise<void> {
       );
       txUpdateRecords<Expense>(os('expenses'), 'vehicleId', item.vehicleId, (e) =>
         e.projectItemId === id ? { ...e, projectItemId: '', updatedAt: now } : null,
+      );
+      txUpdateRecords<InstallmentPurchase>(os('installmentPurchases'), 'vehicleId', item.vehicleId, (ip) =>
+        ip.projectItemId === id ? { ...ip, projectItemId: '', updatedAt: now } : null,
       );
       txUpdateRecords<MaintenanceRecord>(os('maintenance'), 'vehicleId', item.vehicleId, (m) =>
         m.projectItemId === id ? { ...m, projectItemId: '', updatedAt: now } : null,
@@ -805,7 +804,7 @@ export async function savePurchase(p: Purchase): Promise<Purchase> {
 /** Exclui um item de compra e limpa os vínculos em uma única transação atômica. */
 export async function deletePurchase(id: ID): Promise<void> {
   const ref: RefKey = `purchase:${id}`;
-  await atomic(['purchases', 'productComparisons', 'expenses', 'media'], (os) => {
+  await atomic(['purchases', 'productComparisons', 'expenses', 'installmentPurchases', 'media'], (os) => {
     const req = os('purchases').get(id);
     req.onsuccess = () => {
       const p = req.result as Purchase | undefined;
@@ -813,6 +812,9 @@ export async function deletePurchase(id: ID): Promise<void> {
       const now = nowISO();
       txUpdateRecords<Expense>(os('expenses'), 'vehicleId', p.vehicleId, (e) =>
         e.purchaseId === id ? { ...e, purchaseId: '', updatedAt: now } : null,
+      );
+      txUpdateRecords<InstallmentPurchase>(os('installmentPurchases'), 'vehicleId', p.vehicleId, (ip) =>
+        ip.purchaseId === id ? { ...ip, purchaseId: '', updatedAt: now } : null,
       );
       txUpdateRecords<ProductComparison>(os('productComparisons'), 'vehicleId', p.vehicleId, (cmp) =>
         cmp.productIds.includes(id)
@@ -880,25 +882,25 @@ export async function deleteProductComparison(id: ID): Promise<void> {
 
 /**
  * Cria uma despesa financeira a partir de um produto comprado (APENAS após confirmação explícita).
- * Bloqueia duplicatas verificando `purchase.expenseId` e `expenses.purchaseId`.
+ * Bloqueia duplicatas verificando `purchase.expenseId`, `expenses.purchaseId` e `installmentPurchases.purchaseId`.
  */
 export async function createExpenseFromPurchase(input: {
   productId: ID;
   amount: Cents;
   date: string;
-  accountId: ID | '';
+  paymentMethod?: PaymentMethod;
   category: Expense['category'];
-  categoryId?: ID | '';
   description?: string;
   paymentStatus?: Expense['paymentStatus'];
   notes?: string;
 }): Promise<Expense> {
   const amount = assertCents(input.amount, 'Valor da despesa', { required: true }) as number;
+  if (amount <= 0) throw new Error('O valor da despesa deve ser maior que zero.');
   let created!: Expense;
   let validationErr: Error | null = null;
 
   try {
-    await atomic(['purchases', 'expenses'], (os, tx) => {
+    await atomic(['purchases', 'expenses', 'installmentPurchases'], (os, tx) => {
       const pReq = os('purchases').get(input.productId);
       pReq.onsuccess = () => {
         const product = pReq.result as Purchase | undefined;
@@ -910,30 +912,39 @@ export async function createExpenseFromPurchase(input: {
         const expReq = os('expenses').index('vehicleId').getAll(product.vehicleId);
         expReq.onsuccess = () => {
           const list = expReq.result as Expense[];
-          const dup = list.find((e) => e.purchaseId === product.id || (product.expenseId && e.id === product.expenseId));
-          if (dup) {
+          const dupExp = list.find((e) => e.purchaseId === product.id || (product.expenseId && e.id === product.expenseId));
+          if (dupExp) {
             validationErr = new Error('Já existe uma despesa vinculada a este produto.');
             tx.abort();
             return;
           }
-          created = newExpense(product.vehicleId, {
-            kind: 'expense',
-            description: input.description?.trim() || product.name,
-            amount,
-            date: input.date || todayISO(),
-            paidDate: input.paymentStatus === 'pendente' ? '' : (input.date || todayISO()),
-            accountId: input.accountId,
-            category: input.category,
-            categoryId: input.categoryId || '',
-            paymentStatus: input.paymentStatus || 'pago',
-            store: product.store,
-            purchaseId: product.id,
-            projectItemId: product.projectItemId,
-            maintenanceId: product.maintenanceId || '',
-            notes: input.notes?.trim() || '',
-          });
-          os('expenses').put(created);
-          os('purchases').put({ ...product, expenseId: created.id, updatedAt: nowISO() });
+          const instReq = os('installmentPurchases').index('vehicleId').getAll(product.vehicleId);
+          instReq.onsuccess = () => {
+            const instList = instReq.result as InstallmentPurchase[];
+            const dupInst = instList.find((ip) => ip.purchaseId === product.id || (product.expenseId && ip.id === product.expenseId));
+            if (dupInst) {
+              validationErr = new Error('Já existe uma compra parcelada vinculada a este produto.');
+              tx.abort();
+              return;
+            }
+            const date = input.date || todayISO();
+            const paymentStatus = input.paymentStatus || 'pago';
+            created = newExpense(product.vehicleId, {
+              description: input.description?.trim() || product.name,
+              amount,
+              date,
+              paidDate: paymentStatus === 'pendente' ? '' : date,
+              category: input.category,
+              paymentMethod: input.paymentMethod || 'pix',
+              paymentStatus,
+              purchaseId: product.id,
+              projectItemId: product.projectItemId,
+              maintenanceId: product.maintenanceId || '',
+              notes: input.notes?.trim() || '',
+            });
+            os('expenses').put(created);
+            os('purchases').put({ ...product, expenseId: created.id, updatedAt: nowISO() });
+          };
         };
       };
     });
@@ -947,40 +958,28 @@ export async function createExpenseFromPurchase(input: {
 }
 
 /* ------------------------------------------------------------------ */
-/* Financeiro                                                          */
+/* Financeiro do veículo (despesas e compras parceladas simplificadas) */
 /* ------------------------------------------------------------------ */
 
 export function newExpense(vehicleId: ID, partial: Partial<Expense> = {}): Expense {
   const now = nowISO();
+  const date = partial.date || todayISO();
+  const status = partial.paymentStatus ?? 'pago';
   return {
     id: uid(),
     vehicleId,
-    kind: 'expense',
     description: '',
-    category: 'pecas',
-    categoryId: '',
-    accountId: '',
-    toAccountId: '',
-    transferId: '',
-    date: todayISO(),
-    dueDate: '',
-    paidDate: '',
     amount: 0,
-    paidAmount: null,
-    paymentStatus: 'pago',
-    installments: null,
-    installmentNumber: null,
-    installmentGroupId: '',
-    cardId: '',
-    invoiceMonth: '',
-    isCardPurchase: false,
-    recurringId: '',
-    store: '',
+    date,
+    paidDate: status === 'pago' ? (partial.paidDate ?? date) : '',
+    category: 'manutencao-mecanica',
+    paymentMethod: 'pix',
+    paymentStatus: status,
     notes: '',
     projectItemId: '',
-    purchaseId: '',
     maintenanceId: '',
     inspectionItemId: '',
+    purchaseId: '',
     createdAt: now,
     updatedAt: now,
     ...partial,
@@ -988,76 +987,44 @@ export function newExpense(vehicleId: ID, partial: Partial<Expense> = {}): Expen
 }
 
 export async function saveExpense(e: Expense): Promise<Expense> {
-  const kind = e.kind ?? 'expense';
-  const amount = assertCents(e.amount, 'Valor do lançamento', {
-    required: true,
-    allowNegative: kind === 'adjustment',
-  }) as number;
-  const paidAmount = e.paymentStatus === 'parcial'
-    ? assertCents(e.paidAmount, 'Valor pago parcialmente', { required: false })
-    : e.paidAmount ?? null;
-  if (e.paymentStatus === 'parcial' && paidAmount !== null && paidAmount > amount) {
-    throw new Error('O valor pago parcialmente não pode ser maior que o valor total.');
-  }
+  const amount = assertCents(e.amount, 'Valor da despesa', { required: true }) as number;
+  if (!e.description.trim()) throw new Error('Informe a descrição da despesa.');
+  if (amount <= 0) throw new Error('O valor da despesa deve ser maior que zero.');
+
   const prev = await getOne<Expense>('expenses', e.id);
+  const date = e.date || todayISO();
+  const paymentStatus = e.paymentStatus === 'pendente' ? 'pendente' : 'pago';
   const next: Expense = {
     ...e,
-    kind,
+    description: e.description.trim(),
     amount,
-    paidAmount,
-    paidDate: e.paymentStatus === 'pago' && !e.paidDate ? (e.date || todayISO()) : (e.paidDate ?? ''),
+    date,
+    paymentStatus,
+    paidDate: paymentStatus === 'pago' ? (e.paidDate || date) : '',
+    notes: (e.notes ?? '').trim(),
     updatedAt: nowISO(),
   };
-  await putOne('expenses', next);
+
+  await atomic(['expenses', 'purchases'], (os) => {
+    os('expenses').put(next);
+    if (next.purchaseId) {
+      const pReq = os('purchases').get(next.purchaseId);
+      pReq.onsuccess = () => {
+        const p = pReq.result as Purchase | undefined;
+        if (p && !p.expenseId) {
+          os('purchases').put({ ...p, expenseId: next.id, updatedAt: nowISO() });
+        }
+      };
+    }
+  });
+
   if (!prev) {
-    const label =
-      kind === 'income' ? 'Receita registrada' :
-      kind === 'transfer' ? 'Transferência registrada' :
-      kind === 'adjustment' ? 'Ajuste de saldo registrado' :
-      kind === 'card-payment' ? 'Pagamento de fatura registrado' :
-      'Gasto registrado';
-    await logActivity(e.vehicleId, `${label}: ${e.description} (${formatBRL(next.amount)})`, 'money', '#/financeiro');
+    await logActivity(next.vehicleId, `Despesa registrada: ${next.description} (${formatBRL(next.amount)})`, 'money', '#/financeiro');
   }
   return next;
 }
 
-/** Cria uma transferência atômica entre duas contas distintas (nunca conta como receita/despesa). */
-export async function saveTransfer(input: {
-  vehicleId: ID;
-  fromAccountId: ID;
-  toAccountId: ID;
-  amount: Cents;
-  date: string;
-  description: string;
-  notes?: string;
-}): Promise<Expense> {
-  if (!input.fromAccountId || !input.toAccountId) {
-    throw new Error('Selecione a conta de origem e a conta de destino.');
-  }
-  if (input.fromAccountId === input.toAccountId) {
-    throw new Error('A conta de origem e a de destino devem ser diferentes.');
-  }
-  const amount = assertCents(input.amount, 'Valor da transferência', { required: true }) as number;
-  if (amount <= 0) throw new Error('O valor da transferência deve ser maior que zero.');
-
-  const transferId = uid();
-  return saveExpense(
-    newExpense(input.vehicleId, {
-      kind: 'transfer',
-      transferId,
-      accountId: input.fromAccountId,
-      toAccountId: input.toAccountId,
-      amount,
-      date: input.date || todayISO(),
-      paidDate: input.date || todayISO(),
-      paymentStatus: 'pago',
-      description: input.description.trim() || 'Transferência entre contas',
-      notes: input.notes?.trim() || '',
-    }),
-  );
-}
-
-/** Exclui um gasto e limpa vínculos de mídia e produto em uma única transação atômica. */
+/** Exclui uma despesa e limpa vínculos de mídia e produto em uma única transação atômica. */
 export async function deleteExpense(id: ID): Promise<void> {
   const ref: RefKey = `expense:${id}`;
   await atomic(['expenses', 'purchases', 'media'], (os) => {
@@ -1077,354 +1044,140 @@ export async function deleteExpense(id: ID): Promise<void> {
   });
 }
 
-/* ------------------------------------------------------------------ */
-/* Contas bancárias, carteira e reservas                               */
-/* ------------------------------------------------------------------ */
-
-export function newFinanceAccount(vehicleId: ID, partial: Partial<FinanceAccount> = {}): FinanceAccount {
-  const now = nowISO();
-  return {
-    id: uid(),
-    vehicleId,
-    name: '',
-    type: 'corrente',
-    institution: '',
-    description: '',
-    color: '#38bdf8',
-    openingBalance: 0,
-    archived: false,
-    createdAt: now,
-    updatedAt: now,
-    ...partial,
-  };
-}
-
-export async function saveFinanceAccount(a: FinanceAccount): Promise<FinanceAccount> {
-  if (!a.name.trim()) throw new Error('Informe o nome da conta.');
-  const openingBalance = assertCents(a.openingBalance, 'Saldo inicial', { required: true, allowNegative: true }) as number;
-  const next: FinanceAccount = { ...a, name: a.name.trim(), openingBalance, updatedAt: nowISO() };
-  await putOne('financeAccounts', next);
-  return next;
-}
-
-/** Exclui uma conta apenas se NÃO houver nenhum lançamento ou cartão vinculado a ela. */
-export async function deleteFinanceAccount(id: ID): Promise<void> {
-  const acct = await getOne<FinanceAccount>('financeAccounts', id);
-  if (!acct) return;
-  const [ops, cards] = await Promise.all([
-    getByVehicle<Expense>('expenses', acct.vehicleId),
-    getByVehicle<CreditCard>('creditCards', acct.vehicleId),
-  ]);
-  const usedInOps = ops.some((o) => o.accountId === id || o.toAccountId === id);
-  const usedInCards = cards.some((c) => c.accountId === id);
-  if (usedInOps || usedInCards) {
-    throw new Error('Esta conta possui histórico ou cartão vinculado e não pode ser excluída. Use a opção "Arquivar".');
-  }
-  await deleteOne('financeAccounts', id);
-}
-
-/* ------------------------------------------------------------------ */
-/* Categorias personalizáveis (sem "Outros" automático)                */
-/* ------------------------------------------------------------------ */
-
-export function newFinanceCategory(vehicleId: ID, partial: Partial<FinanceCategory> = {}): FinanceCategory {
-  const now = nowISO();
-  return {
-    id: uid(),
-    vehicleId,
-    name: '',
-    kind: 'despesa',
-    color: '#38bdf8',
-    icon: 'tag',
-    budgetMonthly: null,
-    archived: false,
-    createdAt: now,
-    updatedAt: now,
-    ...partial,
-  };
-}
-
-export async function saveFinanceCategory(c: FinanceCategory): Promise<FinanceCategory> {
-  if (!c.name.trim()) throw new Error('Informe o nome da categoria.');
-  const budgetMonthly = assertCents(c.budgetMonthly, 'Orçamento mensal da categoria');
-  const next: FinanceCategory = { ...c, name: c.name.trim(), budgetMonthly, updatedAt: nowISO() };
-  await putOne('financeCategories', next);
-  return next;
-}
-
-export async function deleteFinanceCategory(id: ID): Promise<void> {
-  const cat = await getOne<FinanceCategory>('financeCategories', id);
-  if (!cat) return;
-  const ops = await getByVehicle<Expense>('expenses', cat.vehicleId);
-  if (ops.some((o) => o.categoryId === id)) {
-    throw new Error('Esta categoria está em uso em lançamentos e não pode ser excluída. Use a opção "Arquivar".');
-  }
-  await deleteOne('financeCategories', id);
-}
-
-/** Cria categorias iniciais sugeridas de posse automotiva (sem categoria genérica "Outros"). */
-export async function seedDefaultFinanceCategories(vehicleId: ID): Promise<number> {
-  const existing = await getByVehicle<FinanceCategory>('financeCategories', vehicleId);
-  const existingNames = new Set(existing.map((c) => c.name.toLowerCase()));
-  const defaults: { name: string; kind: 'despesa' | 'receita'; color: string; icon: string }[] = [
-    { name: 'Combustível', kind: 'despesa', color: '#f59e0b', icon: 'oil' },
-    { name: 'Manutenção', kind: 'despesa', color: '#38bdf8', icon: 'wrench' },
-    { name: 'Reparos', kind: 'despesa', color: '#f87171', icon: 'tool' },
-    { name: 'Peças', kind: 'despesa', color: '#60a5fa', icon: 'gear' },
-    { name: 'Acessórios', kind: 'despesa', color: '#a78bfa', icon: 'plus' },
-    { name: 'Personalização', kind: 'despesa', color: '#c084fc', icon: 'brush' },
-    { name: 'Seguro', kind: 'despesa', color: '#34d399', icon: 'shield' },
-    { name: 'Documentação', kind: 'despesa', color: '#94a3b8', icon: 'doc' },
-    { name: 'Limpeza', kind: 'despesa', color: '#22d3ee', icon: 'sparkle' },
-    { name: 'Estacionamento e pedágios', kind: 'despesa', color: '#fb923c', icon: 'car' },
-    { name: 'Impostos e taxas', kind: 'despesa', color: '#fbbf24', icon: 'receipt' },
-    { name: 'Aporte para o projeto', kind: 'receita', color: '#34d399', icon: 'money' },
-    { name: 'Reembolso', kind: 'receita', color: '#60a5fa', icon: 'swap' },
-  ];
-  const toAdd = defaults
-    .filter((d) => !existingNames.has(d.name.toLowerCase()))
-    .map((d) => newFinanceCategory(vehicleId, d));
-  if (toAdd.length) await putMany('financeCategories', toAdd);
-  return toAdd.length;
-}
-
-/* ------------------------------------------------------------------ */
-/* Cartões de crédito e faturas                                        */
-/* ------------------------------------------------------------------ */
-
-export function newCreditCard(vehicleId: ID, partial: Partial<CreditCard> = {}): CreditCard {
-  const now = nowISO();
-  return {
-    id: uid(),
-    vehicleId,
-    name: '',
-    issuer: '',
-    lastFour: '',
-    creditLimit: 0,
-    closingDay: 10,
-    dueDay: 20,
-    accountId: '',
-    color: '#a78bfa',
-    archived: false,
-    createdAt: now,
-    updatedAt: now,
-    ...partial,
-  };
-}
-
-export async function saveCreditCard(c: CreditCard): Promise<CreditCard> {
-  if (!c.name.trim()) throw new Error('Informe o nome do cartão.');
-  const lastFour = c.lastFour.replace(/\D/g, '').slice(0, 4);
-  const creditLimit = assertCents(c.creditLimit, 'Limite do cartão', { required: true }) as number;
-  if (c.closingDay < 1 || c.closingDay > 28) throw new Error('O dia de fechamento deve ficar entre 1 e 28.');
-  if (c.dueDay < 1 || c.dueDay > 28) throw new Error('O dia de vencimento deve ficar entre 1 e 28.');
-  const next: CreditCard = { ...c, name: c.name.trim(), lastFour, creditLimit, updatedAt: nowISO() };
-  await putOne('creditCards', next);
-  return next;
-}
-
-export async function deleteCreditCard(id: ID): Promise<void> {
-  const card = await getOne<CreditCard>('creditCards', id);
-  if (!card) return;
-  const ops = await getByVehicle<Expense>('expenses', card.vehicleId);
-  if (ops.some((o) => o.cardId === id)) {
-    throw new Error('Este cartão possui compras ou faturas registradas e não pode ser excluído. Use "Arquivar".');
-  }
-  await deleteOne('creditCards', id);
-}
-
-/**
- * Registra compra no cartão (à vista ou parcelada) atomicamente.
- * Cada parcela recebe sua fração exata em centavos (`splitCents`), com `date === purchaseDate`
- * para que a compra seja contabilizada como DESPESA exatamente uma vez na data da compra.
- */
-export async function saveCardPurchase(input: {
-  vehicleId: ID;
-  cardId: ID;
-  description: string;
-  category: Expense['category'];
-  categoryId?: ID | '';
-  purchaseDate: string;
-  totalAmount: Cents;
-  installments: number;
-  firstInvoice?: string;
-  store?: string;
-  notes?: string;
-  projectItemId?: ID | '';
-  maintenanceId?: ID | '';
-  inspectionItemId?: ID | '';
-}): Promise<Expense[]> {
-  const card = await getOne<CreditCard>('creditCards', input.cardId);
-  if (!card) throw new Error('Cartão de crédito não encontrado.');
-  if (!input.description.trim()) throw new Error('Informe a descrição da compra.');
-  const total = assertCents(input.totalAmount, 'Valor total da compra', { required: true }) as number;
-  if (total <= 0) throw new Error('O valor total da compra deve ser maior que zero.');
-  const n = Math.max(1, Math.min(60, Math.floor(input.installments || 1)));
-
-  const parts = splitCents(total, n);
-  const firstMonth = input.firstInvoice || computeCardCycleMonth(input.purchaseDate, card.closingDay);
-  const groupId = uid();
-
-  const rows: Expense[] = parts.map((partAmount, idx) =>
-    newExpense(input.vehicleId, {
-      kind: 'expense',
-      isCardPurchase: true,
-      cardId: card.id,
-      description: n > 1 ? `${input.description.trim()} (${idx + 1}/${n})` : input.description.trim(),
-      category: input.category,
-      categoryId: input.categoryId || '',
-      date: input.purchaseDate || todayISO(),
-      amount: partAmount,
-      paymentStatus: 'pendente',
-      installments: n,
-      installmentNumber: idx + 1,
-      installmentGroupId: groupId,
-      invoiceMonth: addCycleMonth(firstMonth, idx),
-      store: input.store?.trim() || '',
-      notes: input.notes?.trim() || '',
-      projectItemId: input.projectItemId || '',
-      maintenanceId: input.maintenanceId || '',
-      inspectionItemId: input.inspectionItemId || '',
-    }),
-  );
-
-  await atomic(['expenses'], (os) => {
-    for (const r of rows) os('expenses').put(r);
-  });
-  await logActivity(
-    input.vehicleId,
-    `Compra no cartão ${card.name}: ${input.description.trim()} (${formatBRL(total)}${n > 1 ? ` em ${n}x` : ''})`,
-    'money',
-    '#/financeiro',
-  );
-  return rows;
-}
-
-/** Exclui todas as parcelas de uma mesma compra no cartão atomicamente e limpa vínculos. */
-export async function deleteCardPurchaseGroup(groupId: ID): Promise<void> {
-  await atomic(['expenses', 'purchases', 'media'], (os) => {
-    const allReq = os('expenses').getAll();
-    allReq.onsuccess = () => {
-      const all = allReq.result as Expense[];
-      const targets = all.filter((e) => e.installmentGroupId === groupId);
-      if (!targets.length) return;
-      const ids = new Set(targets.map((t) => t.id));
-      const refs = new Set<RefKey>(targets.map((t): RefKey => `expense:${t.id}`));
-      const vehicleId = targets[0].vehicleId;
-      const now = nowISO();
-
-      txUpdateRecords<Purchase>(os('purchases'), 'vehicleId', vehicleId, (p) =>
-        p.expenseId && ids.has(p.expenseId) ? { ...p, expenseId: '', updatedAt: now } : null,
-      );
-      txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', vehicleId, (m) =>
-        m.refs.some((r) => refs.has(r)) ? { ...m, refs: m.refs.filter((r) => !refs.has(r)), updatedAt: now } : null,
-      );
-      for (const t of targets) os('expenses').delete(t.id);
-    };
-  });
-}
-
-/**
- * Registra o pagamento (total ou parcial) de uma fatura de cartão.
- * Cria um lançamento `card-payment` que debita a conta bancária SEM duplicar a despesa!
- */
-export async function payCardInvoice(input: {
-  vehicleId: ID;
-  cardId: ID;
-  invoiceMonth: string;
-  accountId: ID;
-  amount: Cents;
-  date: string;
-}): Promise<Expense> {
-  const card = await getOne<CreditCard>('creditCards', input.cardId);
-  if (!card) throw new Error('Cartão não encontrado.');
-  if (!input.accountId) throw new Error('Selecione a conta para pagamento da fatura.');
-  const amount = assertCents(input.amount, 'Valor do pagamento', { required: true }) as number;
-  if (amount <= 0) throw new Error('O valor do pagamento deve ser maior que zero.');
-
-  return saveExpense(
-    newExpense(input.vehicleId, {
-      kind: 'card-payment',
-      cardId: card.id,
-      invoiceMonth: input.invoiceMonth,
-      accountId: input.accountId,
-      amount,
-      date: input.date || todayISO(),
-      paidDate: input.date || todayISO(),
-      paymentStatus: 'pago',
-      description: `Pagamento fatura ${card.name} (${input.invoiceMonth})`,
-      category: 'documentacao',
-    }),
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Operações recorrentes (geração explícita pelo usuário)              */
-/* ------------------------------------------------------------------ */
-
-export function newRecurringOperation(vehicleId: ID, partial: Partial<RecurringOperation> = {}): RecurringOperation {
+export function newInstallmentPurchase(
+  vehicleId: ID,
+  partial: Partial<InstallmentPurchase> = {},
+): InstallmentPurchase {
   const now = nowISO();
   return {
     id: uid(),
     vehicleId,
     description: '',
-    kind: 'expense',
-    amount: 0,
-    accountId: '',
-    category: 'manutencao',
-    categoryId: '',
-    frequency: 'mensal',
-    nextDate: todayISO(),
-    lastGeneratedDate: '',
-    active: true,
+    totalAmount: 0,
+    installmentCount: 2,
+    installmentAmount: 0,
+    firstDueDate: todayISO(),
+    interval: 'mensal',
+    paidInstallments: 0,
+    status: 'em-andamento',
+    category: 'acessorios-personalizacao',
+    paymentMethod: 'credito',
     notes: '',
+    projectItemId: '',
+    maintenanceId: '',
+    inspectionItemId: '',
+    purchaseId: '',
     createdAt: now,
     updatedAt: now,
     ...partial,
   };
 }
 
-export async function saveRecurringOperation(r: RecurringOperation): Promise<RecurringOperation> {
-  if (!r.description.trim()) throw new Error('Informe a descrição da recorrência.');
-  const amount = assertCents(r.amount, 'Valor recorrente', { required: true }) as number;
-  const next: RecurringOperation = { ...r, description: r.description.trim(), amount, updatedAt: nowISO() };
-  await putOne('financeRecurring', next);
-  return next;
-}
+export async function saveInstallmentPurchase(
+  item: InstallmentPurchase,
+): Promise<InstallmentPurchase> {
+  const totalAmount = assertCents(item.totalAmount, 'Valor total da compra', { required: true }) as number;
+  if (item.installmentAmount !== undefined && item.installmentAmount !== null && item.installmentAmount !== 0) {
+    assertCents(item.installmentAmount, 'Valor da parcela');
+  }
+  if (!item.description.trim()) throw new Error('Informe a descrição da compra parcelada.');
+  if (totalAmount <= 0) throw new Error('O valor total da compra deve ser maior que zero.');
+  if (!Number.isInteger(item.installmentCount) || item.installmentCount < 1 || item.installmentCount > 120) {
+    throw new Error('A quantidade de parcelas deve ser um número inteiro entre 1 e 120.');
+  }
+  const rawPaid = Number.isFinite(item.paidInstallments) ? Math.floor(item.paidInstallments) : 0;
+  let paidInstallments = Math.max(0, Math.min(item.installmentCount, rawPaid));
+  let status = item.status;
+  if (status === 'cancelada') {
+    status = 'cancelada';
+  } else if (status === 'quitada' || paidInstallments >= item.installmentCount) {
+    status = 'quitada';
+    paidInstallments = item.installmentCount;
+  } else {
+    status = 'em-andamento';
+  }
 
-export async function deleteRecurringOperation(id: ID): Promise<void> {
-  await deleteOne('financeRecurring', id);
-}
-
-/** Gera explicitamente um lançamento pendente a partir de uma regra recorrente e avança nextDate. */
-export async function generateFromRecurring(id: ID): Promise<Expense> {
-  const rec = await getOne<RecurringOperation>('financeRecurring', id);
-  if (!rec) throw new Error('Recorrência não encontrada.');
-  const op = newExpense(rec.vehicleId, {
-    kind: rec.kind,
-    description: rec.description,
-    amount: rec.amount,
-    accountId: rec.accountId,
-    category: rec.category,
-    categoryId: rec.categoryId,
-    date: rec.nextDate,
-    dueDate: rec.nextDate,
-    paymentStatus: 'pendente',
-    recurringId: rec.id,
-    notes: rec.notes,
-  });
-  const updatedRec: RecurringOperation = {
-    ...rec,
-    lastGeneratedDate: rec.nextDate,
-    nextDate: nextRecurringDate(rec.nextDate, rec.frequency),
+  const installmentAmount = Math.floor(totalAmount / item.installmentCount);
+  const prev = await getOne<InstallmentPurchase>('installmentPurchases', item.id);
+  const next: InstallmentPurchase = {
+    ...item,
+    description: item.description.trim(),
+    totalAmount,
+    installmentAmount,
+    paidInstallments,
+    status,
+    firstDueDate: item.firstDueDate || todayISO(),
+    interval: item.interval || 'mensal',
+    notes: (item.notes ?? '').trim(),
     updatedAt: nowISO(),
   };
-  await atomic(['expenses', 'financeRecurring'], (os) => {
-    os('expenses').put(op);
-    os('financeRecurring').put(updatedRec);
+
+  await atomic(['installmentPurchases', 'purchases'], (os) => {
+    os('installmentPurchases').put(next);
+    if (next.purchaseId) {
+      const pReq = os('purchases').get(next.purchaseId);
+      pReq.onsuccess = () => {
+        const p = pReq.result as Purchase | undefined;
+        if (p && !p.expenseId) {
+          os('purchases').put({ ...p, expenseId: next.id, updatedAt: nowISO() });
+        }
+      };
+    }
   });
-  await logActivity(rec.vehicleId, `Lançamento recorrente gerado: ${op.description} (${formatBRL(op.amount)})`, 'money', '#/financeiro');
-  return op;
+
+  if (!prev) {
+    await logActivity(
+      next.vehicleId,
+      `Compra parcelada registrada: ${next.description} (${formatBRL(next.totalAmount)} em ${next.installmentCount}x)`,
+      'money',
+      '#/financeiro?tab=parcelamentos',
+    );
+  }
+  return next;
+}
+
+/** Atualiza a quantidade de parcelas pagas de uma compra parcelada e ajusta sua situação. */
+export async function advanceInstallmentPayment(
+  id: ID,
+  nextPaidCount: number,
+): Promise<InstallmentPurchase> {
+  const existing = await getOne<InstallmentPurchase>('installmentPurchases', id);
+  if (!existing) throw new Error('Compra parcelada não encontrada.');
+  const clamped = Math.max(0, Math.min(existing.installmentCount, Math.floor(nextPaidCount)));
+  const status =
+    existing.status === 'cancelada'
+      ? 'cancelada'
+      : clamped >= existing.installmentCount
+        ? 'quitada'
+        : 'em-andamento';
+  const saved = await saveInstallmentPurchase({ ...existing, paidInstallments: clamped, status });
+  await logActivity(
+    saved.vehicleId,
+    `Parcelamento "${saved.description}": ${saved.paidInstallments}/${saved.installmentCount} parcela(s) paga(s)`,
+    'check',
+    '#/financeiro?tab=parcelamentos',
+  );
+  return saved;
+}
+
+/** Exclui uma compra parcelada e limpa vínculos de mídia e produto em uma única transação atômica. */
+export async function deleteInstallmentPurchase(id: ID): Promise<void> {
+  const ref: RefKey = `installment:${id}`;
+  await atomic(['installmentPurchases', 'purchases', 'media'], (os) => {
+    const req = os('installmentPurchases').get(id);
+    req.onsuccess = () => {
+      const ip = req.result as InstallmentPurchase | undefined;
+      if (!ip) return;
+      const now = nowISO();
+      txUpdateRecords<Purchase>(os('purchases'), 'vehicleId', ip.vehicleId, (p) =>
+        p.expenseId === id ? { ...p, expenseId: '', updatedAt: now } : null,
+      );
+      txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', ip.vehicleId, (m) =>
+        m.refs.includes(ref) ? { ...m, refs: m.refs.filter((r) => r !== ref), updatedAt: now } : null,
+      );
+      os('installmentPurchases').delete(id);
+    };
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1536,7 +1289,7 @@ export async function saveMaintenance(m: MaintenanceRecord): Promise<Maintenance
 /** Exclui um registro de manutenção e limpa os vínculos em uma única transação atômica. */
 export async function deleteMaintenance(id: ID): Promise<void> {
   const ref: RefKey = `maintenance:${id}`;
-  await atomic(['maintenance', 'expenses', 'projectItems', 'media'], (os) => {
+  await atomic(['maintenance', 'expenses', 'installmentPurchases', 'projectItems', 'media'], (os) => {
     const req = os('maintenance').get(id);
     req.onsuccess = () => {
       const m = req.result as MaintenanceRecord | undefined;
@@ -1544,6 +1297,9 @@ export async function deleteMaintenance(id: ID): Promise<void> {
       const now = nowISO();
       txUpdateRecords<Expense>(os('expenses'), 'vehicleId', m.vehicleId, (e) =>
         e.maintenanceId === id ? { ...e, maintenanceId: '', updatedAt: now } : null,
+      );
+      txUpdateRecords<InstallmentPurchase>(os('installmentPurchases'), 'vehicleId', m.vehicleId, (ip) =>
+        ip.maintenanceId === id ? { ...ip, maintenanceId: '', updatedAt: now } : null,
       );
       txUpdateRecords<ProjectItem>(os('projectItems'), 'vehicleId', m.vehicleId, (p) => {
         const ids = p.maintenanceIds ?? [];

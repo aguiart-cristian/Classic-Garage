@@ -84,10 +84,6 @@ function makeSyntheticData(): DossierDataBundle {
     maxVideoMB: 50,
     preferences: [],
     preferencesNotes: '',
-    useBudgetInAI: false,
-    budgetTotal: 300000,
-    budgetMonthly: 50000,
-    categoryBudgets: {},
     reminderLeadDays: 30,
     reminderLeadKm: 1000,
     ai: {
@@ -446,7 +442,7 @@ describe('IndexedDB v6 persistence & ZIP backup compatibility', () => {
 
     // Backup export + restore roundtrip
     const exp = await exportBackup();
-    expect(exp.manifest.schemaVersion).toBe(6);
+    expect(exp.manifest.schemaVersion).toBe(7);
     expect(exp.manifest.stores).toContain('analysisDossiers');
 
     await deleteAnalysisDossier(saved.id);

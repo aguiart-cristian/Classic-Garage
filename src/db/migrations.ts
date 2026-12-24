@@ -11,8 +11,8 @@ export type MoneyStoreName =
   | 'recommendations'
   | 'purchases'
   | 'expenses'
-  | 'maintenance'
-  | 'settings';
+  | 'installmentPurchases'
+  | 'maintenance';
 
 export const MONEY_STORES: MoneyStoreName[] = [
   'vehicles',
@@ -21,17 +21,18 @@ export const MONEY_STORES: MoneyStoreName[] = [
   'recommendations',
   'purchases',
   'expenses',
+  'installmentPurchases',
   'maintenance',
-  'settings',
 ];
 
-const SIMPLE_MONEY_FIELDS: Record<Exclude<MoneyStoreName, 'settings'>, string[]> = {
+const SIMPLE_MONEY_FIELDS: Record<MoneyStoreName, string[]> = {
   vehicles: ['purchaseValue'],
   inspectionItems: ['estimatedCost', 'actualCost'],
   projectItems: ['estimatedCost', 'actualCost'],
   recommendations: ['estimatedCostMin', 'estimatedCostMax'],
   purchases: ['price'],
   expenses: ['amount'],
+  installmentPurchases: ['totalAmount', 'installmentAmount'],
   maintenance: ['partsCost', 'laborCost', 'totalCost'],
 };
 
@@ -75,43 +76,6 @@ export function convertRecordMoneyToCents<T extends Record<string, unknown>>(
   let changed = false;
   const id = String(record.id ?? record.key ?? 'sem-id');
   const ctx = `${store}[${id}]`;
-
-  if (store === 'settings') {
-    if (record.key !== 'app') return { record, changed: false, warnings };
-    for (const field of ['budgetTotal', 'budgetMonthly']) {
-      const r = convertField(next, field, ctx, warnings);
-      if (r.changed) {
-        next[field] = r.value;
-        changed = true;
-      }
-    }
-    const catBudgets = record.categoryBudgets;
-    if (catBudgets && typeof catBudgets === 'object' && !Array.isArray(catBudgets)) {
-      const nextCats: Record<string, unknown> = { ...(catBudgets as Record<string, unknown>) };
-      let catChanged = false;
-      for (const [k, v] of Object.entries(nextCats)) {
-        if (v === null || v === undefined) continue;
-        if (typeof v !== 'number' || !Number.isFinite(v)) {
-          warnings.push(`${ctx}.categoryBudgets.${k}: valor não numérico preservado sem conversão.`);
-          continue;
-        }
-        try {
-          const cents = reaisToCents(v);
-          if (cents !== v) {
-            nextCats[k] = cents;
-            catChanged = true;
-          }
-        } catch (err) {
-          warnings.push(`${ctx}.categoryBudgets.${k}: ${(err as Error).message}`);
-        }
-      }
-      if (catChanged) {
-        next.categoryBudgets = nextCats;
-        changed = true;
-      }
-    }
-    return { record: next as T, changed, warnings };
-  }
 
   for (const field of SIMPLE_MONEY_FIELDS[store]) {
     const r = convertField(next, field, ctx, warnings);

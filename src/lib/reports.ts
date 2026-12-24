@@ -15,11 +15,13 @@ import {
   EQUIPMENT,
   EXPENSE_CATEGORY,
   INSPECTION_STATUS,
+  INSTALLMENT_INTERVAL,
+  INSTALLMENT_STATUS,
   ISSUE_STATUSES,
   MAINTENANCE_TYPE,
   MEDIA_PHASE,
   OK_STATUSES,
-  OPERATION_KINDS,
+  PAYMENT_METHOD,
   PAYMENT_STATUS,
   PRIORITY,
   PROJECT_PHASE,
@@ -33,17 +35,10 @@ import {
 import { PRODUCT_CATEGORIES } from '../data/productTemplates';
 import { computeDashboardMetrics } from './dashboard';
 import {
-  computeAccountBalance,
-  computeBudgetStatus,
-  computeCardLimitUsage,
-  computeConsolidatedBalance,
-  computeFinancialSummary,
-  computeInvoiceSummary,
-  computeMonthlyCategorySpend,
-  filterOperations,
-  kindOfOp,
-  remainingAmountOfOp,
-  settledAmountOfOp,
+  computeInstallmentSchedule,
+  computeVehicleFinanceSummary,
+  filterExpenses,
+  filterInstallments,
 } from './finance';
 import { parseMediaRefs, uniqueMediaById } from './gallery';
 import { computeCategoryProgress, filterInspectionItems } from './inspection';
@@ -76,22 +71,20 @@ import type {
   AppSettings,
   Cents,
   Compatibility,
-  CreditCard,
-  CreditInvoice,
   Expense,
   ExpenseCategory,
-  FinanceAccount,
-  FinanceCategory,
   ID,
   InspectionCategory,
   InspectionItem,
   InspectionStatus,
+  InstallmentPurchase,
+  InstallmentStatus,
   MaintenanceRecord,
   MaintenanceStatus,
   MaintenanceType,
   MediaComparison,
   MediaRecord,
-  OperationKind,
+  PaymentMethod,
   PaymentStatus,
   ProductCategory,
   ProductComparison,
@@ -188,17 +181,16 @@ export const REPORT_TYPES: ReportTypeMeta[] = [
     slug: 'financeiro',
     label: 'Relatório financeiro',
     shortLabel: 'Financeiro',
-    description: 'Receitas, despesas, pendências, saldos de contas, cartões, faturas, orçamentos e tendências.',
+    description: 'Total gasto no veículo, despesas pagas e pendentes, compras parceladas, categorias e evolução mensal.',
     icon: 'money',
-    defaultTitle: 'Relatório financeiro',
+    defaultTitle: 'Relatório financeiro do veículo',
     sections: [
-      { key: 'resumo', label: 'Resumo financeiro consolidado', defaultEnabled: true },
-      { key: 'contas', label: 'Saldos de contas', defaultEnabled: true },
-      { key: 'cartoes', label: 'Cartões de crédito e faturas', defaultEnabled: true },
-      { key: 'orcamentos', label: 'Orçamentos e limites', defaultEnabled: true },
+      { key: 'resumo', label: 'Visão geral e indicadores', defaultEnabled: true },
+      { key: 'areas', label: 'Manutenção vs. restauração e personalização', defaultEnabled: true },
       { key: 'categorias', label: 'Gastos por categoria', defaultEnabled: true },
-      { key: 'mensal', label: 'Evolução mensal', defaultEnabled: true },
-      { key: 'lancamentos', label: 'Lançamentos detalhados', defaultEnabled: true },
+      { key: 'mensal', label: 'Gastos por mês e evolução acumulada', defaultEnabled: true },
+      { key: 'parcelamentos', label: 'Compras parceladas', defaultEnabled: true },
+      { key: 'lancamentos', label: 'Histórico detalhado de despesas', defaultEnabled: true },
     ],
   },
   {
@@ -257,11 +249,10 @@ export interface ReportConfig {
   projectId: ID | '';
   projectStatus: ProjectStatus | '';
   // Financeiro
-  accountId: ID | '';
-  cardId: ID | '';
   expenseCategory: ExpenseCategory | '';
   paymentStatus: PaymentStatus | '';
-  operationKind: OperationKind | '';
+  paymentMethod: PaymentMethod | '';
+  installmentStatus: InstallmentStatus | '';
   // Produtos
   productCategory: string;
   purchaseStatus: PurchaseStatus | '';
@@ -289,11 +280,10 @@ export function createDefaultReportConfig(type: ReportType, todayStr = todayISO(
     maintenanceStatus: '',
     projectId: '',
     projectStatus: '',
-    accountId: '',
-    cardId: '',
     expenseCategory: '',
     paymentStatus: '',
-    operationKind: '',
+    paymentMethod: '',
+    installmentStatus: '',
     productCategory: '',
     purchaseStatus: '',
     selectedMediaIds: [],
@@ -315,10 +305,7 @@ export interface ReportDataBundle {
   maintenance: MaintenanceRecord[];
   reminders: Reminder[];
   expenses: Expense[];
-  financeAccounts: FinanceAccount[];
-  financeCategories: FinanceCategory[];
-  creditCards: CreditCard[];
-  creditInvoices: CreditInvoice[];
+  installmentPurchases: InstallmentPurchase[];
   products: Purchase[];
   productCategories: ProductCategory[];
   productComparisons: ProductComparison[];
@@ -812,7 +799,7 @@ function buildMaintenanceReport(config: ReportConfig, data: ReportDataBundle, to
 
   const linkedExpenseByMaint = new Map<ID, Expense[]>();
   for (const e of data.expenses) {
-    if (!e.maintenanceId || kindOfOp(e) !== 'expense') continue;
+    if (!e.maintenanceId) continue;
     const list = linkedExpenseByMaint.get(e.maintenanceId) ?? [];
     list.push(e);
     linkedExpenseByMaint.set(e.maintenanceId, list);
@@ -1036,278 +1023,188 @@ function buildFinancialReport(config: ReportConfig, data: ReportDataBundle, toda
 } {
   const sections: ReportSection[] = [];
   const warnings: string[] = [];
-  const acctMap = new Map(data.financeAccounts.map((a) => [a.id, a.name]));
-  const cardMap = new Map(data.creditCards.map((c) => [c.id, c.name]));
-  const customCatMap = new Map(data.financeCategories.map((c) => [c.id, c.name]));
 
-  const filteredOps = filterOperations(data.expenses, {
+  const filteredExpenses = filterExpenses(data.expenses, {
     fromDate: config.fromDate,
     toDate: config.toDate,
-    accountId: config.accountId,
     category: config.expenseCategory,
-    status: config.paymentStatus,
-    kind: config.operationKind,
-  }).filter((op) => (!config.cardId ? true : op.cardId === config.cardId));
+    paymentStatus: config.paymentStatus,
+    paymentMethod: config.paymentMethod,
+  });
 
-  // Resumo canônico reusing src/lib/finance.ts
-  const summary = computeFinancialSummary(filteredOps, data.settings, todayStr);
-  const consolidatedBalance = computeConsolidatedBalance(data.financeAccounts, data.expenses);
-  const allAccounts = data.financeAccounts.filter((a) => !config.accountId || a.id === config.accountId);
-  const allCards = data.creditCards.filter((c) => !config.cardId || c.id === config.cardId);
+  const filteredInstallments = filterInstallments(data.installmentPurchases, {
+    category: config.expenseCategory,
+    status: config.installmentStatus,
+  }).filter((ip) => {
+    if (config.paymentMethod && ip.paymentMethod !== config.paymentMethod) return false;
+    return true;
+  });
 
-  // Calcula faturas abertas / totais do cartão usando as funções canônicas
-  const cardInvoiceRows: string[][] = [];
-  const targetMonth = (config.toDate || todayStr).slice(0, 7);
-  for (const card of allCards) {
-    const usage = computeCardLimitUsage(card, data.expenses);
-    const inv = computeInvoiceSummary(card, targetMonth, data.expenses, todayStr);
-    const invStatusLabels: Record<string, string> = {
-      aberta: 'Aberta',
-      fechada: 'Fechada',
-      parcial: 'Parcial',
-      paga: 'Paga',
-      vazia: 'Sem lançamentos',
-    };
-    cardInvoiceRows.push([
-      `${card.name}${card.archived ? ' (arquivado)' : ''}${card.lastFour ? ` •••• ${card.lastFour}` : ''}`,
-      formatBRL(card.creditLimit),
-      formatBRL(usage.usedCents),
-      formatBRL(usage.availableCents),
-      `${formatMonth(targetMonth)}: ${formatBRL(inv.totalCents)} (${invStatusLabels[inv.status]})`,
-      formatBRL(inv.remainingCents),
-    ]);
-  }
+  const summary = computeVehicleFinanceSummary(
+    filteredExpenses,
+    filteredInstallments,
+    data.projectItems,
+    todayStr,
+  );
+
+  const projectMap = new Map(data.projectItems.map((p) => [p.id, p.title]));
+  const maintMap = new Map(data.maintenance.map((m) => [m.id, m.description || m.component || 'Serviço']));
 
   if (config.sections.resumo) {
     sections.push({
       kind: 'summary',
-      title: 'Resumo financeiro consolidado',
+      title: 'Visão geral financeira do veículo',
       cards: [
-        { label: 'Receitas recebidas', value: formatBRL(summary.incomePaidCents), hint: summary.incomePendingCents > 0 ? `+ ${formatBRL(summary.incomePendingCents)} a receber` : undefined, tone: 'success' },
-        { label: 'Despesas pagas', value: formatBRL(summary.paidCents), tone: 'danger' },
+        { label: 'Total gasto no veículo', value: formatBRL(summary.totalSpentCents), tone: 'accent' },
+        { label: 'Total pago', value: formatBRL(summary.paidTotalCents), tone: 'success' },
         {
-          label: 'Despesas pendentes',
-          value: formatBRL(sumCents([summary.pendingCents, summary.installmentCents])),
-          tone: summary.pendingCents + summary.installmentCents > 0 ? 'warning' : 'neutral',
+          label: 'Total pendente',
+          value: formatBRL(summary.pendingTotalCents),
+          tone: summary.pendingTotalCents > 0 ? 'warning' : 'neutral',
         },
-        { label: 'Total comprometido (despesas)', value: formatBRL(summary.committedCents), hint: summary.cardPurchasesCents > 0 ? `Inclui ${formatBRL(summary.cardPurchasesCents)} no cartão` : undefined, tone: 'accent' },
-        { label: 'Saldo atual das contas', value: formatBRL(consolidatedBalance), tone: consolidatedBalance < 0 ? 'danger' : 'info' },
-        { label: 'Transferências / Ajustes', value: `${formatBRL(summary.transfersCents)} / ${formatBRL(summary.adjustmentsCents)}`, hint: 'Não entram como receita ou despesa' },
+        { label: 'Gastos no mês atual', value: formatBRL(summary.currentMonthCents), tone: 'info' },
+        { label: 'Investido no projeto', value: formatBRL(summary.projectInvestedCents), tone: 'neutral' },
+        {
+          label: 'Parcelamentos em andamento',
+          value: formatNumber(summary.activeInstallmentCount),
+          hint: `${formatNumber(summary.expenseCount)} despesa(s) avulsa(s)`,
+        },
       ],
-      note: 'Transferências, ajustes de saldo e pagamentos de fatura NÃO são somados como despesas. Compras no cartão entram uma única vez na data da compra.',
+      note: 'Cada despesa e cada parcela válida (não cancelada) é contabilizada exatamente uma vez, sem duplicar o valor total de compras parceladas.',
     });
   }
 
-  if (config.sections.contas) {
+  if (config.sections.areas) {
     sections.push({
       kind: 'table',
-      title: 'Saldos das contas',
+      title: 'Manutenção vs. restauração e personalização',
       columns: [
-        { label: 'Conta', weight: 2.2 },
-        { label: 'Instituição', weight: 1.5 },
-        { label: 'Saldo inicial', weight: 1.15, align: 'right' },
-        { label: 'Saldo atual', weight: 1.15, align: 'right' },
-        { label: 'Situação', weight: 0.9 },
+        { label: 'Grupo', weight: 2.4 },
+        { label: 'Total', weight: 1.2, align: 'right' },
+        { label: 'Participação', weight: 1.0, align: 'right' },
       ],
-      rows: allAccounts.map((a) => [
-        a.name,
-        a.institution || '—',
-        formatBRL(a.openingBalance),
-        formatBRL(computeAccountBalance(a, data.expenses)),
-        a.archived ? 'Arquivada' : 'Ativa',
-      ]),
-      emptyText: 'Nenhuma conta financeira cadastrada.',
-      note: 'Saldos refletem o histórico completo de operações liquidadas da conta.',
-    });
-  }
-
-  if (config.sections.cartoes) {
-    sections.push({
-      kind: 'table',
-      title: `Cartões de crédito e fatura de ${formatMonth(targetMonth)}`,
-      columns: [
-        { label: 'Cartão', weight: 1.8 },
-        { label: 'Limite', weight: 1.0, align: 'right' },
-        { label: 'Em uso', weight: 1.0, align: 'right' },
-        { label: 'Disponível', weight: 1.0, align: 'right' },
-        { label: 'Fatura do mês', weight: 1.5 },
-        { label: 'Saldo fatura', weight: 1.0, align: 'right' },
+      rows: [
+        [
+          'Manutenção',
+          formatBRL(summary.maintenanceSpentCents),
+          `${pct(summary.maintenanceSpentCents, summary.totalSpentCents)}%`,
+        ],
+        [
+          'Restauração e personalização',
+          formatBRL(summary.restorationSpentCents),
+          `${pct(summary.restorationSpentCents, summary.totalSpentCents)}%`,
+        ],
       ],
-      rows: cardInvoiceRows,
-      emptyText: 'Nenhum cartão de crédito cadastrado.',
-    });
-  }
-
-  if (config.sections.orcamentos) {
-    const budgetMonth = (config.toDate || todayStr).slice(0, 7);
-    const monthSpend = computeMonthlyCategorySpend(data.expenses, budgetMonth);
-    const monthTotalSpent = sumCents(Object.values(monthSpend.byStandard));
-    const budgetRows: string[][] = [];
-
-    if (data.settings.budgetTotal !== null) {
-      const allSummary = computeFinancialSummary(data.expenses, data.settings, todayStr);
-      const bs = computeBudgetStatus(data.settings.budgetTotal, allSummary.committedCents);
-      budgetRows.push([
-        'Orçamento total do projeto',
-        formatBRL(bs.limitCents),
-        formatBRL(bs.spentCents),
-        bs.isExceeded ? `Excedido em ${formatBRL(bs.exceededCents)}` : formatBRL(bs.remainingCents),
-        `${bs.usagePct}%`,
-      ]);
-    }
-    if (data.settings.budgetMonthly !== null) {
-      const bs = computeBudgetStatus(data.settings.budgetMonthly, monthTotalSpent);
-      budgetRows.push([
-        `Orçamento mensal (${formatMonth(budgetMonth)})`,
-        formatBRL(bs.limitCents),
-        formatBRL(bs.spentCents),
-        bs.isExceeded ? `Excedido em ${formatBRL(bs.exceededCents)}` : formatBRL(bs.remainingCents),
-        `${bs.usagePct}%`,
-      ]);
-    }
-
-    for (const [cat, limit] of Object.entries(data.settings.categoryBudgets) as [ExpenseCategory, Cents | undefined][]) {
-      if (limit === undefined || limit === null) continue;
-      const spent = monthSpend.byStandard[cat] ?? 0;
-      const bs = computeBudgetStatus(limit, spent);
-      budgetRows.push([
-        `Categoria: ${labelOf(EXPENSE_CATEGORY, cat)} (${formatMonth(budgetMonth)})`,
-        formatBRL(bs.limitCents),
-        formatBRL(bs.spentCents),
-        bs.isExceeded ? `Excedido em ${formatBRL(bs.exceededCents)}` : formatBRL(bs.remainingCents),
-        `${bs.usagePct}%`,
-      ]);
-    }
-
-    for (const fc of data.financeCategories) {
-      if (fc.archived || fc.kind !== 'despesa' || fc.budgetMonthly === null) continue;
-      const spent = monthSpend.byCustom[fc.id] ?? 0;
-      const bs = computeBudgetStatus(fc.budgetMonthly, spent);
-      budgetRows.push([
-        `Categoria: ${fc.name} (${formatMonth(budgetMonth)})`,
-        formatBRL(bs.limitCents),
-        formatBRL(bs.spentCents),
-        bs.isExceeded ? `Excedido em ${formatBRL(bs.exceededCents)}` : formatBRL(bs.remainingCents),
-        `${bs.usagePct}%`,
-      ]);
-    }
-
-    sections.push({
-      kind: 'table',
-      title: 'Situação dos orçamentos',
-      columns: [
-        { label: 'Orçamento', weight: 2.3 },
-        { label: 'Limite', weight: 1.05, align: 'right' },
-        { label: 'Realizado', weight: 1.05, align: 'right' },
-        { label: 'Saldo / Excesso', weight: 1.35, align: 'right' },
-        { label: 'Uso', weight: 0.7, align: 'right' },
-      ],
-      rows: budgetRows,
-      emptyText: 'Nenhum orçamento configurado no módulo Financeiro.',
+      emptyText: 'Sem gastos suficientes para agrupamento por área.',
     });
   }
 
   if (config.sections.categorias) {
     sections.push({
       kind: 'table',
-      title: 'Despesas por categoria (recorte)',
+      title: 'Gastos por categoria',
       columns: [
-        { label: 'Categoria', weight: 2.6 },
-        { label: 'Total', weight: 1.2, align: 'right' },
-        { label: 'Participação', weight: 1.0, align: 'right' },
+        { label: 'Categoria', weight: 2.4 },
+        { label: 'Qtd.', weight: 0.6, align: 'right' },
+        { label: 'Pago', weight: 1.0, align: 'right' },
+        { label: 'Pendente', weight: 1.0, align: 'right' },
+        { label: 'Total', weight: 1.1, align: 'right' },
+        { label: 'Parte', weight: 0.7, align: 'right' },
       ],
       rows: summary.byCategory.map((c) => [
         labelOf(EXPENSE_CATEGORY, c.category),
+        String(c.count),
+        formatBRL(c.paidCents),
+        formatBRL(c.pendingCents),
         formatBRL(c.totalCents),
         `${c.sharePct}%`,
       ]),
-      emptyText: 'Nenhuma despesa encontrada para agrupar por categoria.',
+      emptyText: 'Nenhuma despesa ou compra parcelada encontrada para agrupar por categoria.',
     });
   }
 
   if (config.sections.mensal) {
-    const monthly = new Map<string, { income: Cents[]; expense: Cents[]; transfer: Cents[]; adjustment: Cents[] }>();
-    for (const op of filteredOps) {
-      if (op.paymentStatus === 'orcamento') continue;
-      const ym = op.date.slice(0, 7);
-      if (!/^\d{4}-\d{2}$/.test(ym)) continue;
-      const bucket = monthly.get(ym) ?? { income: [], expense: [], transfer: [], adjustment: [] };
-      const kind = kindOfOp(op);
-      if (kind === 'income') bucket.income.push(settledAmountOfOp(op));
-      else if (kind === 'expense') bucket.expense.push(op.amount);
-      else if (kind === 'transfer') bucket.transfer.push(settledAmountOfOp(op));
-      else if (kind === 'adjustment') bucket.adjustment.push(op.amount);
-      // card-payment ignorado de propósito (não duplica despesa)
-      monthly.set(ym, bucket);
-    }
-    const sortedMonths = [...monthly.keys()].sort();
     sections.push({
       kind: 'table',
-      title: 'Evolução mensal',
+      title: 'Gastos por mês e evolução acumulada',
       columns: [
-        { label: 'Mês', weight: 1.0 },
-        { label: 'Receitas pagas', weight: 1.2, align: 'right' },
-        { label: 'Despesas', weight: 1.2, align: 'right' },
-        { label: 'Resultado', weight: 1.2, align: 'right' },
-        { label: 'Transferências', weight: 1.1, align: 'right' },
+        { label: 'Mês', weight: 1.2 },
+        { label: 'Pago', weight: 1.1, align: 'right' },
+        { label: 'Pendente', weight: 1.1, align: 'right' },
+        { label: 'Total do mês', weight: 1.15, align: 'right' },
+        { label: 'Acumulado', weight: 1.15, align: 'right' },
       ],
-      rows: sortedMonths.map((ym) => {
-        const b = monthly.get(ym)!;
-        const inc = sumCents(b.income);
-        const exp = sumCents(b.expense);
-        const trf = sumCents(b.transfer);
-        return [formatMonth(ym), formatBRL(inc), formatBRL(exp), formatBRL(inc - exp), formatBRL(trf)];
-      }),
+      rows: summary.byMonth.map((m) => [
+        formatMonth(m.month),
+        formatBRL(m.paidCents),
+        formatBRL(m.pendingCents),
+        formatBRL(m.totalCents),
+        formatBRL(m.cumulativeCents),
+      ]),
       emptyText: 'Sem movimentação suficiente para evolução mensal.',
-      note: 'Pagamentos de fatura não entram nas despesas mensais para evitar dupla contagem com as compras no cartão.',
+      note: 'Compras parceladas são distribuídas nos meses dos respectivos vencimentos para evitar dupla contagem.',
+    });
+  }
+
+  if (config.sections.parcelamentos) {
+    sections.push({
+      kind: 'table',
+      title: 'Compras parceladas',
+      columns: [
+        { label: 'Descrição', weight: 2.1 },
+        { label: 'Categoria', weight: 1.3 },
+        { label: 'Parcelas', weight: 1.0 },
+        { label: 'Pago', weight: 1.0, align: 'right' },
+        { label: 'Restante', weight: 1.0, align: 'right' },
+        { label: 'Total', weight: 1.0, align: 'right' },
+        { label: 'Situação', weight: 0.95 },
+      ],
+      rows: filteredInstallments.map((ip) => {
+        const sched = computeInstallmentSchedule(ip, todayStr);
+        return [
+          `${ip.description}\n${labelOf(INSTALLMENT_INTERVAL, ip.interval)} · ${labelOf(PAYMENT_METHOD, ip.paymentMethod)}`,
+          labelOf(EXPENSE_CATEGORY, ip.category),
+          `${sched.paidCount}/${ip.installmentCount}\nPróx.: ${sched.nextDueParcel ? formatDate(sched.nextDueParcel.dueDate) : '—'}`,
+          formatBRL(sched.paidAmountCents),
+          formatBRL(sched.remainingAmountCents),
+          formatBRL(ip.totalAmount),
+          labelOf(INSTALLMENT_STATUS, ip.status),
+        ];
+      }),
+      emptyText: 'Nenhuma compra parcelada cadastrada para os filtros selecionados.',
     });
   }
 
   if (config.sections.lancamentos) {
     sections.push({
       kind: 'table',
-      title: 'Lançamentos detalhados',
+      title: 'Histórico detalhado de despesas',
       columns: [
         { label: 'Data', weight: 0.9 },
-        { label: 'Descrição / Conta', weight: 2.3 },
-        { label: 'Tipo', weight: 1.05 },
-        { label: 'Categoria', weight: 1.15 },
-        { label: 'Status', weight: 1.05 },
+        { label: 'Descrição / Vínculo', weight: 2.4 },
+        { label: 'Categoria', weight: 1.3 },
+        { label: 'Pagamento', weight: 1.0 },
+        { label: 'Situação', weight: 0.9 },
         { label: 'Valor', weight: 1.05, align: 'right' },
       ],
-      rows: filteredOps.map((op) => {
-        const kind = kindOfOp(op);
-        const acct = op.isCardPurchase
-          ? safeRefText(op.cardId, cardMap, 'Cartão removido')
-          : kind === 'transfer'
-            ? `${safeRefText(op.accountId, acctMap, 'Conta removida')} para ${safeRefText(op.toAccountId, acctMap, 'Conta removida')}`
-            : safeRefText(op.accountId, acctMap);
-        const catName = op.categoryId && customCatMap.has(op.categoryId)
-          ? customCatMap.get(op.categoryId)!
-          : labelOf(EXPENSE_CATEGORY, op.category);
-        const instTag =
-          op.installments && op.installments > 1 && op.installmentNumber
-            ? `(${op.installmentNumber}/${op.installments})`
-            : '';
-        const inst = instTag && !op.description.includes(instTag) ? ` ${instTag}` : '';
-        const partialInfo =
-          op.paymentStatus === 'parcial'
-            ? `\nResta ${formatBRL(remainingAmountOfOp(op))}`
-            : '';
+      rows: filteredExpenses.map((e) => {
+        const linkParts: string[] = [];
+        if (e.projectItemId) linkParts.push(`Projeto: ${safeRefText(e.projectItemId, projectMap, 'removido')}`);
+        if (e.maintenanceId) linkParts.push(`Manutenção: ${safeRefText(e.maintenanceId, maintMap, 'removida')}`);
         return [
-          formatDate(op.date),
-          `${op.description}${inst}\n${acct}`,
-          labelOf(OPERATION_KINDS, kind),
-          kind === 'transfer' || kind === 'adjustment' || kind === 'card-payment' ? '—' : catName,
-          `${labelOf(PAYMENT_STATUS, op.paymentStatus)}${partialInfo}`,
-          formatBRL(op.amount),
+          formatDate(e.date),
+          linkParts.length ? `${e.description}\n${linkParts.join(' · ')}` : e.description,
+          labelOf(EXPENSE_CATEGORY, e.category),
+          labelOf(PAYMENT_METHOD, e.paymentMethod),
+          labelOf(PAYMENT_STATUS, e.paymentStatus),
+          formatBRL(e.amount),
         ];
       }),
-      emptyText: 'Nenhum lançamento financeiro encontrado para os filtros selecionados.',
+      emptyText: 'Nenhuma despesa avulsa encontrada para os filtros selecionados.',
     });
   }
 
-  return { sections, recordCount: filteredOps.length, warnings };
+  return { sections, recordCount: summary.recordCount, warnings };
 }
 
 /* ------------------------------------------------------------------ */

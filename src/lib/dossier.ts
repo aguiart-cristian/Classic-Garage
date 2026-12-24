@@ -655,14 +655,8 @@ export function buildAnalysisDossier(
     const finLines: string[] = [
       '## 11. Contexto financeiro autorizado',
       '',
-      '*Nota de privacidade: dados de contas bancárias, números de cartão e lançamentos sem relação direta não são incluídos neste dossiê.*',
+      '*Nota de privacidade: lançamentos detalhados sem relação direta não são incluídos neste dossiê.*',
     ];
-    if (config.includeBudget && data.settings.budgetTotal !== null) {
-      finLines.push(`- **Orçamento total configurado no app:** ${formatBRL(data.settings.budgetTotal)}`);
-    }
-    if (config.includeBudget && data.settings.budgetMonthly !== null) {
-      finLines.push(`- **Orçamento mensal configurado no app:** ${formatBRL(data.settings.budgetMonthly)}`);
-    }
     if (config.includeMaintenanceCosts && data.maintenance.length > 0) {
       const mTotal = sumCents(data.maintenance.map((m) => maintenanceTotalCents(m)));
       finLines.push(`- **Total registrado em manutenções:** ${formatBRL(mTotal)} (${formatNumber(data.maintenance.length)} registro(s))`);

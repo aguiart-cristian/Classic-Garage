@@ -591,7 +591,7 @@ function ProjectItemEditor({
       <PageHeader
         icon="roadmap"
         title={isNew ? 'Nova tarefa ou melhoria' : draft.title || 'Tarefa do projeto'}
-        subtitle="Defina tipo, prioridade, custos estimados, dependências e vínculos com inspeção e manutenção."
+        subtitle="Defina tipo, prioridade, custos em centavos, dependências e vínculos com inspeção e manutenção."
         back="#/projeto"
         actions={
           !isNew ? (
@@ -908,6 +908,22 @@ function ProjectItemEditor({
                   ))}
                 </div>
               )}
+            </Card>
+          )}
+
+          {!isNew && (
+            <Card
+              title="Financeiro da etapa"
+              icon="money"
+              actions={
+                <a class="btn btn-secondary btn-sm" href={`#/financeiro?fromProject=${draft.id}`}>
+                  <Icon name="plus" size={14} /> Registrar despesa
+                </a>
+              }
+            >
+              <p class="field-hint">
+                Nenhum gasto é criado automaticamente ao salvar uma etapa. Use o botão acima para lançar a despesa vinculada no Financeiro.
+              </p>
             </Card>
           )}
 

@@ -254,7 +254,7 @@ export function GalleryPage() {
 
       if (res.errors.length > 0) setUploadErrors(res.errors);
       if (res.added.length > 0) {
-        setFeedback({ tone: 'success', text: `${res.added.length} arquivo(s) salvo(s) no dispositivo.` });
+        setFeedback({ tone: 'success', text: `${res.added.length} arquivo(s) salvo(s) localmente no IndexedDB.` });
         if (res.errors.length === 0) {
           setUploadOpen(false);
           setUpDesc('');
@@ -354,7 +354,7 @@ export function GalleryPage() {
       <PageHeader
         icon="image"
         title="Galeria"
-        subtitle="Fotos e vídeos salvos localmente no dispositivo, organizados por área, data e antes/depois."
+        subtitle="Coleção visual do veículo. Exibe diretamente as mídias armazenadas no IndexedDB sem duplicar arquivos."
         actions={
           <div class="row-wrap">
             <Button variant="secondary" size="sm" icon="compare" onClick={() => setTab('comparar')}>
@@ -785,7 +785,7 @@ export function GalleryPage() {
         open={uploadOpen}
         size="md"
         title="Adicionar fotos e vídeos"
-        subtitle="Armazenado localmente no dispositivo. Nenhum arquivo é enviado para servidores externos."
+        subtitle="Salvo localmente no IndexedDB. Nada é enviado para fora do dispositivo."
         onClose={() => setUploadOpen(false)}
       >
         <div class="stack">
@@ -927,7 +927,7 @@ export function GalleryPage() {
         title="Excluir esta mídia definitivamente?"
         message={
           deleteTarget
-            ? `Esta ação exclui o arquivo "${deleteTarget.name}" do armazenamento local e remove referências em veículos, comparações, análises e conversas.` +
+            ? `Esta ação exclui o arquivo "${deleteTarget.name}" do IndexedDB e remove referências em veículos, comparações, análises e conversas.` +
               (deleteTarget.refs.length > 0 ? `\n\nAtenção: existem ${deleteTarget.refs.length} vínculo(s) registrado(s) neste item.` : '')
             : ''
         }

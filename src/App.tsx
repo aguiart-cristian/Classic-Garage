@@ -27,6 +27,7 @@ import type {
   Expense,
   InspectionCategory,
   InspectionItem,
+  InstallmentPurchase,
   MaintenanceRecord,
   MediaRecord,
   ProjectItem,
@@ -45,6 +46,7 @@ function Workspace() {
   const items = useCollection<InspectionItem>('inspectionItems', vehicle.id);
   const projectItems = useCollection<ProjectItem>('projectItems', vehicle.id);
   const expenses = useCollection<Expense>('expenses', vehicle.id);
+  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', vehicle.id);
   const reminders = useCollection<Reminder>('reminders', vehicle.id);
   const maintenance = useCollection<MaintenanceRecord>('maintenance', vehicle.id);
   const media = useCollection<MediaRecord>('media', vehicle.id);
@@ -59,11 +61,12 @@ function Workspace() {
       items,
       projectItems,
       expenses,
+      installmentPurchases,
       reminders,
       activities: [],
       settings,
     }).maintenance.overdueCount;
-  }, [vehicle, categories, items, projectItems, expenses, reminders, settings]);
+  }, [vehicle, categories, items, projectItems, expenses, installmentPurchases, reminders, settings]);
 
   const placeholderSpecs: Record<string, PlaceholderSpec> = {
     veiculo: {
@@ -113,8 +116,8 @@ function Workspace() {
       stageLabel: 'Módulo Manutenção',
       plannedFeatures: [
         'Registro de trocas de óleo, filtros, freios, pneus, bateria e revisões.',
-        'Cálculo automático de peças + mão de obra.',
-        'Lembretes configuráveis por data e/ou quilometragem.',
+        'Cálculo consistente de peças + mão de obra em centavos inteiros.',
+        'Lembretes configuráveis por data e/ou quilometragem (sem intervalos inventados).',
         'Atualização automática de quilometragem e último serviço.',
       ],
       dataFacts: [
@@ -127,20 +130,19 @@ function Workspace() {
       stageLabel: 'Módulo Despesas e financeiro',
       plannedFeatures: [
         'Registro de peças, mão de obra, acessórios, limpeza e documentação.',
-        'Controle exato de valores (R$) e status de pagamento.',
+        'Cálculos exatos em centavos inteiros (R$) e status de pagamento.',
         'Orçamento total, mensal e limites por categoria.',
         'Gráficos claros de evolução e distribuição dos gastos.',
       ],
       dataFacts: [
-        ['Lançamentos', formatNumber(expenses.length)],
-        ['Orçamento total', settings.budgetTotal !== null ? formatBRL(settings.budgetTotal) : 'Não definido'],
-        ['Orçamento mensal', settings.budgetMonthly !== null ? formatBRL(settings.budgetMonthly) : 'Não definido'],
+        ['Despesas registradas', formatNumber(expenses.length)],
+        ['Compras parceladas', formatNumber(installmentPurchases.length)],
       ],
     },
     galeria: {
       stageLabel: 'Módulo Galeria',
       plannedFeatures: [
-        'Upload e captura de fotos e vídeos salvos localmente no dispositivo.',
+        'Upload e captura de fotos e vídeos locais armazenados no IndexedDB.',
         'Player de vídeo integrado e extração de quadros para análise visual.',
         'Organização por área do veículo, data, projeto e item de inspeção.',
         'Comparação lado a lado antes e depois.',
@@ -221,7 +223,7 @@ function Workspace() {
   } else if (activeNav.id === 'veiculo') {
     content = <VehiclePage />;
   } else if (activeNav.id === 'inspecao') {
-    content = <InspectionPage routeParts={route.parts} query={route.query} />;
+    content = <InspectionPage routeParts={route.parts} />;
   } else if (activeNav.id === 'projeto') {
     content = <ProjectPage routeParts={route.parts} query={route.query} />;
   } else if (activeNav.id === 'manutencao') {
@@ -299,7 +301,7 @@ export function App() {
     return (
       <main class="boot">
         <div class="boot-logo">CG</div>
-        <LoadingState label="Inicializando painel local…" />
+        <LoadingState label="Abrindo banco de dados local…" />
       </main>
     );
   }

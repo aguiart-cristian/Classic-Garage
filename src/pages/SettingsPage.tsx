@@ -230,7 +230,7 @@ export function SettingsPage() {
         {/* 1. Backup completo */}
         <Card
           title="Backup completo (.zip)"
-          subtitle="Exporta todos os registros e mídias originais em um único arquivo ZIP (sem chaves de API) para guardar com segurança."
+          subtitle="Exporta todos os dados locais e mídias originais (sem Base64 e sem chave de API) para você guardar fora do navegador."
           icon="archive"
           actions={
             settings.lastBackupAt ? (
@@ -242,7 +242,7 @@ export function SettingsPage() {
         >
           <p class="muted mb-sm">
             O arquivo inclui veículos, categorias e itens de inspeção, histórico, projetos,
-            manutenções, lembretes, despesas, compras, recomendações,
+            manutenções, lembretes, despesas em centavos inteiros, compras, recomendações,
             conversas/análises de IA (se existirem), configurações e todas as fotos e vídeos
             salvos no dispositivo.
           </p>
@@ -388,7 +388,7 @@ export function SettingsPage() {
                   items={[
                     ['Tarefas do projeto', String(preview.summary.projectItems)],
                     ['Manutenções / lembretes', `${preview.summary.maintenance} / ${preview.summary.reminders}`],
-                    ['Despesas / compras', `${preview.summary.expenses} / ${preview.summary.purchases}`],
+                    ['Despesas / parcelamentos / compras', `${preview.summary.expenses} / ${preview.summary.installmentPurchases} / ${preview.summary.purchases}`],
                     ['Recomendações / análises / chats', `${preview.summary.recommendations} / ${preview.summary.analyses} / ${preview.summary.chats}`],
                     ['Mídias', `${preview.summary.mediaCount} (${formatBytes(preview.summary.mediaTotalBytes)})`],
                   ]}
@@ -415,7 +415,7 @@ export function SettingsPage() {
         {/* 3. Proteção do armazenamento local */}
         <Card
           title="Armazenamento local"
-          subtitle="Todos os dados ficam salvos no armazenamento local deste navegador. Nada é enviado para a nuvem."
+          subtitle="Todos os dados ficam no navegador deste dispositivo (IndexedDB). Nada é enviado para a nuvem."
           icon="database"
           actions={
             storage?.supported ? (
@@ -588,7 +588,7 @@ export function SettingsPage() {
           )}
 
           <p class="field-hint mt-sm">
-            Atualizações nunca apagam seus dados locais e nunca recarregam a tela enquanto você edita registros. Os recursos de IA continuam exigindo conexão com a internet.
+            Atualizações nunca apagam dados do IndexedDB e nunca recarregam a tela automaticamente enquanto você edita registros. Os recursos de IA continuam exigindo conexão com a internet.
           </p>
         </Card>
 
@@ -604,8 +604,8 @@ export function SettingsPage() {
                 value={settings.theme}
                 onChange={(theme) => saveSettings({ theme })}
                 options={[
-                  { value: 'escuro', label: 'Painel Noturno (escuro)' },
-                  { value: 'claro', label: 'Manual Técnico (claro)' },
+                  { value: 'escuro', label: 'Escuro (grafite)' },
+                  { value: 'claro', label: 'Claro' },
                   { value: 'sistema', label: 'Seguir o sistema' },
                 ]}
               />
@@ -615,10 +615,10 @@ export function SettingsPage() {
                 value={settings.accent}
                 onChange={(accent) => saveSettings({ accent })}
                 options={[
-                  { value: 'ambar', label: 'Âmbar de painel' },
-                  { value: 'ciano', label: 'Ciano telemetria' },
-                  { value: 'azul', label: 'Azul cobalto' },
-                  { value: 'verde', label: 'Verde osciloscópio' },
+                  { value: 'ciano', label: 'Ciano automotivo' },
+                  { value: 'azul', label: 'Azul metálico' },
+                  { value: 'verde', label: 'Verde' },
+                  { value: 'ambar', label: 'Âmbar' },
                 ]}
               />
             </Field>
@@ -626,7 +626,7 @@ export function SettingsPage() {
           <p class="field-hint mt-sm">
             Para configurar o provedor opcional de IA, acesse{' '}
             <a href="#/assistente">Assistente IA</a>. Chaves de API ficam apenas na memória da sessão
-            e nunca são gravadas no dispositivo ou incluídas em backups.
+            e nunca são gravadas no IndexedDB ou incluídas em backups.
           </p>
         </Card>
       </div>

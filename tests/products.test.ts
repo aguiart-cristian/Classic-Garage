@@ -7,12 +7,10 @@ import {
   createVehicle,
   deleteProductCategory,
   deletePurchase,
-  newFinanceAccount,
   newProductCategory,
   newProductComparison,
   newProjectItem,
   newPurchase,
-  saveFinanceAccount,
   saveProductCategory,
   saveProductComparison,
   saveProjectItem,
@@ -127,7 +125,6 @@ describe('Pesquisa e Comparação de Produtos', () => {
 
   it('cria despesa apenas com confirmação explícita, bloqueia duplicatas e integra com backup/exclusão', async () => {
     const v = await createVehicle();
-    const acct = await saveFinanceAccount(newFinanceAccount(v.id, { name: 'Banco', openingBalance: 100000 }));
     const proj = await saveProjectItem(newProjectItem(v.id, { title: 'Som interno' }));
     const p1 = await savePurchase(
       newPurchase(v.id, {
@@ -151,15 +148,21 @@ describe('Pesquisa e Comparação de Produtos', () => {
       productId: p1.id,
       amount: 80000,
       date: '2026-12-20',
-      accountId: acct.id,
-      category: 'acessorios',
+      paymentMethod: 'pix',
+      category: 'acessorios-personalizacao',
     });
     expect(exp.purchaseId).toBe(p1.id);
     expect(exp.amount).toBe(80000);
 
     // Segunda tentativa deve ser bloqueada (prevenção de duplicata!)
     await expect(
-      createExpenseFromPurchase({ productId: p1.id, amount: 80000, date: '2026-12-20', accountId: acct.id, category: 'acessorios' }),
+      createExpenseFromPurchase({
+        productId: p1.id,
+        amount: 80000,
+        date: '2026-12-20',
+        paymentMethod: 'pix',
+        category: 'acessorios-personalizacao',
+      }),
     ).rejects.toThrow(/já existe/i);
 
     // Mídia vinculada

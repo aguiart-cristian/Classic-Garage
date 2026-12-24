@@ -13,7 +13,7 @@ import {
   UPGRADE_TYPES,
   WISH_STATUSES,
 } from '../data/options';
-import { computeFinancialSummary, type CategorySpend, type FinancialSummary } from './finance';
+import { computeVehicleFinanceSummary, type CategorySpend, type VehicleFinanceSummary } from './finance';
 import { evaluateReminder, sortEvaluatedReminders, type EvaluatedReminder, type ReminderDueStatus } from './project-maintenance';
 import { pct, sumCents, todayISO } from './utils';
 import type {
@@ -22,9 +22,9 @@ import type {
   AreaGroup,
   Cents,
   Expense,
-  ExpenseCategory,
   InspectionCategory,
   InspectionItem,
+  InstallmentPurchase,
   ProjectItem,
   Reminder,
   Vehicle,
@@ -85,7 +85,7 @@ export interface MaintenanceSummary {
 }
 
 export type { CategorySpend };
-export type FinanceSummary = FinancialSummary;
+export type FinanceSummary = VehicleFinanceSummary;
 
 export interface VehicleCompleteness {
   filled: number;
@@ -109,6 +109,7 @@ export interface DashboardInput {
   items: InspectionItem[];
   projectItems: ProjectItem[];
   expenses: Expense[];
+  installmentPurchases?: InstallmentPurchase[];
   reminders: Reminder[];
   activities: Activity[];
   settings: AppSettings;
@@ -274,8 +275,13 @@ function evaluateReminders(
   };
 }
 
-function computeFinance(expenses: Expense[], settings: AppSettings, todayStr: string): FinancialSummary {
-  return computeFinancialSummary(expenses, settings, todayStr);
+function computeFinance(
+  expenses: Expense[],
+  installmentPurchases: InstallmentPurchase[],
+  projectItems: ProjectItem[],
+  todayStr: string,
+): VehicleFinanceSummary {
+  return computeVehicleFinanceSummary(expenses, installmentPurchases, projectItems, todayStr);
 }
 
 export function computeDashboardMetrics(input: DashboardInput): DashboardMetrics {
@@ -284,7 +290,7 @@ export function computeDashboardMetrics(input: DashboardInput): DashboardMetrics
   const inspection = computeInspection(input.categories, input.items);
   const project = computeProject(input.projectItems);
   const maintenance = evaluateReminders(input.reminders, input.vehicle.mileage, input.settings, todayStr);
-  const finance = computeFinance(input.expenses, input.settings, todayStr);
+  const finance = computeFinance(input.expenses, input.installmentPurchases ?? [], input.projectItems, todayStr);
 
   const recentActivity = [...input.activities]
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
@@ -293,7 +299,7 @@ export function computeDashboardMetrics(input: DashboardInput): DashboardMetrics
   const isFreshStart =
     inspection.evaluated === 0 &&
     project.total === 0 &&
-    finance.count === 0 &&
+    finance.recordCount === 0 &&
     maintenance.activeCount === 0;
 
   return {

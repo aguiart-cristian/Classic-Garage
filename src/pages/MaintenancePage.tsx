@@ -3,10 +3,8 @@ import { MAINTENANCE_TYPE, REMINDER_SOURCE, labelOf } from '../data/options';
 import {
   deleteMaintenance,
   deleteReminder,
-  newExpense,
   newMaintenance,
   newReminder,
-  saveExpense,
   saveMaintenance,
   saveProjectItem,
   saveReminder,
@@ -20,11 +18,13 @@ import {
   type MaintenanceValidationErrors,
   type ReminderDueStatus,
 } from '../lib/project-maintenance';
+import { findLinkedFinancialRecords } from '../lib/finance';
 import { formatBRL, formatDate, formatKm, maintenanceTotalCents, todayISO } from '../lib/utils';
 import { navigate, useApp, useCollection } from '../state/hooks';
 import type {
   Expense,
   InspectionItem,
+  InstallmentPurchase,
   MaintenanceRecord,
   MaintenanceStatus,
   MaintenanceType,
@@ -39,7 +39,6 @@ import {
   Badge,
   Button,
   Card,
-  Checkbox,
   ConfirmDialog,
   DateInput,
   EmptyState,
@@ -345,16 +344,8 @@ function MaintenanceOverview({
               ]}
               aria-label="Filtrar por status"
             />
-            <div class="date-range-inline" role="group" aria-label="Filtrar por período">
-              <label class="date-range-field">
-                <span class="date-range-label">De</span>
-                <DateInput value={fromDate} onChange={setFromDate} aria-label="Data inicial" />
-              </label>
-              <label class="date-range-field">
-                <span class="date-range-label">Até</span>
-                <DateInput value={toDate} onChange={setToDate} aria-label="Data final" />
-              </label>
-            </div>
+            <DateInput value={fromDate} onChange={setFromDate} aria-label="Data inicial" />
+            <DateInput value={toDate} onChange={setToDate} aria-label="Data final" />
             {hasFilters && (
               <Button
                 variant="ghost"
@@ -380,7 +371,7 @@ function MaintenanceOverview({
                 title={records.length === 0 ? 'Nenhuma manutenção registrada' : 'Nenhum serviço encontrado'}
                 text={
                   records.length === 0
-                    ? 'Registre trocas de óleo, filtros, freios, pneus e revisões realizadas ou agendadas.'
+                    ? 'Registre trocas de óleo, filtros, freios, pneus e revisões reais. Nenhum histórico é inventado.'
                     : 'Ajuste os filtros de categoria, status ou período.'
                 }
                 action={
@@ -747,12 +738,6 @@ function MaintenanceEditor({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [completeProjectAsk, setCompleteProjectAsk] = useState<ProjectItem | null>(null);
-  const [alsoLogExpense, setAlsoLogExpense] = useState(false);
-  const expenses = useCollection<Expense>('expenses', initial.vehicleId);
-  const linkedExpense = useMemo(
-    () => expenses.find((e) => e.maintenanceId === draft.id),
-    [expenses, draft.id],
-  );
 
   useEffect(() => {
     setDraft(initial);
@@ -771,6 +756,13 @@ function MaintenanceEditor({
   });
 
   const hasBreakdown = draft.partsCost !== null || draft.laborCost !== null;
+  const expenses = useCollection<Expense>('expenses', draft.vehicleId);
+  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', draft.vehicleId);
+  const linkedFinance = useMemo(
+    () => findLinkedFinancialRecords({ maintenanceId: draft.id }, expenses, installmentPurchases),
+    [draft.id, expenses, installmentPurchases],
+  );
+  const hasLinkedFinance = linkedFinance.expenses.length > 0 || linkedFinance.installments.length > 0;
 
   async function handleSave(e: Event) {
     e.preventDefault();
@@ -802,29 +794,6 @@ function MaintenanceEditor({
         }
       }
 
-      let expenseCreated = false;
-      const finalTotal = maintenanceTotalCents(saved);
-      if (alsoLogExpense && !linkedExpense && finalTotal !== null && finalTotal > 0) {
-        await saveExpense(
-          newExpense(saved.vehicleId, {
-            kind: 'expense',
-            description: saved.description || saved.component || labelOf(MAINTENANCE_TYPE, saved.type),
-            category: 'manutencao',
-            date: saved.date || todayISO(),
-            paidDate: saved.status === 'planejada' ? '' : (saved.date || todayISO()),
-            paymentStatus: saved.status === 'planejada' ? 'pendente' : 'pago',
-            amount: finalTotal,
-            store: saved.provider,
-            maintenanceId: saved.id,
-            projectItemId: saved.projectItemId || '',
-            inspectionItemId: saved.inspectionItemId || '',
-            notes: saved.notes,
-          }),
-        );
-        expenseCreated = true;
-        setAlsoLogExpense(false);
-      }
-
       if (isNew) {
         if (!saved.projectItemId || !projectItems.some((p) => p.id === saved.projectItemId && p.status !== 'concluido')) {
           navigate(`/manutencao/${saved.id}`, true);
@@ -834,9 +803,7 @@ function MaintenanceEditor({
       setDraft(saved);
       setFeedback({
         tone: 'success',
-        text: expenseCreated
-          ? 'Manutenção salva e despesa vinculada lançada no Financeiro.'
-          : 'Manutenção salva com sucesso.',
+        text: 'Manutenção salva localmente. Nenhuma despesa automática foi criada e itens de inspeção vinculados não foram marcados como reparados.',
       });
     } catch (err) {
       setFeedback({ tone: 'danger', text: (err as Error).message || 'Falha ao salvar manutenção.' });
@@ -860,7 +827,7 @@ function MaintenanceEditor({
       <PageHeader
         icon="wrench"
         title={isNew ? 'Registrar manutenção' : draft.description || draft.component || 'Registro de manutenção'}
-        subtitle="Peças e mão de obra são somadas automaticamente no valor total."
+        subtitle="Peças e mão de obra são somadas em centavos inteiros sem duplicação."
         back="#/manutencao"
         actions={
           <Badge tone={draft.status === 'planejada' ? 'info' : 'success'}>
@@ -932,7 +899,7 @@ function MaintenanceEditor({
                 <MoneyInput value={draft.laborCost} onChange={(v) => patch('laborCost', v)} />
               </Field>
               <Field
-                label="Custo total (R$)"
+                label="Custo total (calculado em centavos)"
                 error={errors.totalCost}
                 hint={hasBreakdown ? 'Soma automática de peças + mão de obra.' : 'Informe um valor total caso não tenha o detalhamento.'}
                 full
@@ -972,7 +939,7 @@ function MaintenanceEditor({
           {!isNew && (
             <Card
               title="Comprovantes, notas fiscais e fotos"
-              subtitle="Armazenados localmente no dispositivo para consulta offline."
+              subtitle="Armazenados localmente no dispositivo (sem conversão Base64)."
               icon="camera"
             >
               <MediaAttachments vehicleId={draft.vehicleId} refKey={`maintenance:${draft.id}`} allowVideo />
@@ -1010,29 +977,38 @@ function MaintenanceEditor({
             </div>
           </Card>
 
-          <Card title="Integração financeira" icon="money">
-            {linkedExpense ? (
-              <div class="stack-sm">
-                <Badge tone="success" icon="checkCircle">
-                  Lançado no Financeiro: {formatBRL(linkedExpense.amount)}
-                </Badge>
-                <a class="btn btn-secondary btn-sm" href="#/financeiro">
-                  Abrir Financeiro
-                </a>
-              </div>
+          <Alert
+            tone="info"
+            title="Integridade financeira"
+            action={
+              !isNew ? (
+                hasLinkedFinance ? (
+                  <a class="btn btn-subtle btn-sm" href="#/financeiro">
+                    Ver no Financeiro
+                  </a>
+                ) : (
+                  <a class="btn btn-secondary btn-sm" href={`#/financeiro?fromMaintenance=${draft.id}`}>
+                    Registrar despesa
+                  </a>
+                )
+              ) : undefined
+            }
+          >
+            {hasLinkedFinance ? (
+              <>
+                Esta manutenção já possui{' '}
+                <strong>
+                  {linkedFinance.expenses.length + linkedFinance.installments.length} lançamento(s)
+                </strong>{' '}
+                vinculado(s) no módulo Financeiro.
+              </>
             ) : (
-              <Checkbox
-                checked={alsoLogExpense}
-                onChange={setAlsoLogExpense}
-                label="Lançar também no Financeiro ao salvar"
-                hint={
-                  computedTotal !== null && computedTotal > 0
-                    ? `Cria um gasto vinculado de ${formatBRL(computedTotal)} sem risco de duplicação.`
-                    : 'Preencha o custo acima e marque esta opção se quiser registrar no Financeiro ao mesmo tempo.'
-                }
-              />
+              <>
+                Salvar este registro <strong>não cria uma despesa automática</strong> no módulo
+                Financeiro. Use o botão ao lado quando quiser lançar o gasto vinculado.
+              </>
             )}
-          </Card>
+          </Alert>
         </div>
       </div>
 

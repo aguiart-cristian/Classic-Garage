@@ -25,6 +25,7 @@ import {
   newCategory,
   newExpense,
   newInspectionItem,
+  newInstallmentPurchase,
   newMaintenance,
   newProjectItem,
   newPurchase,
@@ -33,6 +34,7 @@ import {
   saveCategory,
   saveExpense,
   saveInspectionItem,
+  saveInstallmentPurchase,
   saveMaintenance,
   saveProjectItem,
   savePurchase,
@@ -46,6 +48,7 @@ import type {
   AIAnalysis,
   ChatThread,
   Expense,
+  InstallmentPurchase,
   MediaRecord,
   ProjectItem,
   Purchase,
@@ -107,9 +110,6 @@ function seedLegacyV1Database(): Promise<void> {
       tx.objectStore('settings').put({
         key: 'app',
         activeVehicleId: 'v1',
-        budgetTotal: 5000,
-        budgetMonthly: 650.25,
-        categoryBudgets: { pecas: 1200.5, manutencao: 800 },
       });
 
       tx.objectStore('inspectionItems').put({
@@ -201,30 +201,25 @@ beforeEach(async () => {
 });
 
 describe('IndexedDB v2: migração monetária e integridade', () => {
-  it('cria banco novo já na versão 2 com metadados de centavos', async () => {
+  it('cria banco novo já na versão 7 com metadados de centavos', async () => {
     const db = await openDB();
-    expect(db.version).toBe(6);
+    expect(db.version).toBe(7);
     const meta = await getSchemaMeta();
-    expect(meta?.version).toBe(6);
+    expect(meta?.version).toBe(7);
     expect(meta?.moneyUnit).toBe('cents');
     expect(meta?.migratedFrom).toBe(0);
     expect(meta?.convertedRecords).toBe(0);
   });
 
-  it('migra banco v1 (reais) para v2 (centavos inteiros) sem perder dados', async () => {
+  it('migra banco v1 (reais) para v7 (centavos inteiros) sem perder dados', async () => {
     await seedLegacyV1Database();
 
     const db = await openDB();
-    expect(db.version).toBe(6);
+    expect(db.version).toBe(7);
 
     const v = await getOne<Vehicle>('vehicles', 'v1');
     expect(v?.purchaseValue).toBe(1850050);
     expect(v?.model).toBe('Classic');
-
-    const settings = await getOne<{ budgetTotal: number; budgetMonthly: number; categoryBudgets: Record<string, number> }>('settings', 'app');
-    expect(settings?.budgetTotal).toBe(500000);
-    expect(settings?.budgetMonthly).toBe(65025);
-    expect(settings?.categoryBudgets).toEqual({ pecas: 120050, manutencao: 80000 });
 
     const item = await getOne<{ estimatedCost: number; actualCost: number | null }>('inspectionItems', 'i1');
     expect(item?.estimatedCost).toBe(19999);
@@ -257,7 +252,7 @@ describe('IndexedDB v2: migração monetária e integridade', () => {
     const meta = await getSchemaMeta();
     expect(meta?.migratedFrom).toBe(1);
     expect(meta?.moneyUnit).toBe('cents');
-    expect(meta?.convertedRecords).toBe(8);
+    expect(meta?.convertedRecords).toBe(7);
     expect(meta?.warnings.length).toBe(1);
   });
 
@@ -278,7 +273,9 @@ describe('IndexedDB v2: migração monetária e integridade', () => {
     await expect(saveExpense(newExpense(v.id, { description: 'Teste', amount: 12.34 }))).rejects.toThrow(/centavos/i);
     await expect(saveVehicle({ ...v, purchaseValue: 18500.5 })).rejects.toThrow(/centavos/i);
     await expect(savePurchase(newPurchase(v.id, { name: 'Item', price: -100 }))).rejects.toThrow(/negativo/i);
-    await expect(saveSettings({ budgetTotal: 100.5 })).rejects.toThrow(/centavos/i);
+    await expect(
+      saveInstallmentPurchase(newInstallmentPurchase(v.id, { description: 'Som', totalAmount: 600.5, installmentCount: 6 })),
+    ).rejects.toThrow(/centavos/i);
   });
 
   it('saveMaintenance calcula total e atualiza lembrete e km atomicamente', async () => {
@@ -405,6 +402,9 @@ describe('IndexedDB v2: migração monetária e integridade', () => {
     const ex = await saveExpense(
       newExpense(v.id, { description: 'Compra peça', amount: 10000, projectItemId: p1.id, purchaseId: pu.id, maintenanceId: mt.id }),
     );
+    const ip = await saveInstallmentPurchase(
+      newInstallmentPurchase(v.id, { description: 'Som parcelado', totalAmount: 60000, installmentCount: 6, projectItemId: p1.id, purchaseId: pu.id, maintenanceId: mt.id }),
+    );
     const an: AIAnalysis = {
       id: 'an-x',
       vehicleId: v.id,
@@ -454,12 +454,15 @@ describe('IndexedDB v2: migração monetária e integridade', () => {
     expect((await getOne<ProjectItem>('projectItems', p2.id))?.dependsOn).toEqual([]);
     expect((await getOne<Purchase>('purchases', pu.id))?.projectItemId).toBe('');
     expect((await getOne<Expense>('expenses', ex.id))?.projectItemId).toBe('');
+    expect((await getOne<InstallmentPurchase>('installmentPurchases', ip.id))?.projectItemId).toBe('');
 
     await deletePurchase(pu.id);
     expect((await getOne<Expense>('expenses', ex.id))?.purchaseId).toBe('');
+    expect((await getOne<InstallmentPurchase>('installmentPurchases', ip.id))?.purchaseId).toBe('');
 
     await deleteMaintenance(mt.id);
     expect((await getOne<Expense>('expenses', ex.id))?.maintenanceId).toBe('');
+    expect((await getOne<InstallmentPurchase>('installmentPurchases', ip.id))?.maintenanceId).toBe('');
 
     await deleteExpense(ex.id);
     await deleteAnalysis(an.id);

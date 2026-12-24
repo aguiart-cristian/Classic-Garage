@@ -1,6 +1,5 @@
 import { render } from 'preact';
 import './styles.css';
-import './theme-workshop.css';
 import { App } from './App';
 import { registerServiceWorker } from './services/pwa';
 
