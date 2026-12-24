@@ -388,7 +388,7 @@ export function SettingsPage() {
                   items={[
                     ['Tarefas do projeto', String(preview.summary.projectItems)],
                     ['Manutenções / lembretes', `${preview.summary.maintenance} / ${preview.summary.reminders}`],
-                    ['Despesas / compras', `${preview.summary.expenses} / ${preview.summary.purchases}`],
+                    ['Despesas / parcelamentos / compras', `${preview.summary.expenses} / ${preview.summary.installmentPurchases} / ${preview.summary.purchases}`],
                     ['Recomendações / análises / chats', `${preview.summary.recommendations} / ${preview.summary.analyses} / ${preview.summary.chats}`],
                     ['Mídias', `${preview.summary.mediaCount} (${formatBytes(preview.summary.mediaTotalBytes)})`],
                   ]}

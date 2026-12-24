@@ -8,11 +8,10 @@ import {
 import { encodeWinAnsi, generateReportPdf } from '../src/services/pdf';
 import type {
   AppSettings,
-  CreditCard,
   Expense,
-  FinanceAccount,
   InspectionCategory,
   InspectionItem,
+  InstallmentPurchase,
   MaintenanceRecord,
   MediaComparison,
   MediaRecord,
@@ -63,10 +62,6 @@ function makeBaseData(): ReportDataBundle {
     maxVideoMB: 50,
     preferences: [],
     preferencesNotes: '',
-    useBudgetInAI: false,
-    budgetTotal: 500000,
-    budgetMonthly: 100000,
-    categoryBudgets: { manutencao: 60000 },
     reminderLeadDays: 30,
     reminderLeadKm: 1000,
     ai: {
@@ -230,228 +225,69 @@ function makeBaseData(): ReportDataBundle {
     },
   ];
 
-  const financeAccounts: FinanceAccount[] = [
-    {
-      id: 'a1',
-      vehicleId: 'v1',
-      name: 'Conta Corrente',
-      type: 'corrente',
-      institution: 'Banco X',
-      description: '',
-      color: '#38bdf8',
-      openingBalance: 200000,
-      archived: false,
-      createdAt: '2026-01-01T10:00:00Z',
-      updatedAt: '2026-01-01T10:00:00Z',
-    },
-    {
-      id: 'a2',
-      vehicleId: 'v1',
-      name: 'Reserva Carro',
-      type: 'poupanca',
-      institution: 'Banco Y',
-      description: '',
-      color: '#34d399',
-      openingBalance: 100000,
-      archived: false,
-      createdAt: '2026-01-01T10:00:00Z',
-      updatedAt: '2026-01-01T10:00:00Z',
-    },
-  ];
-
-  const creditCards: CreditCard[] = [
-    {
-      id: 'c1',
-      vehicleId: 'v1',
-      name: 'Cartão Principal',
-      issuer: 'Emissor',
-      lastFour: '4321',
-      creditLimit: 300000,
-      closingDay: 10,
-      dueDay: 20,
-      accountId: 'a1',
-      color: '#0ea5e9',
-      archived: false,
-      createdAt: '2026-01-01T10:00:00Z',
-      updatedAt: '2026-01-01T10:00:00Z',
-    },
-  ];
-
   const expenses: Expense[] = [
-    // Receita paga
-    {
-      id: 'e-inc',
-      vehicleId: 'v1',
-      kind: 'income',
-      description: 'Aporte mensal',
-      category: 'outros',
-      accountId: 'a1',
-      date: '2026-12-01',
-      paidDate: '2026-12-01',
-      amount: 100000,
-      paymentStatus: 'pago',
-      installments: null,
-      store: '',
-      notes: '',
-      projectItemId: '',
-      purchaseId: '',
-      maintenanceId: '',
-      createdAt: '2026-12-01T10:00:00Z',
-      updatedAt: '2026-12-01T10:00:00Z',
-    },
-    // Transferência entre contas (NÃO deve contar como receita ou despesa)
-    {
-      id: 'e-trf',
-      vehicleId: 'v1',
-      kind: 'transfer',
-      description: 'Reserva para carro',
-      category: 'outros',
-      accountId: 'a1',
-      toAccountId: 'a2',
-      date: '2026-12-02',
-      paidDate: '2026-12-02',
-      amount: 50000,
-      paymentStatus: 'pago',
-      installments: null,
-      store: '',
-      notes: '',
-      projectItemId: '',
-      purchaseId: '',
-      maintenanceId: '',
-      createdAt: '2026-12-02T10:00:00Z',
-      updatedAt: '2026-12-02T10:00:00Z',
-    },
-    // Despesa normal paga
+    // Despesa paga vinculada à manutenção
     {
       id: 'e-exp',
       vehicleId: 'v1',
-      kind: 'expense',
       description: 'Troca de óleo',
-      category: 'manutencao',
-      accountId: 'a1',
+      category: 'manutencao-mecanica',
+      paymentMethod: 'pix',
       date: '2026-12-05',
       paidDate: '2026-12-05',
       amount: 25075,
       paymentStatus: 'pago',
-      installments: null,
-      store: 'Oficina Central',
       notes: '',
       projectItemId: '',
       purchaseId: '',
       maintenanceId: 'm1',
+      inspectionItemId: '',
       createdAt: '2026-12-05T10:00:00Z',
       updatedAt: '2026-12-05T10:00:00Z',
     },
-    // Despesa parcialmente paga
+    // Despesa pendente de funilaria
     {
-      id: 'e-part',
+      id: 'e-pend',
       vehicleId: 'v1',
-      kind: 'expense',
       description: 'Funilaria lateral',
-      category: 'reparos',
-      accountId: 'a1',
+      category: 'funilaria-pintura',
+      paymentMethod: 'dinheiro',
       date: '2026-12-06',
+      paidDate: '',
       amount: 80000,
-      paidAmount: 30000,
-      paymentStatus: 'parcial',
-      installments: null,
-      store: 'Funilaria',
+      paymentStatus: 'pendente',
       notes: '',
       projectItemId: '',
       purchaseId: '',
       maintenanceId: '',
+      inspectionItemId: '',
       createdAt: '2026-12-06T10:00:00Z',
       updatedAt: '2026-12-06T10:00:00Z',
     },
-    // Compra no cartão (2x de R$ 500,00 = R$ 1.000,00)
+  ];
+
+  const installmentPurchases: InstallmentPurchase[] = [
+    // Exemplo do projeto: R$ 600 em 6x de R$ 100, 2 pagas -> R$ 200 pagos e R$ 400 pendentes
     {
-      id: 'e-cc1',
+      id: 'ip-1',
       vehicleId: 'v1',
-      kind: 'expense',
-      description: 'Jogo de pneus',
-      category: 'pecas',
-      cardId: 'c1',
-      invoiceMonth: '2026-12',
-      isCardPurchase: true,
-      date: '2026-12-07',
-      amount: 50000,
-      paymentStatus: 'pendente',
-      installments: 2,
-      installmentNumber: 1,
-      installmentGroupId: 'grp1',
-      store: 'Pneus SP',
+      description: 'Conjunto de alto-falantes',
+      totalAmount: 60000,
+      installmentCount: 6,
+      installmentAmount: 10000,
+      firstDueDate: '2026-11-10',
+      interval: 'mensal',
+      paidInstallments: 2,
+      status: 'em-andamento',
+      category: 'acessorios-personalizacao',
+      paymentMethod: 'credito',
       notes: '',
       projectItemId: '',
       purchaseId: '',
       maintenanceId: '',
-      createdAt: '2026-12-07T10:00:00Z',
-      updatedAt: '2026-12-07T10:00:00Z',
-    },
-    {
-      id: 'e-cc2',
-      vehicleId: 'v1',
-      kind: 'expense',
-      description: 'Jogo de pneus',
-      category: 'pecas',
-      cardId: 'c1',
-      invoiceMonth: '2027-01',
-      isCardPurchase: true,
-      date: '2026-12-07',
-      amount: 50000,
-      paymentStatus: 'pendente',
-      installments: 2,
-      installmentNumber: 2,
-      installmentGroupId: 'grp1',
-      store: 'Pneus SP',
-      notes: '',
-      projectItemId: '',
-      purchaseId: '',
-      maintenanceId: '',
-      createdAt: '2026-12-07T10:00:01Z',
-      updatedAt: '2026-12-07T10:00:01Z',
-    },
-    // Pagamento de fatura (NÃO deve ser somado como nova despesa!)
-    {
-      id: 'e-ccpay',
-      vehicleId: 'v1',
-      kind: 'card-payment',
-      description: 'Pagamento fatura dez/26',
-      category: 'outros',
-      accountId: 'a1',
-      cardId: 'c1',
-      invoiceMonth: '2026-12',
-      date: '2026-12-20',
-      paidDate: '2026-12-20',
-      amount: 50000,
-      paymentStatus: 'pago',
-      installments: null,
-      store: '',
-      notes: '',
-      projectItemId: '',
-      purchaseId: '',
-      maintenanceId: '',
-      createdAt: '2026-12-20T10:00:00Z',
-      updatedAt: '2026-12-20T10:00:00Z',
-    },
-    // Ajuste de saldo (NÃO deve contar como receita ou despesa)
-    {
-      id: 'e-adj',
-      vehicleId: 'v1',
-      kind: 'adjustment',
-      description: 'Ajuste de conferência',
-      category: 'outros',
-      accountId: 'a2',
-      date: '2026-12-10',
-      amount: -5000,
-      paymentStatus: 'pago',
-      installments: null,
-      store: '',
-      notes: '',
-      projectItemId: '',
-      purchaseId: '',
-      maintenanceId: '',
-      createdAt: '2026-12-10T10:00:00Z',
-      updatedAt: '2026-12-10T10:00:00Z',
+      inspectionItemId: '',
+      createdAt: '2026-11-01T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
     },
   ];
 
@@ -584,10 +420,7 @@ function makeBaseData(): ReportDataBundle {
     maintenance,
     reminders,
     expenses,
-    financeAccounts,
-    financeCategories: [],
-    creditCards,
-    creditInvoices: [],
+    installmentPurchases,
     products,
     productCategories: [],
     productComparisons,
@@ -626,8 +459,8 @@ describe('reports — vehicle overview & privacy', () => {
   });
 });
 
-describe('reports — financial accounting rules', () => {
-  it('excludes transfers, adjustments and invoice payments from expense totals and counts card purchases once', () => {
+describe('reports — vehicle finance rules', () => {
+  it('combines expenses and installment purchases once without duplicating total amount', () => {
     const data = makeBaseData();
     const cfg = createDefaultReportConfig('financeiro', '2026-12-21');
     const doc = buildReportDocument(cfg, data);
@@ -635,39 +468,29 @@ describe('reports — financial accounting rules', () => {
     const summarySec = doc.sections.find((s) => s.kind === 'summary');
     expect(summarySec && summarySec.kind === 'summary').toBe(true);
     if (summarySec && summarySec.kind === 'summary') {
-      const committed = summarySec.cards.find((c) => c.label.includes('Total comprometido'));
-      const paid = summarySec.cards.find((c) => c.label === 'Despesas pagas');
-      const pending = summarySec.cards.find((c) => c.label === 'Despesas pendentes');
-      const income = summarySec.cards.find((c) => c.label === 'Receitas recebidas');
-      // Despesas: 250,75 (óleo pago) + 800,00 (funilaria: 300 pago + 500 pendente) + 1.000,00 (cartão 2x500 pendente) = 2.050,75
-      // Transferência (500), pagamento de fatura (500) e ajuste (-50) NÃO somam como despesa!
-      expect(committed?.value).toContain('2.050,75');
-      expect(paid?.value).toContain('550,75');
-      expect(pending?.value).toContain('1.500,00');
-      expect(income?.value).toContain('1.000,00');
+      const total = summarySec.cards.find((c) => c.label === 'Total gasto no veículo');
+      const paid = summarySec.cards.find((c) => c.label === 'Total pago');
+      const pending = summarySec.cards.find((c) => c.label === 'Total pendente');
+      // 250,75 (óleo pago) + 800,00 (funilaria pendente) + 600,00 (alto-falantes 6x100: 200 pago + 400 pendente)
+      expect(total?.value).toContain('1.650,75');
+      expect(paid?.value).toContain('450,75');
+      expect(pending?.value).toContain('1.200,00');
     }
 
-    const monthlySec = doc.sections.find((s) => s.kind === 'table' && s.title === 'Evolução mensal');
+    const monthlySec = doc.sections.find((s) => s.kind === 'table' && s.title.includes('Gastos por mês'));
     expect(monthlySec && monthlySec.kind === 'table').toBe(true);
     if (monthlySec && monthlySec.kind === 'table') {
-      expect(monthlySec.rows.length).toBe(1);
-      // Despesas do mês: 2.050,75 (não 2.550,75 nem 3.050,75)
-      expect(monthlySec.rows[0][2]).toContain('2.050,75');
-    }
-
-    // Saldo consolidado: Conta 1 = 2000 + 1000 - 500 - 250,75 - 300 - 500 = 1449,25
-    // Conta 2 = 1000 + 500 - 50 = 1450,00 => Total = 2899,25
-    if (summarySec && summarySec.kind === 'summary') {
-      const balance = summarySec.cards.find((c) => c.label === 'Saldo atual das contas');
-      expect(balance?.value).toContain('2.899,25');
+      // Nov/26 (100), Dez/26 (250,75 + 800 + 100 = 1.150,75), Jan..Abr/27 (100 cada) = 6 meses
+      expect(monthlySec.rows.length).toBe(6);
+      expect(monthlySec.rows[5][4]).toContain('1.650,75');
     }
   });
 
-  it('supports filtering by date range, account, card, category, status, and kind', () => {
+  it('supports filtering by date range, category, payment status, and method', () => {
     const data = makeBaseData();
     const cfg = createDefaultReportConfig('financeiro', '2026-12-21');
-    cfg.operationKind = 'expense';
-    cfg.paymentStatus = 'parcial';
+    cfg.paymentStatus = 'pendente';
+    cfg.expenseCategory = 'funilaria-pintura';
     const doc = buildReportDocument(cfg, data);
     expect(doc.recordCount).toBe(1);
     expect(doc.isEmpty).toBe(false);
@@ -675,6 +498,7 @@ describe('reports — financial accounting rules', () => {
     const emptyCfg = createDefaultReportConfig('financeiro', '2026-12-21');
     emptyCfg.fromDate = '2025-01-01';
     emptyCfg.toDate = '2025-01-31';
+    emptyCfg.installmentStatus = 'quitada';
     const emptyDoc = buildReportDocument(emptyCfg, data);
     expect(emptyDoc.recordCount).toBe(0);
     expect(emptyDoc.isEmpty).toBe(true);
@@ -735,13 +559,11 @@ describe('reports — filters, missing refs, section toggles & empty states', ()
   it('respects section toggle exclusions and formats default filename', () => {
     const data = makeBaseData();
     const cfg = createDefaultReportConfig('financeiro', '2026-12-21');
-    cfg.sections.contas = false;
-    cfg.sections.cartoes = false;
+    cfg.sections.parcelamentos = false;
     cfg.sections.lancamentos = false;
     const doc = buildReportDocument(cfg, data);
-    expect(doc.sections.some((s) => s.title === 'Saldos das contas')).toBe(false);
-    expect(doc.sections.some((s) => s.title.includes('Cartões de crédito'))).toBe(false);
-    expect(doc.sections.some((s) => s.title === 'Lançamentos detalhados')).toBe(false);
+    expect(doc.sections.some((s) => s.title === 'Compras parceladas')).toBe(false);
+    expect(doc.sections.some((s) => s.title === 'Histórico detalhado de despesas')).toBe(false);
     expect(makeReportFilename('manutencao', '2026-12-21')).toBe('classic-garage-relatorio-manutencao-2026-12-21.pdf');
   });
 });

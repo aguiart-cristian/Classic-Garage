@@ -2511,42 +2511,11 @@ a.btn:hover {
 }
 
 /* Financeiro */
-.op-row-btn {
-  background: transparent;
-  border: 0;
-  padding: 0;
-  text-align: left;
-  cursor: pointer;
-}
-.op-row-btn:hover .insp-item-title {
-  color: var(--accent);
-}
 .text-success {
   color: var(--success);
 }
 .text-danger {
   color: var(--danger);
-}
-.color-dot {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  display: inline-block;
-  flex-shrink: 0;
-}
-.color-input {
-  width: 60px;
-  height: 36px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elev);
-  padding: 2px;
-  cursor: pointer;
-}
-.acct-balance {
-  font-size: 22px;
-  font-weight: 700;
-  margin-top: 2px;
 }
 
 /* Galeria e histórico visual */
@@ -3562,50 +3531,15 @@ a.btn:hover {
   }
 }
 
-/* Financeiro simplificado */
-.simple-fin-hero {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.simple-fin-hero-main {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.simple-fin-label {
-  font-size: 12.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-}
-
-.simple-fin-total {
-  font-size: clamp(28px, 6vw, 38px);
-  line-height: 1.1;
-  font-weight: 700;
-  color: var(--accent);
-}
-
-.simple-fin-meta {
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.simple-fin-pending {
-  display: flex;
+/* Financeiro do veículo */
+.fin-filter-bar {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.8fr) repeat(2, minmax(150px, 1fr));
+  gap: 10px;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 13.5px;
 }
 
-.simple-exp-list {
+.fin-exp-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -3613,78 +3547,364 @@ a.btn:hover {
   flex-direction: column;
 }
 
-.simple-exp-row {
+.fin-exp-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
-  padding: 14px 18px;
+  padding: 15px 18px;
   border-bottom: 1px solid var(--border-subtle);
+  border-left: 3px solid transparent;
 }
 
-.simple-exp-row:last-child {
+.fin-exp-row:last-child {
   border-bottom: 0;
 }
 
-.simple-exp-main {
+.fin-exp-row.is-pending {
+  border-left-color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 4%, transparent);
+}
+
+.fin-exp-main {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 7px;
 }
 
-.simple-exp-head {
+.fin-exp-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
 }
 
-.simple-exp-desc {
+.fin-exp-desc {
   font-size: 14.5px;
   font-weight: 600;
   color: var(--text);
   word-break: break-word;
 }
 
-.simple-exp-amount {
-  font-size: 15px;
+.fin-exp-amount {
+  font-size: 15.5px;
   font-weight: 700;
   color: var(--text);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
-.simple-exp-sub {
+.fin-exp-meta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px 8px;
   font-size: 12.5px;
   color: var(--text-muted);
 }
 
-.simple-exp-actions {
+.fin-exp-links {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.fin-link-badge {
+  text-decoration: none;
+}
+
+.fin-link-badge:hover {
+  filter: brightness(1.12);
+}
+
+.fin-exp-notes {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.fin-exp-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
   flex-shrink: 0;
 }
 
-@media (max-width: 680px) {
-  .simple-exp-row {
+/* Compras parceladas simplificadas */
+.fin-inst-card.is-cancelled {
+  opacity: 0.72;
+}
+
+.fin-inst-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.fin-inst-title-wrap {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fin-inst-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.fin-inst-numbers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.fin-inst-num {
+  padding: 10px 12px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fin-inst-num-label {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.fin-inst-num-val {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.fin-inst-num-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.fin-inst-toggle {
+  margin-top: 8px;
+}
+
+.fin-parcel-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.fin-parcel-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+}
+
+.fin-parcel-item.state-paga {
+  border-color: color-mix(in srgb, var(--success) 38%, var(--border-subtle));
+}
+
+.fin-parcel-item.state-atrasada {
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--border-subtle));
+}
+
+.fin-parcel-num {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.fin-parcel-date {
+  color: var(--text-muted);
+}
+
+.fin-parcel-amount {
+  font-size: 14px;
+  color: var(--text);
+}
+
+.fin-inst-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* Relatórios financeiros do veículo */
+.fin-cat-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fin-cat-sub {
+  font-size: 12px;
+}
+
+.fin-month-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 8px 2px 6px;
+  min-height: 170px;
+}
+
+.fin-month-col {
+  flex: 1 0 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.fin-month-val {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.fin-month-bar-wrap {
+  width: 100%;
+  max-width: 44px;
+  height: 120px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+  background: color-mix(in srgb, var(--bg-elev) 70%, transparent);
+  border-radius: 6px 6px 2px 2px;
+  overflow: hidden;
+  padding: 2px;
+}
+
+.fin-month-bar-paid {
+  width: 100%;
+  background: var(--accent);
+  border-radius: 3px;
+}
+
+.fin-month-bar-pending {
+  width: 100%;
+  background: var(--warning);
+  border-radius: 3px;
+  opacity: 0.85;
+}
+
+.fin-month-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.fin-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.fin-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fin-legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.fin-legend-swatch.is-paid {
+  background: var(--accent);
+}
+
+.fin-legend-swatch.is-pending {
+  background: var(--warning);
+}
+
+.fin-month-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.fin-month-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.fin-month-table th,
+.fin-month-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.fin-month-table th {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.fin-month-table .num {
+  text-align: right;
+}
+
+.fin-month-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+@media (max-width: 720px) {
+  .fin-filter-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .fin-inst-numbers {
+    grid-template-columns: 1fr;
+  }
+
+  .fin-exp-row {
     flex-direction: column;
     align-items: stretch;
     gap: 10px;
     padding: 14px 15px;
   }
 
-  .simple-exp-actions {
+  .fin-exp-actions {
     width: 100%;
     justify-content: flex-end;
-    padding-top: 4px;
+    padding-top: 6px;
     border-top: 1px solid var(--border-subtle);
   }
 }

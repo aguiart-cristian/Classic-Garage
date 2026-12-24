@@ -1,495 +1,457 @@
 /**
- * Motor centralizado de cálculos financeiros (100% centavos inteiros BRL).
+ * Motor centralizado de cálculos financeiros do veículo (100% centavos inteiros BRL).
  * Nenhum cálculo financeiro deve ficar duplicado dentro de componentes de tela.
  *
- * Regras contábeis canônicas:
- * 1. Compra no cartão é contabilizada como DESPESA na data da compra (cada parcela
- *    guarda sua fração exata; soma das parcelas === valor total da compra).
- * 2. Pagamento de fatura (`kind === 'card-payment'`) liquida a fatura e debita a conta
- *    pagadora, mas NÃO é contado novamente como despesa.
- * 3. Transferência (`kind === 'transfer'`) debita a conta de origem e credita a conta
- *    de destino; nunca entra como receita ou despesa e não duplica o patrimônio.
- * 4. Ajuste de saldo (`kind === 'adjustment'`) aceita valores positivos ou negativos
- *    e altera o saldo da conta explicitamente.
- * 5. Operações pendentes nunca são marcadas como pagas só porque o vencimento passou.
+ * Princípios:
+ * 1. Valores monetários são sempre inteiros em centavos de BRL (`Cents`).
+ * 2. Cada despesa avulsa (`Expense`) entra exatamente uma vez nos totais, categorias e meses.
+ * 3. Cada compra parcelada simplificada (`InstallmentPurchase`) é decomposta nas suas
+ *    parcelas exatas via `splitCents`. A soma das parcelas válidas (não canceladas)
+ *    é igual ao `effectiveTotalCents` — nunca duplicando `totalAmount` com as parcelas.
+ * 4. Compras parceladas com status `cancelada` preservam apenas as parcelas já pagas
+ *    (parcelas canceladas não entram como despesa nem como pendência).
  */
 import { addMonths, matches, pct, sumCents, todayISO } from './utils';
 import type {
-  AppSettings,
   Cents,
-  CreditCard,
   Expense,
   ExpenseCategory,
-  FinanceAccount,
   ID,
-  OperationKind,
+  ISODate,
+  InstallmentInterval,
+  InstallmentPurchase,
+  InstallmentStatus,
+  PaymentMethod,
   PaymentStatus,
+  ProjectItem,
 } from '../types';
 
-export function kindOfOp(op: Expense): OperationKind {
-  return op.kind ?? 'expense';
-}
+export const MAINTENANCE_CATEGORIES: ExpenseCategory[] = [
+  'manutencao-mecanica',
+  'eletrica-eletronica',
+  'pneus-rodas',
+];
 
-/** Valor efetivamente liquidado (pago) de uma operação. */
-export function settledAmountOfOp(op: Expense): Cents {
-  if (op.paymentStatus === 'pago') return op.amount;
-  if (op.paymentStatus === 'parcial') return Math.max(0, Math.min(op.amount, op.paidAmount ?? 0));
-  return 0;
-}
+export const RESTORATION_CUSTOMIZATION_CATEGORIES: ExpenseCategory[] = [
+  'funilaria-pintura',
+  'interior-acabamento',
+  'acessorios-personalizacao',
+];
 
-/** Saldo restante em aberto de uma operação pendente/parcial/parcelada. */
-export function remainingAmountOfOp(op: Expense): Cents {
-  if (op.paymentStatus === 'pago' || op.paymentStatus === 'orcamento') return 0;
-  if (op.paymentStatus === 'parcial') return Math.max(0, op.amount - (op.paidAmount ?? 0));
-  return op.amount;
-}
+const RESTORATION_PROJECT_TYPES = new Set<ProjectItem['type']>([
+  'reparo',
+  'substituicao',
+  'personalizacao',
+  'acessorio',
+  'interior',
+  'exterior',
+  'tecnologia',
+]);
 
 /**
  * Divide um total em centavos inteiros em N parcelas exatas.
  * Qualquer resto de centavo vai deterministicamente para a primeira parcela.
- * Ex.: splitCents(1000, 3) => [334, 333, 333] (soma exata = 1000).
+ * Ex.: splitCents(60000, 6) => [10000, 10000, 10000, 10000, 10000, 10000].
+ * Ex.: splitCents(10000, 3) => [3334, 3333, 3333].
  */
 export function splitCents(totalCents: Cents, installments: number): Cents[] {
   if (!Number.isSafeInteger(totalCents) || totalCents < 0) {
     throw new Error('O valor total deve estar em centavos inteiros não negativos.');
   }
   const n = Math.floor(installments);
-  if (n < 1) throw new Error('O número de parcelas deve ser pelo menos 1.');
+  if (n < 1) throw new Error('A quantidade de parcelas deve ser pelo menos 1.');
   const base = Math.floor(totalCents / n);
   const remainder = totalCents - base * n;
   return Array.from({ length: n }, (_, i) => (i === 0 ? base + remainder : base));
 }
 
-/** Calcula o mês/ano (AAAA-MM) somando `offset` meses. */
-export function addCycleMonth(ym: string, offset: number): string {
-  const [y, m] = ym.split('-').map(Number);
-  if (!y || !m) return todayISO().slice(0, 7);
-  const total = (y * 12 + (m - 1)) + offset;
-  const ny = Math.floor(total / 12);
-  const nm = (total % 12) + 1;
-  return `${ny}-${String(nm).padStart(2, '0')}`;
+/** Calcula a data de vencimento de uma parcela (índice base 0) conforme o intervalo. */
+export function computeInstallmentDueDate(
+  firstDueDate: string,
+  index: number,
+  interval: InstallmentInterval = 'mensal',
+): ISODate {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(firstDueDate)) return todayISO();
+  if (index <= 0) return firstDueDate;
+  if (interval === 'mensal') return addMonths(firstDueDate, index);
+  const [y, m, d] = firstDueDate.split('-').map(Number);
+  const daysToAdd = interval === 'quinzenal' ? index * 15 : index * 7;
+  const next = new Date(y, (m || 1) - 1, (d || 1) + daysToAdd);
+  return todayISO(next);
 }
 
-/** Retorna a fatura (AAAA-MM) na qual uma compra cai segundo o dia de fechamento. */
-export function computeCardCycleMonth(purchaseDate: string, closingDay: number): string {
-  const [y, m, d] = purchaseDate.split('-').map(Number);
-  if (!y || !m || !d) return todayISO().slice(0, 7);
-  const base = `${y}-${String(m).padStart(2, '0')}`;
-  return d > closingDay ? addCycleMonth(base, 1) : base;
+export interface InstallmentParcel {
+  number: number; // 1..N
+  totalCount: number; // N
+  amountCents: Cents;
+  dueDate: ISODate;
+  state: 'paga' | 'pendente' | 'atrasada' | 'cancelada';
 }
 
-/** Retorna data de fechamento e vencimento reais (AAAA-MM-DD) de uma fatura. */
-export function invoiceDates(month: string, closingDay: number, dueDay: number): { closingDate: string; dueDate: string } {
-  const [y, m] = month.split('-').map(Number);
-  const safeDay = (yr: number, mo: number, day: number) => {
-    const last = new Date(yr, mo, 0).getDate();
-    return `${yr}-${String(mo).padStart(2, '0')}-${String(Math.min(Math.max(1, day), last)).padStart(2, '0')}`;
-  };
-  const closingDate = safeDay(y, m, closingDay);
-  // Se o dia de vencimento for menor ou igual ao fechamento, vence no mês seguinte
-  const dueYm = dueDay <= closingDay ? addCycleMonth(month, 1) : month;
-  const [dy, dm] = dueYm.split('-').map(Number);
-  const dueDate = safeDay(dy, dm, dueDay);
-  return { closingDate, dueDate };
+export interface InstallmentComputedSummary {
+  totalAmountCents: Cents;
+  /** Valor efetivo válido da compra: totalAmount se em-andamento/quitada; apenas paidAmountCents se cancelada. */
+  effectiveTotalCents: Cents;
+  paidAmountCents: Cents;
+  remainingAmountCents: Cents;
+  paidCount: number;
+  remainingCount: number;
+  completionPct: number;
+  nextDueParcel: InstallmentParcel | null;
+  upcomingParcels: InstallmentParcel[];
+  parcels: InstallmentParcel[];
 }
 
-/** Saldo real atual de uma conta a partir do saldo inicial + operações liquidadas. */
-export function computeAccountBalance(account: FinanceAccount, ops: Expense[]): Cents {
-  const deltas: Cents[] = [account.openingBalance];
-  for (const op of ops) {
-    const kind = kindOfOp(op);
-    if (op.paymentStatus === 'orcamento') continue;
-
-    if (kind === 'income' && op.accountId === account.id) {
-      deltas.push(settledAmountOfOp(op));
-    } else if (kind === 'expense' && !op.isCardPurchase && op.accountId === account.id) {
-      deltas.push(-settledAmountOfOp(op));
-    } else if (kind === 'card-payment' && op.accountId === account.id) {
-      deltas.push(-settledAmountOfOp(op));
-    } else if (kind === 'transfer') {
-      const settled = settledAmountOfOp(op);
-      if (op.accountId === account.id) deltas.push(-settled);
-      if (op.toAccountId === account.id) deltas.push(settled);
-    } else if (kind === 'adjustment' && op.accountId === account.id) {
-      deltas.push(op.amount);
-    }
-  }
-  return sumCents(deltas);
-}
-
-/** Saldo consolidado de todas as contas ativas (ou especificadas). Transferências se anulam. */
-export function computeConsolidatedBalance(accounts: FinanceAccount[], ops: Expense[]): Cents {
-  return sumCents(accounts.filter((a) => !a.archived).map((a) => computeAccountBalance(a, ops)));
-}
-
-export type InvoiceStatus = 'aberta' | 'fechada' | 'parcial' | 'paga' | 'vazia';
-
-export interface InvoiceSummary {
-  cardId: ID;
-  month: string;
-  closingDate: string;
-  dueDate: string;
-  items: Expense[];
-  payments: Expense[];
-  totalCents: Cents;
-  paidCents: Cents;
-  remainingCents: Cents;
-  status: InvoiceStatus;
-}
-
-export function computeInvoiceSummary(
-  card: CreditCard,
-  month: string,
-  ops: Expense[],
+/** Calcula o cronograma completo, valores pagos e saldo restante de uma compra parcelada. */
+export function computeInstallmentSchedule(
+  purchase: InstallmentPurchase,
   todayStr = todayISO(),
-): InvoiceSummary {
-  const { closingDate, dueDate } = invoiceDates(month, card.closingDay, card.dueDay);
-  const items = ops.filter(
-    (op) => kindOfOp(op) === 'expense' && op.isCardPurchase && op.cardId === card.id && op.invoiceMonth === month,
-  );
-  const payments = ops.filter(
-    (op) => kindOfOp(op) === 'card-payment' && op.cardId === card.id && op.invoiceMonth === month && op.paymentStatus !== 'orcamento',
-  );
-  const totalCents = sumCents(items.map((i) => i.amount));
-  const paidCents = sumCents(payments.map((p) => settledAmountOfOp(p)));
-  const remainingCents = Math.max(0, totalCents - paidCents);
+): InstallmentComputedSummary {
+  const safeCount = Math.max(1, Math.floor(purchase.installmentCount || 1));
+  const parts = splitCents(Math.max(0, purchase.totalAmount), safeCount);
+  const effectivePaidCount =
+    purchase.status === 'quitada'
+      ? safeCount
+      : Math.max(0, Math.min(safeCount, Math.floor(purchase.paidInstallments || 0)));
 
-  let status: InvoiceStatus = 'vazia';
-  if (totalCents === 0 && paidCents === 0) status = 'vazia';
-  else if (remainingCents === 0 && totalCents > 0) status = 'paga';
-  else if (paidCents > 0 && remainingCents > 0) status = 'parcial';
-  else if (todayStr > closingDate) status = 'fechada';
-  else status = 'aberta';
+  const parcels: InstallmentParcel[] = parts.map((amountCents, idx) => {
+    const dueDate = computeInstallmentDueDate(purchase.firstDueDate, idx, purchase.interval);
+    let state: InstallmentParcel['state'];
+    if (idx < effectivePaidCount) {
+      state = 'paga';
+    } else if (purchase.status === 'cancelada') {
+      state = 'cancelada';
+    } else if (dueDate < todayStr) {
+      state = 'atrasada';
+    } else {
+      state = 'pendente';
+    }
+    return { number: idx + 1, totalCount: safeCount, amountCents, dueDate, state };
+  });
 
-  return { cardId: card.id, month, closingDate, dueDate, items, payments, totalCents, paidCents, remainingCents, status };
+  const paidAmountCents = sumCents(parcels.filter((p) => p.state === 'paga').map((p) => p.amountCents));
+  const openParcels = parcels.filter((p) => p.state === 'pendente' || p.state === 'atrasada');
+  const remainingAmountCents = sumCents(openParcels.map((p) => p.amountCents));
+  const effectiveTotalCents = sumCents([paidAmountCents, remainingAmountCents]);
+
+  return {
+    totalAmountCents: purchase.totalAmount,
+    effectiveTotalCents,
+    paidAmountCents,
+    remainingAmountCents,
+    paidCount: effectivePaidCount,
+    remainingCount: openParcels.length,
+    completionPct: pct(effectivePaidCount, safeCount),
+    nextDueParcel: openParcels[0] ?? null,
+    upcomingParcels: openParcels,
+    parcels,
+  };
 }
 
-/** Limite utilizado em aberto (todas as compras no cartão - pagamentos realizados). */
-export function computeCardLimitUsage(card: CreditCard, ops: Expense[]): {
-  usedCents: Cents;
-  availableCents: Cents;
-  usagePct: number;
-} {
-  const purchased = sumCents(
-    ops
-      .filter((op) => kindOfOp(op) === 'expense' && op.isCardPurchase && op.cardId === card.id)
-      .map((op) => op.amount),
-  );
-  const paid = sumCents(
-    ops
-      .filter((op) => kindOfOp(op) === 'card-payment' && op.cardId === card.id && op.paymentStatus !== 'orcamento')
-      .map((op) => settledAmountOfOp(op)),
-  );
-  const usedCents = Math.max(0, purchased - paid);
-  const availableCents = Math.max(0, card.creditLimit - usedCents);
-  const usagePct = card.creditLimit > 0 ? pct(usedCents, card.creditLimit) : 0;
-  return { usedCents, availableCents, usagePct };
+/** Verifica se um registro está relacionado à manutenção do veículo. */
+export function isMaintenanceRelated(
+  item: Pick<Expense, 'category' | 'maintenanceId' | 'projectItemId'>,
+  projectTypeMap?: Map<ID, ProjectItem['type']>,
+): boolean {
+  if (item.maintenanceId) return true;
+  if (MAINTENANCE_CATEGORIES.includes(item.category)) return true;
+  if (item.projectItemId && projectTypeMap?.get(item.projectItemId) === 'manutencao') return true;
+  return false;
+}
+
+/** Verifica se um registro está relacionado à restauração ou personalização. */
+export function isRestorationOrCustomizationRelated(
+  item: Pick<Expense, 'category' | 'projectItemId'>,
+  projectTypeMap?: Map<ID, ProjectItem['type']>,
+): boolean {
+  if (RESTORATION_CUSTOMIZATION_CATEGORIES.includes(item.category)) return true;
+  const pType = item.projectItemId ? projectTypeMap?.get(item.projectItemId) : undefined;
+  return Boolean(pType && RESTORATION_PROJECT_TYPES.has(pType));
+}
+
+/** Verifica se um registro compõe o indicador "Total investido no projeto". */
+export function isProjectInvestment(item: Pick<Expense, 'category' | 'projectItemId'>): boolean {
+  return Boolean(item.projectItemId) || RESTORATION_CUSTOMIZATION_CATEGORIES.includes(item.category);
+}
+
+export interface MonthlySpendPoint {
+  month: string; // 'AAAA-MM'
+  paidCents: Cents;
+  pendingCents: Cents;
+  totalCents: Cents;
+  /** Evolução acumulada ao longo do tempo até este mês (inclusive). */
+  cumulativeCents: Cents;
 }
 
 export interface CategorySpend {
   category: ExpenseCategory;
-  totalCents: Cents;
-  sharePct: number;
-}
-
-export interface FinancialSummary {
-  count: number;
-  incomePaidCents: Cents;
-  incomePendingCents: Cents;
   paidCents: Cents;
   pendingCents: Cents;
-  installmentCents: Cents;
-  quotedCents: Cents;
-  cardPurchasesCents: Cents;
-  transfersCents: Cents;
-  adjustmentsCents: Cents;
-  /** Total comprometido de despesas (exclui transferências, ajustes e pagamentos de fatura). */
-  committedCents: Cents;
-  monthPaidCents: Cents;
-  monthIncomeCents: Cents;
-  budgetTotalCents: Cents | null;
-  budgetMonthlyCents: Cents | null;
-  budgetTotalPct: number | null;
-  budgetMonthlyPct: number | null;
+  totalCents: Cents;
+  sharePct: number;
+  count: number;
+}
+
+export interface VehicleFinanceSummary {
+  /** Quantidade total de registros financeiros (despesas + compras parceladas). */
+  recordCount: number;
+  expenseCount: number;
+  installmentCount: number;
+  activeInstallmentCount: number;
+  pendingExpenseCount: number;
+  /** A. Visão geral (4 indicadores principais). */
+  totalSpentCents: Cents;
+  currentMonthCents: Cents;
+  projectInvestedCents: Cents;
+  pendingTotalCents: Cents;
+  /** D. Totais de relatórios. */
+  paidTotalCents: Cents;
+  maintenanceSpentCents: Cents;
+  restorationSpentCents: Cents;
   byCategory: CategorySpend[];
+  byMonth: MonthlySpendPoint[];
 }
 
 /**
- * Resumo financeiro canônico (usado tanto pelo Dashboard quanto pelo módulo Financeiro).
- * Nunca duplica compras no cartão ao pagar a fatura e nunca soma transferências como gasto.
+ * Resumo financeiro canônico do veículo (usado por Financeiro, Dashboard, Meu veículo,
+ * Relatórios PDF e Assistente IA).
+ *
+ * Invariantes garantidas:
+ * - totalSpentCents === paidTotalCents + pendingTotalCents
+ * - soma(byCategory.totalCents) === totalSpentCents
+ * - soma(byMonth.totalCents) === totalSpentCents
+ * - Compras parceladas nunca são duplicadas (cada parcela válida conta uma única vez no seu vencimento).
  */
-export function computeFinancialSummary(
-  ops: Expense[],
-  settings: Pick<AppSettings, 'budgetTotal' | 'budgetMonthly'>,
+export function computeVehicleFinanceSummary(
+  expenses: Expense[],
+  installments: InstallmentPurchase[] = [],
+  projectItems: ProjectItem[] = [],
   todayStr = todayISO(),
-): FinancialSummary {
+): VehicleFinanceSummary {
   const monthPrefix = todayStr.slice(0, 7);
+  const projectTypeMap = new Map<ID, ProjectItem['type']>();
+  for (const p of projectItems) projectTypeMap.set(p.id, p.type);
 
-  let incomePaidCents = 0;
-  let incomePendingCents = 0;
-  let paidCents = 0;
-  let pendingCents = 0;
-  let installmentCents = 0;
-  let quotedCents = 0;
-  let cardPurchasesCents = 0;
-  let transfersCents = 0;
-  let adjustmentsCents = 0;
-  let monthPaidCents = 0;
-  let monthIncomeCents = 0;
+  const paidParts: Cents[] = [];
+  const pendingParts: Cents[] = [];
+  const monthParts: Cents[] = [];
+  const projectParts: Cents[] = [];
+  const maintenanceParts: Cents[] = [];
+  const restorationParts: Cents[] = [];
 
-  const byCatMap = new Map<ExpenseCategory, Cents[]>();
+  const catBuckets = new Map<
+    ExpenseCategory,
+    { paid: Cents[]; pending: Cents[]; count: number }
+  >();
+  const monthBuckets = new Map<string, { paid: Cents[]; pending: Cents[] }>();
 
-  for (const op of ops) {
-    const kind = kindOfOp(op);
+  const pushCat = (cat: ExpenseCategory, paid: Cents, pending: Cents) => {
+    const b = catBuckets.get(cat) ?? { paid: [], pending: [], count: 0 };
+    if (paid > 0) b.paid.push(paid);
+    if (pending > 0) b.pending.push(pending);
+    b.count += 1;
+    catBuckets.set(cat, b);
+  };
 
-    if (kind === 'transfer') {
-      if (op.paymentStatus !== 'orcamento') transfersCents = sumCents([transfersCents, settledAmountOfOp(op)]);
-      continue;
+  const pushMonth = (dateOrYm: string, paid: Cents, pending: Cents) => {
+    const ym = dateOrYm.slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(ym)) return;
+    const b = monthBuckets.get(ym) ?? { paid: [], pending: [] };
+    if (paid > 0) b.paid.push(paid);
+    if (pending > 0) b.pending.push(pending);
+    monthBuckets.set(ym, b);
+    if (ym === monthPrefix) {
+      if (paid > 0) monthParts.push(paid);
+      if (pending > 0) monthParts.push(pending);
     }
-    if (kind === 'adjustment') {
-      adjustmentsCents = sumCents([adjustmentsCents, op.amount]);
-      continue;
-    }
-    if (kind === 'card-payment') {
-      // Pagamento de fatura liquida dívida no cartão, não é nova despesa.
-      continue;
-    }
-    if (kind === 'income') {
-      if (op.paymentStatus === 'orcamento') continue;
-      const settled = settledAmountOfOp(op);
-      const rem = remainingAmountOfOp(op);
-      incomePaidCents = sumCents([incomePaidCents, settled]);
-      incomePendingCents = sumCents([incomePendingCents, rem]);
-      if ((op.paidDate || op.date).startsWith(monthPrefix)) {
-        monthIncomeCents = sumCents([monthIncomeCents, settled]);
-      }
-      continue;
-    }
+  };
 
-    // kind === 'expense'
-    if (op.paymentStatus === 'orcamento') {
-      quotedCents = sumCents([quotedCents, op.amount]);
-      continue;
-    }
+  let pendingExpenseCount = 0;
 
-    if (op.isCardPurchase) {
-      // Compra no cartão entra como despesa na data da compra (cada parcela vale sua fração exata).
-      cardPurchasesCents = sumCents([cardPurchasesCents, op.amount]);
-      pendingCents = sumCents([pendingCents, remainingAmountOfOp(op)]);
-      paidCents = sumCents([paidCents, settledAmountOfOp(op)]);
-      if (op.date.startsWith(monthPrefix)) {
-        monthPaidCents = sumCents([monthPaidCents, op.amount]);
-      }
-    } else if (op.paymentStatus === 'pago') {
-      paidCents = sumCents([paidCents, op.amount]);
-      if ((op.paidDate || op.date).startsWith(monthPrefix)) {
-        monthPaidCents = sumCents([monthPaidCents, op.amount]);
-      }
-    } else if (op.paymentStatus === 'parcial') {
-      const settled = settledAmountOfOp(op);
-      paidCents = sumCents([paidCents, settled]);
-      pendingCents = sumCents([pendingCents, remainingAmountOfOp(op)]);
-      if ((op.paidDate || op.date).startsWith(monthPrefix)) {
-        monthPaidCents = sumCents([monthPaidCents, settled]);
-      }
-    } else if (op.paymentStatus === 'parcelado') {
-      installmentCents = sumCents([installmentCents, op.amount]);
-    } else {
-      pendingCents = sumCents([pendingCents, op.amount]);
-    }
+  // 1. Despesas avulsas (cada uma contabilizada exatamente 1x)
+  for (const e of expenses) {
+    const paid = e.paymentStatus === 'pago' ? e.amount : 0;
+    const pending = e.paymentStatus === 'pendente' ? e.amount : 0;
+    if (e.paymentStatus === 'pendente') pendingExpenseCount += 1;
 
-    const list = byCatMap.get(op.category) ?? [];
-    list.push(op.amount);
-    byCatMap.set(op.category, list);
+    if (paid > 0) paidParts.push(paid);
+    if (pending > 0) pendingParts.push(pending);
+
+    const total = e.amount;
+    if (isProjectInvestment(e)) projectParts.push(total);
+    if (isMaintenanceRelated(e, projectTypeMap)) maintenanceParts.push(total);
+    if (isRestorationOrCustomizationRelated(e, projectTypeMap)) restorationParts.push(total);
+
+    pushCat(e.category, paid, pending);
+    pushMonth(e.date, paid, pending);
   }
 
-  const committedCents = sumCents([paidCents, pendingCents, installmentCents]);
+  // 2. Compras parceladas simplificadas (cada parcela válida contabilizada exatamente 1x no mês do vencimento)
+  let activeInstallmentCount = 0;
+  for (const ip of installments) {
+    const sched = computeInstallmentSchedule(ip, todayStr);
+    if (ip.status === 'em-andamento' && sched.remainingCount > 0) activeInstallmentCount += 1;
 
-  const byCategory: CategorySpend[] = [...byCatMap.entries()]
-    .map(([category, amounts]) => {
-      const totalCents = sumCents(amounts);
-      return { category, totalCents, sharePct: pct(totalCents, committedCents) };
+    if (sched.paidAmountCents > 0) paidParts.push(sched.paidAmountCents);
+    if (sched.remainingAmountCents > 0) pendingParts.push(sched.remainingAmountCents);
+
+    const effective = sched.effectiveTotalCents;
+    if (effective > 0) {
+      if (isProjectInvestment(ip)) projectParts.push(effective);
+      if (isMaintenanceRelated(ip, projectTypeMap)) maintenanceParts.push(effective);
+      if (isRestorationOrCustomizationRelated(ip, projectTypeMap)) restorationParts.push(effective);
+      pushCat(ip.category, sched.paidAmountCents, sched.remainingAmountCents);
+    }
+
+    for (const parcel of sched.parcels) {
+      if (parcel.state === 'cancelada') continue;
+      if (parcel.state === 'paga') {
+        pushMonth(parcel.dueDate, parcel.amountCents, 0);
+      } else {
+        pushMonth(parcel.dueDate, 0, parcel.amountCents);
+      }
+    }
+  }
+
+  const paidTotalCents = sumCents(paidParts);
+  const pendingTotalCents = sumCents(pendingParts);
+  const totalSpentCents = sumCents([paidTotalCents, pendingTotalCents]);
+
+  const byCategory: CategorySpend[] = [...catBuckets.entries()]
+    .map(([category, b]) => {
+      const catPaid = sumCents(b.paid);
+      const catPending = sumCents(b.pending);
+      const catTotal = sumCents([catPaid, catPending]);
+      return {
+        category,
+        paidCents: catPaid,
+        pendingCents: catPending,
+        totalCents: catTotal,
+        sharePct: pct(catTotal, totalSpentCents),
+        count: b.count,
+      };
     })
-    .sort((a, b) => b.totalCents - a.totalCents)
-    .slice(0, 8);
+    .filter((c) => c.totalCents > 0)
+    .sort((a, b) => b.totalCents - a.totalCents);
 
-  const budgetTotalCents = settings.budgetTotal;
-  const budgetMonthlyCents = settings.budgetMonthly;
+  let cumulative = 0;
+  const byMonth: MonthlySpendPoint[] = [...monthBuckets.keys()]
+    .sort()
+    .map((month) => {
+      const b = monthBuckets.get(month)!;
+      const mPaid = sumCents(b.paid);
+      const mPending = sumCents(b.pending);
+      const mTotal = sumCents([mPaid, mPending]);
+      cumulative = sumCents([cumulative, mTotal]);
+      return {
+        month,
+        paidCents: mPaid,
+        pendingCents: mPending,
+        totalCents: mTotal,
+        cumulativeCents: cumulative,
+      };
+    });
 
   return {
-    count: ops.filter((o) => kindOfOp(o) === 'expense').length,
-    incomePaidCents,
-    incomePendingCents,
-    paidCents,
-    pendingCents,
-    installmentCents,
-    quotedCents,
-    cardPurchasesCents,
-    transfersCents,
-    adjustmentsCents,
-    committedCents,
-    monthPaidCents,
-    monthIncomeCents,
-    budgetTotalCents,
-    budgetMonthlyCents,
-    budgetTotalPct: budgetTotalCents && budgetTotalCents > 0 ? pct(committedCents, budgetTotalCents) : null,
-    budgetMonthlyPct: budgetMonthlyCents && budgetMonthlyCents > 0 ? pct(monthPaidCents, budgetMonthlyCents) : null,
+    recordCount: expenses.length + installments.length,
+    expenseCount: expenses.length,
+    installmentCount: installments.length,
+    activeInstallmentCount,
+    pendingExpenseCount,
+    totalSpentCents,
+    currentMonthCents: sumCents(monthParts),
+    projectInvestedCents: sumCents(projectParts),
+    pendingTotalCents,
+    paidTotalCents,
+    maintenanceSpentCents: sumCents(maintenanceParts),
+    restorationSpentCents: sumCents(restorationParts),
     byCategory,
+    byMonth,
   };
 }
 
-export interface BudgetStatus {
-  limitCents: Cents;
-  spentCents: Cents;
-  remainingCents: Cents;
-  exceededCents: Cents;
-  usagePct: number;
-  isExceeded: boolean;
-}
-
-export function computeBudgetStatus(limitCents: Cents, spentCents: Cents): BudgetStatus {
-  const safeLimit = Math.max(0, limitCents);
-  const safeSpent = Math.max(0, spentCents);
-  const isExceeded = safeSpent > safeLimit;
-  return {
-    limitCents: safeLimit,
-    spentCents: safeSpent,
-    remainingCents: isExceeded ? 0 : safeLimit - safeSpent,
-    exceededCents: isExceeded ? safeSpent - safeLimit : 0,
-    usagePct: safeLimit > 0 ? pct(safeSpent, safeLimit) : safeSpent > 0 ? 100 : 0,
-    isExceeded,
-  };
-}
-
-/**
- * Calcula o gasto REAL do mês (`AAAA-MM`) por categoria padrão e personalizada.
- * Exclui transferências, ajustes, receitas, orçamentos e pagamentos de fatura.
- * Compras no cartão entram uma única vez na data da compra.
- */
-export function computeMonthlyCategorySpend(
-  ops: Expense[],
-  monthPrefix = todayISO().slice(0, 7),
-): { byStandard: Partial<Record<ExpenseCategory, Cents>>; byCustom: Record<ID, Cents> } {
-  const stdLists = new Map<ExpenseCategory, Cents[]>();
-  const customLists = new Map<ID, Cents[]>();
-
-  for (const op of ops) {
-    const kind = kindOfOp(op);
-    if (kind !== 'expense') continue;
-    if (op.paymentStatus === 'orcamento') continue;
-
-    let amountInMonth = 0;
-    if (op.isCardPurchase) {
-      if (!op.date.startsWith(monthPrefix)) continue;
-      amountInMonth = op.amount;
-    } else if (op.paymentStatus === 'pago') {
-      if (!(op.paidDate || op.date).startsWith(monthPrefix)) continue;
-      amountInMonth = op.amount;
-    } else if (op.paymentStatus === 'parcial') {
-      if (!(op.paidDate || op.date).startsWith(monthPrefix)) continue;
-      amountInMonth = settledAmountOfOp(op);
-    } else {
-      continue;
-    }
-
-    if (amountInMonth <= 0) continue;
-
-    const sList = stdLists.get(op.category) ?? [];
-    sList.push(amountInMonth);
-    stdLists.set(op.category, sList);
-
-    if (op.categoryId) {
-      const cList = customLists.get(op.categoryId) ?? [];
-      cList.push(amountInMonth);
-      customLists.set(op.categoryId, cList);
-    }
-  }
-
-  const byStandard: Partial<Record<ExpenseCategory, Cents>> = {};
-  for (const [k, list] of stdLists.entries()) byStandard[k] = sumCents(list);
-
-  const byCustom: Record<ID, Cents> = {};
-  for (const [k, list] of customLists.entries()) byCustom[k] = sumCents(list);
-
-  return { byStandard, byCustom };
-}
-
-/** Avança a data da próxima recorrência conforme a frequência. */
-export function nextRecurringDate(current: string, frequency: 'mensal' | 'semanal' | 'anual'): string {
-  if (frequency === 'mensal') return addMonths(current, 1);
-  if (frequency === 'anual') return addMonths(current, 12);
-  const [y, m, d] = current.split('-').map(Number);
-  const next = new Date(y, (m || 1) - 1, (d || 1) + 7);
-  return todayISO(next);
-}
-
-export interface OpFilter {
+export interface ExpenseFilter {
   query?: string;
-  kind?: OperationKind | '';
-  status?: PaymentStatus | '';
-  accountId?: ID | '';
   category?: ExpenseCategory | '';
+  paymentStatus?: PaymentStatus | '';
+  paymentMethod?: PaymentMethod | '';
   fromDate?: string;
   toDate?: string;
+  linkedOnly?: boolean;
 }
 
-export function filterOperations(ops: Expense[], filter: OpFilter): Expense[] {
-  return ops
-    .filter((op) => {
-      if (filter.kind && kindOfOp(op) !== filter.kind) return false;
-      if (filter.status && op.paymentStatus !== filter.status) return false;
-      if (filter.accountId && op.accountId !== filter.accountId && op.toAccountId !== filter.accountId) return false;
-      if (filter.category && op.category !== filter.category) return false;
-      if (filter.fromDate && op.date < filter.fromDate) return false;
-      if (filter.toDate && op.date > filter.toDate) return false;
-      if (filter.query && !matches(filter.query, op.description, op.store, op.notes)) return false;
+/** Filtra despesas avulsas e ordena da mais recente para a mais antiga. */
+export function filterExpenses(expenses: Expense[], filter: ExpenseFilter = {}): Expense[] {
+  return expenses
+    .filter((e) => {
+      if (filter.category && e.category !== filter.category) return false;
+      if (filter.paymentStatus && e.paymentStatus !== filter.paymentStatus) return false;
+      if (filter.paymentMethod && e.paymentMethod !== filter.paymentMethod) return false;
+      if (filter.fromDate && e.date < filter.fromDate) return false;
+      if (filter.toDate && e.date > filter.toDate) return false;
+      if (filter.linkedOnly && !e.projectItemId && !e.maintenanceId && !e.inspectionItemId && !e.purchaseId) {
+        return false;
+      }
+      if (filter.query && !matches(filter.query, e.description, e.notes)) return false;
       return true;
     })
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.createdAt < b.createdAt ? 1 : -1));
 }
 
-export interface SimpleExpensesSummary {
-  /** Total efetivamente pago (em centavos inteiros BRL). Em gastos parciais, conta somente o valor pago. */
-  paidCents: Cents;
-  /** Total ainda em aberto (pendentes, saldo restante de parciais e parcelados). */
-  pendingCents: Cents;
-  /** Quantidade de gastos reais na lista. */
-  count: number;
-  /** Quantidade de gastos com valor em aberto (pendente, parcial ou parcelado). */
-  pendingCount: number;
+export interface InstallmentFilter {
+  query?: string;
+  category?: ExpenseCategory | '';
+  status?: InstallmentStatus | '';
 }
 
-/**
- * Filtra os gastos reais do veículo (exclui receitas, transferências, ajustes,
- * pagamentos de fatura e rascunhos de orçamento) ordenados do mais recente ao mais antigo.
- */
-export function listSimpleExpenses(ops: Expense[]): Expense[] {
-  return ops
-    .filter((op) => kindOfOp(op) === 'expense' && op.paymentStatus !== 'orcamento')
-    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.createdAt < b.createdAt ? 1 : -1));
+const INSTALLMENT_STATUS_RANK: Record<InstallmentStatus, number> = {
+  'em-andamento': 0,
+  quitada: 1,
+  cancelada: 2,
+};
+
+/** Filtra compras parceladas priorizando compras em andamento. */
+export function filterInstallments(
+  installments: InstallmentPurchase[],
+  filter: InstallmentFilter = {},
+): InstallmentPurchase[] {
+  return installments
+    .filter((ip) => {
+      if (filter.category && ip.category !== filter.category) return false;
+      if (filter.status && ip.status !== filter.status) return false;
+      if (filter.query && !matches(filter.query, ip.description, ip.notes)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const ra = INSTALLMENT_STATUS_RANK[a.status];
+      const rb = INSTALLMENT_STATUS_RANK[b.status];
+      if (ra !== rb) return ra - rb;
+      return a.firstDueDate < b.firstDueDate ? 1 : a.firstDueDate > b.firstDueDate ? -1 : 0;
+    });
 }
 
-/** Calcula em centavos inteiros o total pago e o saldo pendente dos gastos reais do veículo. */
-export function computeSimpleExpensesSummary(ops: Expense[]): SimpleExpensesSummary {
-  const expenses = listSimpleExpenses(ops);
-  const paidParts: Cents[] = [];
-  const pendingParts: Cents[] = [];
-  let pendingCount = 0;
-
-  for (const op of expenses) {
-    const settled = settledAmountOfOp(op);
-    const remaining = remainingAmountOfOp(op);
-    if (settled > 0) paidParts.push(settled);
-    if (remaining > 0) {
-      pendingParts.push(remaining);
-      pendingCount += 1;
-    }
-  }
-
+/** Verifica se já existe despesa ou compra parcelada vinculada a um registro de origem. */
+export function findLinkedFinancialRecords(
+  opts: { maintenanceId?: ID; projectItemId?: ID; purchaseId?: ID; inspectionItemId?: ID },
+  expenses: Expense[],
+  installments: InstallmentPurchase[],
+): { expenses: Expense[]; installments: InstallmentPurchase[] } {
+  const matchExpense = (e: Expense) =>
+    Boolean(
+      (opts.maintenanceId && e.maintenanceId === opts.maintenanceId) ||
+      (opts.projectItemId && e.projectItemId === opts.projectItemId) ||
+      (opts.purchaseId && e.purchaseId === opts.purchaseId) ||
+      (opts.inspectionItemId && e.inspectionItemId === opts.inspectionItemId),
+    );
+  const matchInstallment = (ip: InstallmentPurchase) =>
+    Boolean(
+      (opts.maintenanceId && ip.maintenanceId === opts.maintenanceId) ||
+      (opts.projectItemId && ip.projectItemId === opts.projectItemId) ||
+      (opts.purchaseId && ip.purchaseId === opts.purchaseId) ||
+      (opts.inspectionItemId && ip.inspectionItemId === opts.inspectionItemId),
+    );
   return {
-    paidCents: sumCents(paidParts),
-    pendingCents: sumCents(pendingParts),
-    count: expenses.length,
-    pendingCount,
+    expenses: expenses.filter(matchExpense),
+    installments: installments.filter(matchInstallment),
   };
 }

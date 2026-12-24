@@ -343,113 +343,65 @@ export interface Purchase extends BaseRecord {
 /* ------------------------------------------------------------------ */
 
 export type ExpenseCategory =
-  | 'pecas'
-  | 'acessorios'
-  | 'mao-de-obra'
-  | 'reparos'
-  | 'manutencao'
-  | 'instalacao'
-  | 'personalizacao'
-  | 'limpeza'
-  | 'ferramentas'
-  | 'documentacao'
-  | 'outros';
+  | 'manutencao-mecanica'
+  | 'eletrica-eletronica'
+  | 'funilaria-pintura'
+  | 'interior-acabamento'
+  | 'acessorios-personalizacao'
+  | 'pneus-rodas'
+  | 'combustivel'
+  | 'documentacao-impostos'
+  | 'lavagem-estetica'
+  | 'outros-veiculo';
 
-export type PaymentStatus = 'pago' | 'pendente' | 'parcial' | 'parcelado' | 'orcamento';
-export type OperationKind = 'expense' | 'income' | 'transfer' | 'adjustment' | 'card-payment';
+export type PaymentMethod =
+  | 'dinheiro'
+  | 'pix'
+  | 'debito'
+  | 'credito'
+  | 'transferencia'
+  | 'outro';
 
-export type FinanceAccountType = 'corrente' | 'dinheiro' | 'poupanca' | 'investimento';
+export type PaymentStatus = 'pago' | 'pendente';
 
-export interface FinanceAccount extends BaseRecord {
-  name: string;
-  type: FinanceAccountType;
-  institution: string;
-  description: string;
-  color: string;
-  openingBalance: Cents;
-  archived: boolean;
-}
+export type InstallmentInterval = 'mensal' | 'quinzenal' | 'semanal';
 
-export interface FinanceCategory extends BaseRecord {
-  name: string;
-  kind: 'despesa' | 'receita';
-  color: string;
-  icon: string;
-  budgetMonthly: Cents | null;
-  archived: boolean;
-}
+export type InstallmentStatus = 'em-andamento' | 'quitada' | 'cancelada';
 
-export interface CreditCard extends BaseRecord {
-  name: string;
-  issuer: string;
-  /** Somente os 4 últimos dígitos (opcional). Nunca armazenar número completo ou CVV. */
-  lastFour: string;
-  creditLimit: Cents;
-  closingDay: number;
-  dueDay: number;
-  accountId: ID | '';
-  color: string;
-  archived: boolean;
-}
-
-export interface CreditInvoice extends BaseRecord {
-  cardId: ID;
-  month: string; // 'AAAA-MM'
-  closingDate: ISODate;
-  dueDate: ISODate;
-  notes: string;
-}
-
-export type RecurringFrequency = 'mensal' | 'semanal' | 'anual';
-
-export interface RecurringOperation extends BaseRecord {
-  description: string;
-  kind: 'expense' | 'income';
-  amount: Cents;
-  accountId: ID | '';
-  category: ExpenseCategory;
-  categoryId: ID | '';
-  frequency: RecurringFrequency;
-  nextDate: ISODate;
-  lastGeneratedDate: ISODate | '';
-  active: boolean;
-  notes: string;
-}
-
-/**
- * Lançamento financeiro canônico (único livro-razão).
- * Compatível com registros v1/v2 de despesas (campos novos são opcionais).
- * `amount` é sempre em centavos inteiros de BRL (pode ser negativo apenas em `adjustment`).
- */
+/** Despesa avulsa do veículo. Todos os valores em centavos inteiros de BRL. */
 export interface Expense extends BaseRecord {
-  kind?: OperationKind;
   description: string;
-  category: ExpenseCategory;
-  categoryId?: ID | '';
-  accountId?: ID | '';
-  /** Conta de destino quando `kind === 'transfer'`. */
-  toAccountId?: ID | '';
-  transferId?: ID | '';
-  date: ISODate;
-  dueDate?: ISODate | '';
-  paidDate?: ISODate | '';
   amount: Cents;
-  /** Valor já pago quando `paymentStatus === 'parcial'`. */
-  paidAmount?: Cents | null;
+  date: ISODate;
+  paidDate: ISODate | '';
+  category: ExpenseCategory;
+  paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
-  installments: number | null;
-  installmentNumber?: number | null;
-  installmentGroupId?: ID | '';
-  cardId?: ID | '';
-  invoiceMonth?: string;
-  isCardPurchase?: boolean;
-  recurringId?: ID | '';
-  store: string;
   notes: string;
   projectItemId: ID | '';
-  purchaseId: ID | '';
   maintenanceId: ID | '';
-  inspectionItemId?: ID | '';
+  inspectionItemId: ID | '';
+  purchaseId: ID | '';
+}
+
+/** Compra parcelada simplificada do veículo (sem cartão, fatura ou limite). */
+export interface InstallmentPurchase extends BaseRecord {
+  description: string;
+  totalAmount: Cents;
+  installmentCount: number;
+  /** Valor base de cada parcela em centavos (ex.: R$ 600 / 6 = 10000). */
+  installmentAmount: Cents;
+  firstDueDate: ISODate;
+  interval: InstallmentInterval;
+  paidInstallments: number;
+  status: InstallmentStatus;
+  category: ExpenseCategory;
+  paymentMethod: PaymentMethod;
+  notes: string;
+  projectItemId: ID | '';
+  maintenanceId: ID | '';
+  inspectionItemId: ID | '';
+  purchaseId: ID | '';
 }
 
 /* ------------------------------------------------------------------ */
@@ -527,7 +479,7 @@ export type MediaKind = 'image' | 'video' | 'file';
 export type MediaPhase = 'geral' | 'original' | 'antes' | 'durante' | 'depois';
 
 /** Referência de vínculo: 'tipo:id' (ex.: 'inspection:abc'). */
-export type RefType = 'vehicle' | 'inspection' | 'project' | 'recommendation' | 'maintenance' | 'expense' | 'purchase' | 'analysis' | 'category';
+export type RefType = 'vehicle' | 'inspection' | 'project' | 'recommendation' | 'maintenance' | 'expense' | 'installment' | 'purchase' | 'analysis' | 'category';
 export type RefKey = `${RefType}:${string}`;
 
 export interface MediaRecord extends BaseRecord {
@@ -765,10 +717,6 @@ export interface AppSettings {
   maxVideoMB: number;
   preferences: PreferenceKey[];
   preferencesNotes: string;
-  useBudgetInAI: boolean;
-  budgetTotal: Cents | null;
-  budgetMonthly: Cents | null;
-  categoryBudgets: Partial<Record<ExpenseCategory, Cents>>;
   reminderLeadDays: number;
   reminderLeadKm: number;
   ai: AISettings;

@@ -27,6 +27,7 @@ import type {
   Expense,
   InspectionCategory,
   InspectionItem,
+  InstallmentPurchase,
   MaintenanceRecord,
   MediaRecord,
   ProjectItem,
@@ -45,6 +46,7 @@ function Workspace() {
   const items = useCollection<InspectionItem>('inspectionItems', vehicle.id);
   const projectItems = useCollection<ProjectItem>('projectItems', vehicle.id);
   const expenses = useCollection<Expense>('expenses', vehicle.id);
+  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', vehicle.id);
   const reminders = useCollection<Reminder>('reminders', vehicle.id);
   const maintenance = useCollection<MaintenanceRecord>('maintenance', vehicle.id);
   const media = useCollection<MediaRecord>('media', vehicle.id);
@@ -59,11 +61,12 @@ function Workspace() {
       items,
       projectItems,
       expenses,
+      installmentPurchases,
       reminders,
       activities: [],
       settings,
     }).maintenance.overdueCount;
-  }, [vehicle, categories, items, projectItems, expenses, reminders, settings]);
+  }, [vehicle, categories, items, projectItems, expenses, installmentPurchases, reminders, settings]);
 
   const placeholderSpecs: Record<string, PlaceholderSpec> = {
     veiculo: {
@@ -132,9 +135,8 @@ function Workspace() {
         'Gráficos claros de evolução e distribuição dos gastos.',
       ],
       dataFacts: [
-        ['Lançamentos', formatNumber(expenses.length)],
-        ['Orçamento total', settings.budgetTotal !== null ? formatBRL(settings.budgetTotal) : 'Não definido'],
-        ['Orçamento mensal', settings.budgetMonthly !== null ? formatBRL(settings.budgetMonthly) : 'Não definido'],
+        ['Despesas registradas', formatNumber(expenses.length)],
+        ['Compras parceladas', formatNumber(installmentPurchases.length)],
       ],
     },
     galeria: {

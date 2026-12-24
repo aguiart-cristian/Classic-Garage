@@ -7,7 +7,7 @@ import {
   saveSettings,
   saveVehicle,
 } from '../db/repo';
-import { computeSimpleExpensesSummary } from '../lib/finance';
+import { computeVehicleFinanceSummary } from '../lib/finance';
 import { validateVehicle, type VehicleValidationErrors } from '../lib/inspection';
 import { formatBRL, formatDate, formatKm, formatNumber } from '../lib/utils';
 import {
@@ -16,7 +16,7 @@ import {
   setVehicleMainPhoto,
 } from '../services/media';
 import { useApp, useCollection } from '../state/hooks';
-import type { Expense, InspectionItem, MediaRecord, ProjectItem, Vehicle } from '../types';
+import type { Expense, InspectionItem, InstallmentPurchase, MediaRecord, ProjectItem, Vehicle } from '../types';
 import { Icon } from '../components/Icon';
 import { MediaAttachments } from '../components/MediaAttachments';
 import { VehiclePhoto } from '../components/VehiclePhoto';
@@ -72,6 +72,7 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
   const items = useCollection<InspectionItem>('inspectionItems', emptyGarage ? null : vehicle.id);
   const projects = useCollection<ProjectItem>('projectItems', emptyGarage ? null : vehicle.id);
   const expenses = useCollection<Expense>('expenses', emptyGarage ? null : vehicle.id);
+  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', emptyGarage ? null : vehicle.id);
   const media = useCollection<MediaRecord>('media', emptyGarage ? null : vehicle.id);
 
   // Sincroniza rascunho quando o veículo ativo muda
@@ -157,7 +158,7 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
     );
   }
 
-  const paidTotalCents = computeSimpleExpensesSummary(expenses).paidCents;
+  const paidTotalCents = computeVehicleFinanceSummary(expenses, installmentPurchases, projects).paidTotalCents;
   const completedTasks = projects.filter((p) => p.status === 'concluido').length;
   const pendingTasks = projects.filter((p) => p.status !== 'concluido' && p.status !== 'desisti').length;
   const plannedUpgrades = projects.filter(

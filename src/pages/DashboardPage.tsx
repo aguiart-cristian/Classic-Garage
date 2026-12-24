@@ -16,6 +16,7 @@ import type {
   Expense,
   InspectionCategory,
   InspectionItem,
+  InstallmentPurchase,
   ProjectItem,
   Reminder,
 } from '../types';
@@ -52,6 +53,7 @@ export function DashboardPage() {
   const items = useCollection<InspectionItem>('inspectionItems', vehicle.id);
   const projectItems = useCollection<ProjectItem>('projectItems', vehicle.id);
   const expenses = useCollection<Expense>('expenses', vehicle.id);
+  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', vehicle.id);
   const reminders = useCollection<Reminder>('reminders', vehicle.id);
   const activities = useCollection<Activity>('activity', vehicle.id);
 
@@ -63,11 +65,12 @@ export function DashboardPage() {
         items,
         projectItems,
         expenses,
+        installmentPurchases,
         reminders,
         activities,
         settings,
       }),
-    [vehicle, categories, items, projectItems, expenses, reminders, activities, settings],
+    [vehicle, categories, items, projectItems, expenses, installmentPurchases, reminders, activities, settings],
   );
 
   const vehicleName = `${vehicle.make} ${vehicle.model}`.trim() || 'Veículo sem nome';
@@ -190,13 +193,13 @@ export function DashboardPage() {
         <Stat
           icon="money"
           tone="neutral"
-          label="Total pago registrado"
-          value={metrics.finance.count > 0 ? formatBRL(metrics.finance.paidCents) : 'R$ 0,00'}
+          label="Total gasto no veículo"
+          value={metrics.finance.recordCount > 0 ? formatBRL(metrics.finance.totalSpentCents) : 'R$ 0,00'}
           hint={
-            metrics.finance.pendingCents + metrics.finance.installmentCents > 0
-              ? `${formatBRL(metrics.finance.pendingCents + metrics.finance.installmentCents)} pendente/parcelado`
-              : metrics.finance.count > 0
-                ? `${metrics.finance.count} lançamento(s)`
+            metrics.finance.pendingTotalCents > 0
+              ? `${formatBRL(metrics.finance.pendingTotalCents)} pendente(s)`
+              : metrics.finance.recordCount > 0
+                ? `${metrics.finance.recordCount} lançamento(s)`
                 : 'Nenhum gasto registrado'
           }
           href="#/financeiro"
@@ -399,18 +402,16 @@ export function DashboardPage() {
         >
           <div class="finance-strip">
             <div class="finance-box">
+              <span class="finance-box-label">Total no veículo</span>
+              <span class="finance-box-val">{formatBRL(metrics.finance.totalSpentCents)}</span>
+            </div>
+            <div class="finance-box">
               <span class="finance-box-label">Pago</span>
-              <span class="finance-box-val">{formatBRL(metrics.finance.paidCents)}</span>
+              <span class="finance-box-val">{formatBRL(metrics.finance.paidTotalCents)}</span>
             </div>
             <div class="finance-box">
-              <span class="finance-box-label">Pendente / parcelado</span>
-              <span class="finance-box-val">
-                {formatBRL(metrics.finance.pendingCents + metrics.finance.installmentCents)}
-              </span>
-            </div>
-            <div class="finance-box">
-              <span class="finance-box-label">Orçamentos</span>
-              <span class="finance-box-val">{formatBRL(metrics.finance.quotedCents)}</span>
+              <span class="finance-box-label">Pendente</span>
+              <span class="finance-box-val">{formatBRL(metrics.finance.pendingTotalCents)}</span>
             </div>
           </div>
 

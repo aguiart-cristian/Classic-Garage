@@ -70,6 +70,7 @@ export interface BackupPreview {
     maintenance: number;
     reminders: number;
     expenses: number;
+    installmentPurchases: number;
     purchases: number;
     recommendations: number;
     analyses: number;
@@ -301,28 +302,14 @@ function validateCentsFields(
       });
     }
   } else if (storeName === 'expenses') {
-    check(record.amount, 'amount', true, record.kind === 'adjustment');
-    check(record.paidAmount, 'paidAmount');
+    check(record.amount, 'amount', true);
+  } else if (storeName === 'installmentPurchases') {
+    check(record.totalAmount, 'totalAmount', true);
+    check(record.installmentAmount, 'installmentAmount', true);
   } else if (storeName === 'maintenance') {
     check(record.partsCost, 'partsCost');
     check(record.laborCost, 'laborCost');
     check(record.totalCost, 'totalCost');
-  } else if (storeName === 'settings' && record.key === 'app') {
-    check(record.budgetTotal, 'budgetTotal');
-    check(record.budgetMonthly, 'budgetMonthly');
-    if (record.categoryBudgets && typeof record.categoryBudgets === 'object') {
-      for (const [k, v] of Object.entries(record.categoryBudgets as Record<string, unknown>)) {
-        if (v !== null && v !== undefined) check(v, `categoryBudgets.${k}`);
-      }
-    }
-  } else if (storeName === 'financeCategories') {
-    check(record.budgetMonthly, 'budgetMonthly');
-  } else if (storeName === 'financeAccounts') {
-    check(record.openingBalance, 'openingBalance', true, true);
-  } else if (storeName === 'creditCards') {
-    check(record.creditLimit, 'creditLimit', true);
-  } else if (storeName === 'financeRecurring') {
-    check(record.amount, 'amount', true);
   } else if (storeName === 'analysisDossiers') {
     if (record.config && typeof record.config === 'object') {
       const cfg = record.config as Record<string, unknown>;
@@ -376,6 +363,7 @@ export async function inspectBackupZip(file: Blob, fileName = 'backup.zip'): Pro
       maintenance: 0,
       reminders: 0,
       expenses: 0,
+      installmentPurchases: 0,
       purchases: 0,
       recommendations: 0,
       analyses: 0,
@@ -496,14 +484,8 @@ export async function inspectBackupZip(file: Blob, fileName = 'backup.zip'): Pro
       seenKeys.add(keyVal);
 
       let finalRec = rec;
-      if (
-        MONEY_STORES.includes(storeName as MoneyStoreName) ||
-        storeName === 'financeCategories' ||
-        storeName === 'financeAccounts' ||
-        storeName === 'creditCards' ||
-        storeName === 'financeRecurring'
-      ) {
-        if (legacyReaisBackup && MONEY_STORES.includes(storeName as MoneyStoreName)) {
+      if (MONEY_STORES.includes(storeName as MoneyStoreName)) {
+        if (legacyReaisBackup) {
           const mig = convertRecordMoneyToCents(storeName as MoneyStoreName, rec);
           finalRec = mig.record;
           warnings.push(...mig.warnings);
@@ -606,6 +588,7 @@ export async function inspectBackupZip(file: Blob, fileName = 'backup.zip'): Pro
       maintenance: stagedData.maintenance?.length ?? 0,
       reminders: stagedData.reminders?.length ?? 0,
       expenses: stagedData.expenses?.length ?? 0,
+      installmentPurchases: stagedData.installmentPurchases?.length ?? 0,
       purchases: stagedData.purchases?.length ?? 0,
       recommendations: stagedData.recommendations?.length ?? 0,
       analyses: stagedData.analyses?.length ?? 0,

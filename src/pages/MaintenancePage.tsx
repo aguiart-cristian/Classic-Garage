@@ -18,10 +18,13 @@ import {
   type MaintenanceValidationErrors,
   type ReminderDueStatus,
 } from '../lib/project-maintenance';
+import { findLinkedFinancialRecords } from '../lib/finance';
 import { formatBRL, formatDate, formatKm, maintenanceTotalCents, todayISO } from '../lib/utils';
 import { navigate, useApp, useCollection } from '../state/hooks';
 import type {
+  Expense,
   InspectionItem,
+  InstallmentPurchase,
   MaintenanceRecord,
   MaintenanceStatus,
   MaintenanceType,
@@ -753,6 +756,13 @@ function MaintenanceEditor({
   });
 
   const hasBreakdown = draft.partsCost !== null || draft.laborCost !== null;
+  const expenses = useCollection<Expense>('expenses', draft.vehicleId);
+  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', draft.vehicleId);
+  const linkedFinance = useMemo(
+    () => findLinkedFinancialRecords({ maintenanceId: draft.id }, expenses, installmentPurchases),
+    [draft.id, expenses, installmentPurchases],
+  );
+  const hasLinkedFinance = linkedFinance.expenses.length > 0 || linkedFinance.installments.length > 0;
 
   async function handleSave(e: Event) {
     e.preventDefault();
@@ -967,10 +977,37 @@ function MaintenanceEditor({
             </div>
           </Card>
 
-          <Alert tone="info" title="Integridade financeira">
-            Salvar este registro <strong>não cria uma despesa automática</strong> no módulo Financeiro.
-            Quando o módulo Financeiro for liberado, você poderá vincular ou importar gastos com
-            confirmação explícita.
+          <Alert
+            tone="info"
+            title="Integridade financeira"
+            action={
+              !isNew ? (
+                hasLinkedFinance ? (
+                  <a class="btn btn-subtle btn-sm" href="#/financeiro">
+                    Ver no Financeiro
+                  </a>
+                ) : (
+                  <a class="btn btn-secondary btn-sm" href={`#/financeiro?fromMaintenance=${draft.id}`}>
+                    Registrar despesa
+                  </a>
+                )
+              ) : undefined
+            }
+          >
+            {hasLinkedFinance ? (
+              <>
+                Esta manutenção já possui{' '}
+                <strong>
+                  {linkedFinance.expenses.length + linkedFinance.installments.length} lançamento(s)
+                </strong>{' '}
+                vinculado(s) no módulo Financeiro.
+              </>
+            ) : (
+              <>
+                Salvar este registro <strong>não cria uma despesa automática</strong> no módulo
+                Financeiro. Use o botão ao lado quando quiser lançar o gasto vinculado.
+              </>
+            )}
           </Alert>
         </div>
       </div>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import {
   COMPATIBILITY,
   EXPENSE_CATEGORY,
+  PAYMENT_METHOD,
   PRIORITY,
   PURCHASE_STATUS,
   labelOf,
@@ -29,6 +30,7 @@ import {
   computePriceHistoryStats,
   filterAndSortProducts,
   findLinkedExpense,
+  findLinkedInstallment,
   totalEstimatedProductCents,
   type ProductSort,
 } from '../lib/products';
@@ -38,9 +40,10 @@ import type {
   Compatibility,
   Expense,
   ExpenseCategory,
-  FinanceAccount,
+  InstallmentPurchase,
   MaintenanceRecord,
   MediaRecord,
+  PaymentMethod,
   PriceObservation,
   ProductCategory,
   ProductComparison,
@@ -87,7 +90,7 @@ export function ProductsPage({ routeParts, query }: { routeParts: string[]; quer
   const projects = useCollection<ProjectItem>('projectItems', vehicle.id);
   const maintenance = useCollection<MaintenanceRecord>('maintenance', vehicle.id);
   const expenses = useCollection<Expense>('expenses', vehicle.id);
-  const accounts = useCollection<FinanceAccount>('financeAccounts', vehicle.id);
+  const installmentPurchases = useCollection<InstallmentPurchase>('installmentPurchases', vehicle.id);
   const allMedia = useCollection<MediaRecord>('media', vehicle.id);
 
   const categoryOptions = useMemo(() => {
@@ -106,7 +109,7 @@ export function ProductsPage({ routeParts, query }: { routeParts: string[]; quer
         projects={projects}
         maintenance={maintenance}
         expenses={expenses}
-        accounts={accounts}
+        installmentPurchases={installmentPurchases}
       />
     );
   }
@@ -138,7 +141,7 @@ export function ProductsPage({ routeParts, query }: { routeParts: string[]; quer
         projects={projects}
         maintenance={maintenance}
         expenses={expenses}
-        accounts={accounts}
+        installmentPurchases={installmentPurchases}
       />
     );
   }
@@ -707,7 +710,7 @@ function ProductEditor({
   projects,
   maintenance,
   expenses,
-  accounts,
+  installmentPurchases,
 }: {
   isNew: boolean;
   initial: Purchase;
@@ -715,7 +718,7 @@ function ProductEditor({
   projects: ProjectItem[];
   maintenance: MaintenanceRecord[];
   expenses: Expense[];
-  accounts: FinanceAccount[];
+  installmentPurchases: InstallmentPurchase[];
 }) {
   const { vehicle } = useApp();
   const [draft, setDraft] = useState<Purchase>(initial);
@@ -741,8 +744,8 @@ function ProductEditor({
   const [expModalOpen, setExpModalOpen] = useState(false);
   const [expAmount, setExpAmount] = useState<number | null>(null);
   const [expDate, setExpDate] = useState(todayISO());
-  const [expAccountId, setExpAccountId] = useState(accounts.find((a) => !a.archived)?.id || '');
-  const [expCategory, setExpCategory] = useState<ExpenseCategory>('acessorios');
+  const [expPaymentMethod, setExpPaymentMethod] = useState<PaymentMethod>('pix');
+  const [expCategory, setExpCategory] = useState<ExpenseCategory>('acessorios-personalizacao');
   const [expError, setExpError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -757,6 +760,11 @@ function ProductEditor({
   const totalEst = totalEstimatedProductCents(draft);
   const priceStats = useMemo(() => computePriceHistoryStats(draft.priceHistory), [draft.priceHistory]);
   const linkedExpense = useMemo(() => findLinkedExpense(draft, expenses), [draft, expenses]);
+  const linkedInstallment = useMemo(
+    () => findLinkedInstallment(draft, installmentPurchases),
+    [draft, installmentPurchases],
+  );
+  const hasFinancialLink = Boolean(linkedExpense || linkedInstallment);
   const safetySensitive = isSafetySensitiveCategory(draft.category);
 
   const vehicleSummary = [vehicle.make, vehicle.model, vehicle.year, vehicle.version, vehicle.engine].filter(Boolean).join(' · ');
@@ -783,7 +791,11 @@ function ProductEditor({
         return;
       }
       setDraft(saved);
-      if (saved.status === 'comprado' && !findLinkedExpense(saved, expenses)) {
+      if (
+        saved.status === 'comprado' &&
+        !findLinkedExpense(saved, expenses) &&
+        !findLinkedInstallment(saved, installmentPurchases)
+      ) {
         setExpAmount(totalEstimatedProductCents(saved) ?? 0);
         setExpDate(todayISO());
         setExpError(null);
@@ -854,7 +866,7 @@ function ProductEditor({
         productId: draft.id,
         amount: expAmount ?? 0,
         date: expDate,
-        accountId: expAccountId,
+        paymentMethod: expPaymentMethod,
         category: expCategory,
         description: draft.name,
       });
@@ -1171,9 +1183,11 @@ function ProductEditor({
           </div>
           {!isNew && (
             <div class="row-wrap mt">
-              {linkedExpense ? (
+              {hasFinancialLink ? (
                 <Badge tone="success" icon="checkCircle">
-                  Despesa vinculada: {formatBRL(linkedExpense.amount)}
+                  {linkedExpense
+                    ? `Despesa vinculada: ${formatBRL(linkedExpense.amount)}`
+                    : `Compra parcelada vinculada: ${formatBRL(linkedInstallment?.totalAmount)}`}
                 </Badge>
               ) : (
                 <Button
@@ -1236,8 +1250,8 @@ function ProductEditor({
           <Field label="Data">
             <DateInput value={expDate} onChange={setExpDate} />
           </Field>
-          <Field label="Conta">
-            <Select value={expAccountId} onChange={setExpAccountId} placeholder="Sem conta" options={accounts.filter((a) => !a.archived).map((a) => ({ value: a.id, label: a.name }))} />
+          <Field label="Forma de pagamento">
+            <Select<PaymentMethod> value={expPaymentMethod} onChange={setExpPaymentMethod} options={PAYMENT_METHOD.map((o) => ({ value: o.value, label: o.label }))} />
           </Field>
           <Field label="Categoria">
             <Select value={expCategory} onChange={setExpCategory} options={EXPENSE_CATEGORY.map((o) => ({ value: o.value, label: o.label }))} />
