@@ -9,6 +9,7 @@ import {
   labelOf,
 } from '../data/options';
 import { computeDashboardMetrics, type ReminderDueStatus } from '../lib/dashboard';
+import { formatItemDiagnosisSummary } from '../lib/inspection';
 import { formatBRL, formatDate, formatKm, relativeTime } from '../lib/utils';
 import { useApp, useCollection } from '../state/hooks';
 import type {
@@ -257,7 +258,7 @@ export function DashboardPage() {
                 <a class="item-row item-row-link" href={`#/inspecao/item/${item.id}`} key={item.id}>
                   <div class="item-row-main">
                     <div class="item-row-title">{item.name}</div>
-                    <div class="item-row-sub">{labelOf(INSPECTION_STATUS, item.status)}</div>
+                    <div class="item-row-sub">{formatItemDiagnosisSummary(item)}</div>
                   </div>
                   <div class="item-row-end">
                     {item.priority && <OptionBadge options={PRIORITY} value={item.priority} />}

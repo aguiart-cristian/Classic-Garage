@@ -26,6 +26,7 @@ import {
 } from '../data/options';
 import { computeDashboardMetrics } from './dashboard';
 import { computeConsolidatedBalance, computeFinancialSummary, kindOfOp } from './finance';
+import { classifyInspectionItem, formatItemDiagnosisSummary } from './inspection';
 import { totalEstimatedProductCents } from './products';
 import { evaluateReminder, sortEvaluatedReminders } from './project-maintenance';
 import { formatBRL, formatDate, formatKm, maintenanceTotalCents, todayISO } from './utils';
@@ -181,12 +182,14 @@ export function buildAIContext(input: AIContextInput, scope: AIContextScope): Bu
     }
     if (metrics.inspection.pendingItems.length > 0) {
       lines.push('Principais pendências (máx. 10):');
+      const catKeyMap = new Map(input.categories.map((c) => [c.id, c.key]));
       const sortedIssues = input.inspectionItems
-        .filter((i) => ISSUE_STATUSES.includes(i.status))
+        .filter((i) => classifyInspectionItem(i, catKeyMap.get(i.categoryId)).bucket === 'issue')
         .slice(0, 10);
       for (const i of sortedIssues) {
+        const diag = formatItemDiagnosisSummary(i, catKeyMap.get(i.categoryId));
         lines.push(
-          `- ${i.name} (${catMap.get(i.categoryId) ?? 'Área'}): ${labelOf(INSPECTION_STATUS, i.status)}${i.priority ? `, prioridade ${labelOf(PRIORITY, i.priority)}` : ''}${i.notes ? ` — ${i.notes.slice(0, 120)}` : ''}`,
+          `- ${i.name} (${catMap.get(i.categoryId) ?? 'Área'}): ${diag}${i.priority ? `, prioridade ${labelOf(PRIORITY, i.priority)}` : ''}${i.notes ? ` — ${i.notes.slice(0, 120)}` : ''}`,
         );
       }
     }

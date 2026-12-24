@@ -100,6 +100,7 @@ export interface InspectionCategory extends BaseRecord {
 
 export type InspectionHistoryKind =
   | 'status'
+  | 'diagnostico'
   | 'prioridade'
   | 'observacao'
   | 'descricao'
@@ -122,6 +123,8 @@ export interface InspectionItem extends BaseRecord {
   /** Item que só existe em algumas versões ("se equipado"). */
   conditional: boolean;
   status: InspectionStatus;
+  /** Condições técnicas específicas selecionadas para este item (opção 1 = íntegro; demais = defeitos/desgastes). */
+  diagnostics?: string[];
   priority: Priority | '';
   description: string;
   notes: string;

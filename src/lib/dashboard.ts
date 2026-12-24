@@ -14,6 +14,7 @@ import {
   WISH_STATUSES,
 } from '../data/options';
 import { computeFinancialSummary, type CategorySpend, type FinancialSummary } from './finance';
+import { classifyInspectionItem } from './inspection';
 import { evaluateReminder, sortEvaluatedReminders, type EvaluatedReminder, type ReminderDueStatus } from './project-maintenance';
 import { pct, sumCents, todayISO } from './utils';
 import type {
@@ -152,28 +153,29 @@ function computeInspection(categories: InspectionCategory[], items: InspectionIt
     const gs = groupStats.get(group)!;
     gs.total += 1;
 
-    if (item.status === 'nao-aplicavel') continue;
+    const cls = classifyInspectionItem(item);
+    if (cls.bucket === 'na') continue;
 
     applicable += 1;
     gs.applicable += 1;
 
-    if (EVALUATED(item.status)) {
+    if (cls.bucket !== 'uninspected') {
       evaluated += 1;
       gs.evaluated += 1;
     }
 
-    if (OK_STATUSES.includes(item.status)) {
+    if (cls.bucket === 'ok') {
       ok += 1;
       gs.ok += 1;
-    } else if (ISSUE_STATUSES.includes(item.status)) {
+    } else if (cls.bucket === 'issue') {
       issues += 1;
       gs.issues += 1;
       if (item.priority === 'critica' || item.priority === 'alta') highPriorityIssues += 1;
       pendingItems.push(item);
-    } else if (WISH_STATUSES.includes(item.status)) {
+    } else if (cls.bucket === 'wish') {
       wishes += 1;
       gs.wishes += 1;
-    } else if (item.status === 'em-andamento') {
+    } else if (cls.bucket === 'in-progress') {
       inProgress += 1;
       gs.inProgress += 1;
     }

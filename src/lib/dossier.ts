@@ -27,6 +27,7 @@ import {
 } from '../data/options';
 import { PRODUCT_CATEGORIES } from '../data/productTemplates';
 import { computeDashboardMetrics } from './dashboard';
+import { classifyInspectionItem, formatItemDiagnosisSummary } from './inspection';
 import { computePriceHistoryStats, totalEstimatedProductCents } from './products';
 import { evaluateReminder, sortEvaluatedReminders } from './project-maintenance';
 import {
@@ -521,13 +522,15 @@ export function buildAnalysisDossier(
   }
 
   // 11. Achados de inspeção (apenas avaliados com relevância)
-  const relevantItems = data.inspectionItems.filter(
-    (i) => ISSUE_STATUSES.includes(i.status) || WISH_STATUSES.includes(i.status) || i.status === 'em-andamento',
-  );
+  const catKeyMap = new Map(data.categories.map((c) => [c.id, c.key]));
+  const relevantItems = data.inspectionItems.filter((i) => {
+    const b = classifyInspectionItem(i, catKeyMap.get(i.categoryId)).bucket;
+    return b === 'issue' || b === 'wish' || b === 'in-progress';
+  });
   if (relevantItems.length > 0) {
-    const issues = relevantItems.filter((i) => ISSUE_STATUSES.includes(i.status));
-    const wishes = relevantItems.filter((i) => WISH_STATUSES.includes(i.status));
-    const running = relevantItems.filter((i) => i.status === 'em-andamento');
+    const issues = relevantItems.filter((i) => classifyInspectionItem(i, catKeyMap.get(i.categoryId)).bucket === 'issue');
+    const wishes = relevantItems.filter((i) => classifyInspectionItem(i, catKeyMap.get(i.categoryId)).bucket === 'wish');
+    const running = relevantItems.filter((i) => classifyInspectionItem(i, catKeyMap.get(i.categoryId)).bucket === 'in-progress');
 
     const inspLines: string[] = ['## 8. Achados de inspeção', ''];
     if (issues.length > 0) {
@@ -535,11 +538,12 @@ export function buildAnalysisDossier(
       for (const i of issues.slice(0, 30)) {
         const prio = i.priority ? ` | Prioridade: ${labelOf(PRIORITY, i.priority)}` : '';
         const detail = [i.description.trim(), i.notes.trim()].filter(Boolean).join(' — ');
+        const diag = formatItemDiagnosisSummary(i, catKeyMap.get(i.categoryId));
         inspLines.push(
-          `- **${i.name}** (${catMap.get(i.categoryId) ?? 'Área'}): ${labelOf(INSPECTION_STATUS, i.status)}${prio}${i.inspectedAt ? ` | Data: ${formatDate(i.inspectedAt)}` : ''}${detail ? ` — *${detail}*` : ''}`,
+          `- **${i.name}** (${catMap.get(i.categoryId) ?? 'Área'}): ${diag}${prio}${i.inspectedAt ? ` | Data: ${formatDate(i.inspectedAt)}` : ''}${detail ? ` — *${detail}*` : ''}`,
         );
         if (i.priority === 'critica' || i.priority === 'alta' || i.status === 'inspecionar') {
-          needsProVerification.push(`Item de inspeção "${i.name}": ${labelOf(INSPECTION_STATUS, i.status)}.`);
+          needsProVerification.push(`Item de inspeção "${i.name}": ${diag}.`);
         }
       }
       inspLines.push('');

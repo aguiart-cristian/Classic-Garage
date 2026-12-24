@@ -19,7 +19,7 @@ import {
 import { INSPECTION_CATALOG, parseCatalogItem } from '../data/inspectionCatalog';
 import { assertCents, formatBRL, maintenanceTotalCents, nowISO, todayISO, uid } from '../lib/utils';
 import { addCycleMonth, computeCardCycleMonth, nextRecurringDate, splitCents } from '../lib/finance';
-import { diffInspectionHistory, makeHistoryEntry } from '../lib/inspection';
+import { diffInspectionHistory, formatItemDiagnosisSummary, makeHistoryEntry, readItemDiagnostics } from '../lib/inspection';
 import { wouldCreateCycle } from '../lib/project-maintenance';
 import { INSPECTION_STATUS, PROJECT_STATUS, labelOf } from '../data/options';
 import type {
@@ -263,6 +263,7 @@ export function newInspectionItem(vehicleId: ID, categoryId: ID, partial: Partia
     hint: '',
     conditional: false,
     status: 'nao-avaliado',
+    diagnostics: [],
     priority: '',
     description: '',
     notes: '',
@@ -383,8 +384,14 @@ export async function saveInspectionItem(item: InspectionItem, opts: { log?: boo
         ? ''
         : item.completedAt ?? '';
 
+  const nextDiagnostics =
+    item.diagnostics !== undefined
+      ? readItemDiagnostics(item)
+      : readItemDiagnostics(prev ?? {});
+
   const next: InspectionItem = {
     ...item,
+    diagnostics: nextDiagnostics,
     completedAt,
     estimatedCost: assertCents(item.estimatedCost, 'Custo estimado'),
     actualCost: assertCents(item.actualCost, 'Custo real'),
@@ -393,8 +400,14 @@ export async function saveInspectionItem(item: InspectionItem, opts: { log?: boo
   };
   await putOne('inspectionItems', next);
   if (opts.log !== false && prev && addedEntries.length > 0) {
-    if (prev.status !== next.status) {
-      await logActivity(item.vehicleId, `Inspeção: "${item.name}" → ${labelOf(INSPECTION_STATUS, next.status)}`, 'check', `#/inspecao/item/${item.id}`);
+    const diagChanged = addedEntries.some((e) => e.kind === 'diagnostico');
+    if (diagChanged || prev.status !== next.status) {
+      await logActivity(
+        item.vehicleId,
+        `Inspeção: "${item.name}" → ${formatItemDiagnosisSummary(next)}`,
+        'check',
+        `#/inspecao/item/${item.id}`,
+      );
     } else if (prev.priority !== next.priority) {
       await logActivity(item.vehicleId, `Inspeção: prioridade de "${item.name}" atualizada`, 'flag', `#/inspecao/item/${item.id}`);
     } else if (prev.notes.trim() !== next.notes.trim()) {

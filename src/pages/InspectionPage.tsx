@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { AREA_GROUPS, INSPECTION_STATUS, PRIORITY, PROJECT_STATUS, labelOf } from '../data/options';
+import { getDiagnosticOptionsForItem } from '../data/inspectionDiagnostics';
+import { AREA_GROUPS, PRIORITY, PROJECT_STATUS, labelOf } from '../data/options';
 import {
   appendInspectionMediaHistory,
   deleteCategory,
@@ -9,8 +10,17 @@ import {
   saveCategory,
   saveInspectionItem,
 } from '../db/repo';
-import { computeCategoryProgress, filterInspectionItems } from '../lib/inspection';
-import { formatBRL, formatDateTime, todayISO } from '../lib/utils';
+import {
+  classifyInspectionItem,
+  computeCategoryProgress,
+  deriveStatusFromDiagnostics,
+  filterInspectionItems,
+  formatItemDiagnosisSummary,
+  readItemDiagnostics,
+  toggleDiagnosticOption,
+  type InspectionHealthFilter,
+} from '../lib/inspection';
+import { formatBRL, formatDateTime, normalize, todayISO } from '../lib/utils';
 import { navigate, useApp, useCollection } from '../state/hooks';
 import type {
   AreaGroup,
@@ -42,6 +52,110 @@ import {
   TextArea,
   TextInput,
 } from '../components/ui';
+
+const HEALTH_FILTER_OPTIONS: { value: Exclude<InspectionHealthFilter, ''>; label: string }[] = [
+  { value: 'ok', label: 'Íntegro / Concluído' },
+  { value: 'issue', label: 'Com anomalia / defeito' },
+  { value: 'uninspected', label: 'Ainda não avaliado' },
+  { value: 'in-progress', label: 'Em andamento' },
+  { value: 'wish', label: 'Melhoria desejada' },
+  { value: 'na', label: 'Não se aplica' },
+];
+
+type SpecialWorkflowStatus = '' | 'em-andamento' | 'concluido' | 'personalizar' | 'instalar' | 'nao-aplicavel';
+
+const SPECIAL_WORKFLOW_OPTIONS: { value: Exclude<SpecialWorkflowStatus, ''>; label: string }[] = [
+  { value: 'em-andamento', label: 'Em andamento (serviço aberto)' },
+  { value: 'concluido', label: 'Concluído / reparo finalizado' },
+  { value: 'personalizar', label: 'Quero personalizar' },
+  { value: 'instalar', label: 'Quero instalar' },
+  { value: 'nao-aplicavel', label: 'Não se aplica a este veículo' },
+];
+
+function isSpecialWorkflow(status: InspectionStatus): status is Exclude<SpecialWorkflowStatus, ''> {
+  return (
+    status === 'em-andamento' ||
+    status === 'concluido' ||
+    status === 'personalizar' ||
+    status === 'instalar' ||
+    status === 'nao-aplicavel'
+  );
+}
+
+/**
+ * Seletor dinâmico de diagnósticos técnicos específicos do item.
+ * - Opção 1 (estado íntegro): exclusiva (limpa defeitos ao marcar).
+ * - Demais opções (defeitos/desgastes): multi-seleção (desmarcam estado íntegro automaticamente).
+ */
+function DiagnosticChipGroup({
+  itemName,
+  categoryKey,
+  selected,
+  onToggle,
+  onClear,
+  compact = false,
+}: {
+  itemName: string;
+  categoryKey?: string;
+  selected: string[];
+  onToggle: (option: string) => void;
+  onClear?: () => void;
+  compact?: boolean;
+}) {
+  const { definition } = useMemo(
+    () => getDiagnosticOptionsForItem(itemName, categoryKey),
+    [itemName, categoryKey],
+  );
+  const selectedSet = useMemo(() => new Set(selected.map((s) => normalize(s))), [selected]);
+  const normalSelected = selectedSet.has(normalize(definition.normal));
+
+  return (
+    <div
+      class={`diag-group ${compact ? 'diag-group-compact' : ''}`}
+      role="group"
+      aria-label={`Diagnóstico técnico de ${itemName}`}
+    >
+      <button
+        type="button"
+        class={`diag-chip diag-chip-normal ${normalSelected ? 'is-selected' : ''}`}
+        aria-pressed={normalSelected}
+        onClick={() => onToggle(definition.normal)}
+      >
+        <Icon name={normalSelected ? 'checkCircle' : 'check'} size={13} />
+        <span>{definition.normal}</span>
+      </button>
+
+      {definition.issues.map((issue) => {
+        const active = selectedSet.has(normalize(issue));
+        return (
+          <button
+            key={issue}
+            type="button"
+            class={`diag-chip diag-chip-issue ${active ? 'is-selected' : ''}`}
+            aria-pressed={active}
+            onClick={() => onToggle(issue)}
+          >
+            {active && <Icon name="alert" size={12} />}
+            <span>{issue}</span>
+          </button>
+        );
+      })}
+
+      {selected.length > 0 && onClear && (
+        <button
+          type="button"
+          class="diag-clear-btn"
+          onClick={onClear}
+          title="Limpar seleção deste item"
+          aria-label={`Limpar seleção de ${itemName}`}
+        >
+          <Icon name="x" size={12} />
+          <span>Limpar</span>
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function InspectionPage({ routeParts, query }: { routeParts: string[]; query?: URLSearchParams }) {
   // Rotas:
@@ -163,7 +277,7 @@ function InspectionOverview({
 }) {
   const { vehicle } = useApp();
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<InspectionStatus | ''>('');
+  const [healthFilter, setHealthFilter] = useState<InspectionHealthFilter>('');
   const [priorityFilter, setPriorityFilter] = useState<Priority | ''>('');
   const [groupFilter, setGroupFilter] = useState<AreaGroup | ''>(initialGroup);
 
@@ -185,20 +299,20 @@ function InspectionOverview({
 
   const overall = useMemo(() => computeCategoryProgress(items), [items]);
 
-  const hasFilter = !!(query.trim() || statusFilter || priorityFilter);
+  const hasFilter = !!(query.trim() || healthFilter || priorityFilter);
   const filteredItems = useMemo(
     () =>
       hasFilter
         ? filterInspectionItems(items, {
             query,
-            status: statusFilter,
+            health: healthFilter,
             priority: priorityFilter,
           })
         : [],
-    [hasFilter, items, query, statusFilter, priorityFilter],
+    [hasFilter, items, query, healthFilter, priorityFilter],
   );
 
-  const catNameMap = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories]);
+  const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
   async function handleCreateCategory() {
     if (!catName.trim()) {
@@ -232,7 +346,7 @@ function InspectionOverview({
       <PageHeader
         icon="checkCircle"
         title="Inspeções"
-        subtitle="Catálogo completo do veículo. Abrir um item nunca altera seu status automaticamente."
+        subtitle="Diagnóstico técnico específico por componente. Abrir um item nunca altera sua avaliação automaticamente."
         actions={
           <Button variant="secondary" size="sm" icon="plus" onClick={() => setNewCatOpen(true)}>
             Nova categoria
@@ -252,26 +366,32 @@ function InspectionOverview({
             />
           </div>
           <div class="row-wrap">
-            <Badge tone="success">{overall.ok} bom/concluído</Badge>
-            <Badge tone="warning">{overall.issues} pendência(s)</Badge>
+            <Badge tone="success">{overall.ok} íntegro(s)</Badge>
+            <Badge tone="warning">{overall.issues} com anomalia</Badge>
             {overall.criticalOrHigh > 0 && (
               <Badge tone="danger">{overall.criticalOrHigh} alta/crítica</Badge>
             )}
             <Badge tone="purple">{overall.wishes} melhoria(s) desejada(s)</Badge>
-            <Badge tone="muted">{items.length - overall.applicable} não se aplica</Badge>
+            {items.length - overall.applicable > 0 && (
+              <Badge tone="muted">{items.length - overall.applicable} não se aplica</Badge>
+            )}
           </div>
         </div>
       </Card>
 
       {/* Busca e filtros globais */}
       <div class="toolbar insp-toolbar">
-        <SearchInput value={query} onInput={setQuery} placeholder="Buscar item (ex.: farol, correia, freio)…" />
-        <Select
-          value={statusFilter}
-          onChange={setStatusFilter}
-          placeholder="Todos os status"
-          options={INSPECTION_STATUS.map((o) => ({ value: o.value, label: o.label }))}
-          aria-label="Filtrar por status"
+        <SearchInput
+          value={query}
+          onInput={setQuery}
+          placeholder="Buscar item ou diagnóstico (ex.: ferrugem, farol, correia, TWI)…"
+        />
+        <Select<InspectionHealthFilter>
+          value={healthFilter}
+          onChange={setHealthFilter}
+          placeholder="Todas as situações"
+          options={HEALTH_FILTER_OPTIONS}
+          aria-label="Filtrar por situação"
         />
         <Select
           value={priorityFilter}
@@ -287,7 +407,7 @@ function InspectionOverview({
             icon="x"
             onClick={() => {
               setQuery('');
-              setStatusFilter('');
+              setHealthFilter('');
               setPriorityFilter('');
             }}
           >
@@ -332,19 +452,22 @@ function InspectionOverview({
       {hasFilter ? (
         <Card
           title={`Resultados (${filteredItems.length})`}
-          subtitle="Clique em qualquer item para editar detalhes, notas, custos e mídias."
+          subtitle="Clique em qualquer item para editar diagnósticos, notas, custos e mídias."
           icon="search"
         >
           {filteredItems.length === 0 ? (
             <EmptyState
               icon="search"
               title="Nenhum item encontrado"
-              text="Tente ajustar o termo de busca ou limpar os filtros de status e prioridade."
+              text="Tente ajustar o termo de busca ou limpar os filtros de situação e prioridade."
             />
           ) : (
             <div class="item-list">
               {filteredItems.map((item) => {
                 const mCount = mediaCountByItem.get(item.id) ?? 0;
+                const cat = catMap.get(item.categoryId);
+                const cls = classifyInspectionItem(item, cat?.key);
+                const diagText = formatItemDiagnosisSummary(item, cat?.key);
                 return (
                   <a class="item-row item-row-link" href={`#/inspecao/item/${item.id}`} key={item.id}>
                     <div class="item-row-main">
@@ -353,13 +476,14 @@ function InspectionOverview({
                         {item.conditional && <span class="muted"> · se equipado</span>}
                       </div>
                       <div class="item-row-sub">
-                        {catNameMap.get(item.categoryId) || 'Categoria'}
+                        {cat?.name || 'Categoria'}
+                        {cls.bucket !== 'uninspected' ? ` · ${diagText}` : ''}
                         {mCount > 0 ? ` · ${mCount} mídia(s)` : ''}
                       </div>
                     </div>
                     <div class="item-row-end">
                       {item.priority && <OptionBadge options={PRIORITY} value={item.priority} />}
-                      <OptionBadge options={INSPECTION_STATUS} value={item.status} />
+                      <Badge tone={cls.badgeTone}>{cls.badgeLabel}</Badge>
                       <Icon name="right" size={16} class="muted" />
                     </div>
                   </a>
@@ -398,7 +522,7 @@ function InspectionOverview({
                     </span>
                     <div class="row-wrap">
                       {prog.criticalOrHigh > 0 && <Badge tone="danger">{prog.criticalOrHigh} crítica/alta</Badge>}
-                      {prog.issues > 0 && prog.criticalOrHigh === 0 && <Badge tone="warning">{prog.issues} pend.</Badge>}
+                      {prog.issues > 0 && prog.criticalOrHigh === 0 && <Badge tone="warning">{prog.issues} anomalia(s)</Badge>}
                       {prog.wishes > 0 && <Badge tone="purple">{prog.wishes} desej.</Badge>}
                     </div>
                   </div>
@@ -447,7 +571,7 @@ function InspectionOverview({
 }
 
 /* ------------------------------------------------------------------ */
-/* Lista de itens de uma categoria                                     */
+/* Lista de itens de uma categoria com opções técnicas dinâmicas       */
 /* ------------------------------------------------------------------ */
 
 function InspectionCategoryView({
@@ -461,7 +585,7 @@ function InspectionCategoryView({
 }) {
   const { vehicle } = useApp();
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<InspectionStatus | ''>('');
+  const [healthFilter, setHealthFilter] = useState<InspectionHealthFilter>('');
   const [priorityFilter, setPriorityFilter] = useState<Priority | ''>('');
 
   const [newItemOpen, setNewItemOpen] = useState(false);
@@ -477,8 +601,8 @@ function InspectionCategoryView({
 
   const prog = useMemo(() => computeCategoryProgress(items), [items]);
   const uninspectedItems = useMemo(
-    () => items.filter((i) => i.status === 'nao-avaliado'),
-    [items],
+    () => items.filter((i) => classifyInspectionItem(i, category.key).bucket === 'uninspected'),
+    [items, category.key],
   );
 
   async function handleBulkMarkOk() {
@@ -486,9 +610,11 @@ function InspectionCategoryView({
     try {
       const today = todayISO();
       for (const it of uninspectedItems) {
+        const { definition } = getDiagnosticOptionsForItem(it.name, category.key);
         await saveInspectionItem(
           {
             ...it,
+            diagnostics: [definition.normal],
             status: 'bom',
             inspectedAt: it.inspectedAt || today,
           },
@@ -500,17 +626,30 @@ function InspectionCategoryView({
       setBulkBusy(false);
     }
   }
+
   const filtered = useMemo(
-    () => filterInspectionItems(items, { query, status: statusFilter, priority: priorityFilter }),
-    [items, query, statusFilter, priorityFilter],
+    () => filterInspectionItems(items, { query, health: healthFilter, priority: priorityFilter }),
+    [items, query, healthFilter, priorityFilter],
   );
 
-  async function handleQuickStatus(item: InspectionItem, status: InspectionStatus) {
-    if (item.status === status) return;
+  async function handleToggleDiagnostic(item: InspectionItem, option: string) {
+    const { definition } = getDiagnosticOptionsForItem(item.name, category.key);
+    const current = readItemDiagnostics(item);
+    const nextDiagnostics = toggleDiagnosticOption(current, option, definition);
+    const nextStatus = deriveStatusFromDiagnostics(nextDiagnostics, definition, 'nao-avaliado');
     await saveInspectionItem({
       ...item,
-      status,
-      inspectedAt: item.inspectedAt || (status !== 'nao-avaliado' ? todayISO() : ''),
+      diagnostics: nextDiagnostics,
+      status: nextStatus,
+      inspectedAt: nextDiagnostics.length > 0 ? item.inspectedAt || todayISO() : item.inspectedAt,
+    });
+  }
+
+  async function handleClearDiagnostic(item: InspectionItem) {
+    await saveInspectionItem({
+      ...item,
+      diagnostics: [],
+      status: 'nao-avaliado',
     });
   }
 
@@ -557,13 +696,13 @@ function InspectionCategoryView({
       <PageHeader
         icon={category.icon}
         title={category.name}
-        subtitle={category.description || 'Itens de inspeção desta área.'}
+        subtitle={category.description || 'Selecione a condição íntegra (1ª opção) ou uma ou mais anomalias reais.'}
         back="#/inspecao"
         actions={
           <div class="row-wrap">
             {uninspectedItems.length > 0 && (
               <Button variant="subtle" size="sm" icon="check" onClick={() => setBulkOkOpen(true)}>
-                Marcar {uninspectedItems.length} como OK
+                Marcar {uninspectedItems.length} como íntegros
               </Button>
             )}
             <Button variant="secondary" size="sm" icon="plus" onClick={() => setNewItemOpen(true)}>
@@ -586,21 +725,23 @@ function InspectionCategoryView({
           showValue
         />
         <div class="row-wrap mt-sm">
-          <Badge tone="success">{prog.ok} bom/concluído</Badge>
-          <Badge tone="warning">{prog.issues} pendência(s)</Badge>
-          <Badge tone="purple">{prog.wishes} melhoria(s) desejada(s)</Badge>
-          <Badge tone="muted">{items.length - prog.applicable} não se aplica</Badge>
+          <Badge tone="success">{prog.ok} íntegro(s)</Badge>
+          <Badge tone="warning">{prog.issues} com anomalia</Badge>
+          {prog.wishes > 0 && <Badge tone="purple">{prog.wishes} melhoria(s) desejada(s)</Badge>}
+          {items.length - prog.applicable > 0 && (
+            <Badge tone="muted">{items.length - prog.applicable} não se aplica</Badge>
+          )}
         </div>
       </Card>
 
       <div class="toolbar insp-toolbar">
-        <SearchInput value={query} onInput={setQuery} placeholder="Buscar nesta categoria…" />
-        <Select
-          value={statusFilter}
-          onChange={setStatusFilter}
-          placeholder="Todos os status"
-          options={INSPECTION_STATUS.map((o) => ({ value: o.value, label: o.label }))}
-          aria-label="Filtrar por status"
+        <SearchInput value={query} onInput={setQuery} placeholder="Buscar item ou diagnóstico nesta categoria…" />
+        <Select<InspectionHealthFilter>
+          value={healthFilter}
+          onChange={setHealthFilter}
+          placeholder="Todas as situações"
+          options={HEALTH_FILTER_OPTIONS}
+          aria-label="Filtrar por situação"
         />
         <Select
           value={priorityFilter}
@@ -622,39 +763,65 @@ function InspectionCategoryView({
           <div class="insp-item-table">
             {filtered.map((item) => {
               const mCount = mediaCountByItem.get(item.id) ?? 0;
+              const cls = classifyInspectionItem(item, category.key);
+              const selected = cls.diagnostics;
               return (
-                <div class="insp-item-row" key={item.id}>
-                  <a class="insp-item-main" href={`#/inspecao/item/${item.id}`}>
-                    <div class="insp-item-title">
-                      {item.name}
-                      {item.conditional && <Badge tone="muted">Se equipado</Badge>}
-                      {item.custom && <Badge tone="info">Custom</Badge>}
-                    </div>
-                    {item.hint && <p class="insp-item-hint">{item.hint}</p>}
-                    <div class="insp-item-meta">
+                <div
+                  class={`insp-item-card-row ${cls.bucket === 'issue' ? 'is-issue' : cls.bucket === 'ok' ? 'is-ok' : ''}`}
+                  key={item.id}
+                >
+                  <div class="insp-item-top">
+                    <a class="insp-item-main" href={`#/inspecao/item/${item.id}`}>
+                      <div class="insp-item-title">
+                        <span>{item.name}</span>
+                        {item.conditional && <Badge tone="muted">Se equipado</Badge>}
+                        {item.custom && <Badge tone="info">Custom</Badge>}
+                      </div>
+                      {item.hint && <p class="insp-item-hint">{item.hint}</p>}
+                    </a>
+
+                    <div class="insp-item-top-end">
                       {item.priority && <OptionBadge options={PRIORITY} value={item.priority} />}
+                      <Badge tone={cls.badgeTone}>{cls.badgeLabel}</Badge>
+                      <a class="btn btn-secondary btn-sm" href={`#/inspecao/item/${item.id}`}>
+                        Detalhes
+                      </a>
+                    </div>
+                  </div>
+
+                  {cls.isLegacy && (
+                    <div class="diag-legacy-note">
+                      <Icon name="info" size={13} />
+                      <span>
+                        Avaliação anterior salva: <strong>{formatItemDiagnosisSummary(item, category.key)}</strong>. Selecione uma opção técnica abaixo para detalhar.
+                      </span>
+                    </div>
+                  )}
+
+                  <DiagnosticChipGroup
+                    itemName={item.name}
+                    categoryKey={category.key}
+                    selected={selected}
+                    compact
+                    onToggle={(opt) => handleToggleDiagnostic(item, opt)}
+                    onClear={selected.length > 0 ? () => handleClearDiagnostic(item) : undefined}
+                  />
+
+                  {(item.estimatedCost !== null || mCount > 0 || item.notes.trim()) && (
+                    <div class="insp-item-meta">
                       {item.estimatedCost !== null && (
                         <span class="muted tabular">Est.: {formatBRL(item.estimatedCost)}</span>
                       )}
                       {mCount > 0 && (
                         <span class="muted">
-                          <Icon name="camera" size={13} /> {mCount}
+                          <Icon name="camera" size={13} /> {mCount} mídia(s)
                         </span>
                       )}
-                      {item.notes.trim() && <span class="muted">Com observações</span>}
+                      {item.notes.trim() && (
+                        <span class="muted insp-item-note-preview">Obs.: {item.notes.trim()}</span>
+                      )}
                     </div>
-                  </a>
-                  <div class="insp-item-controls">
-                    <Select
-                      value={item.status}
-                      onChange={(st) => handleQuickStatus(item, st)}
-                      options={INSPECTION_STATUS.map((o) => ({ value: o.value, label: o.label }))}
-                      aria-label={`Status de ${item.name}`}
-                    />
-                    <a class="btn btn-secondary btn-sm" href={`#/inspecao/item/${item.id}`}>
-                      Detalhes
-                    </a>
-                  </div>
+                  )}
                 </div>
               );
             })}
@@ -692,8 +859,8 @@ function InspectionCategoryView({
       <ConfirmDialog
         open={bulkOkOpen}
         variant="primary"
-        title="Marcar itens não avaliados como OK?"
-        message={`Os ${uninspectedItems.length} item(ns) ainda não avaliados em "${category.name}" serão marcados como "Original e em bom estado". Itens já avaliados não serão alterados.`}
+        title="Marcar itens não avaliados como íntegros?"
+        message={`Os ${uninspectedItems.length} item(ns) ainda não avaliados em "${category.name}" receberão a condição técnica íntegra padrão (1ª opção de cada item). Itens já avaliados não serão alterados.`}
         confirmLabel="Confirmar e marcar"
         loading={bulkBusy}
         onCancel={() => setBulkOkOpen(false)}
@@ -736,8 +903,50 @@ function InspectionItemDetail({
     setDraft(item);
   }, [item.id, item.updatedAt]);
 
+  const { definition } = useMemo(
+    () => getDiagnosticOptionsForItem(draft.name, category?.key),
+    [draft.name, category?.key],
+  );
+  const selectedDiagnostics = useMemo(() => readItemDiagnostics(draft), [draft.diagnostics]);
+  const cls = useMemo(() => classifyInspectionItem(draft, category?.key), [draft, category?.key]);
+
   function patch<K extends keyof InspectionItem>(key: K, value: InspectionItem[K]) {
     setDraft((d) => ({ ...d, [key]: value }));
+    setFeedback(null);
+  }
+
+  function handleToggleDetailDiagnostic(option: string) {
+    const nextDiag = toggleDiagnosticOption(selectedDiagnostics, option, definition);
+    const nextStatus = deriveStatusFromDiagnostics(nextDiag, definition, 'nao-avaliado');
+    setDraft((d) => ({
+      ...d,
+      diagnostics: nextDiag,
+      status: nextStatus,
+      inspectedAt: nextDiag.length > 0 ? d.inspectedAt || todayISO() : d.inspectedAt,
+    }));
+    setFeedback(null);
+  }
+
+  function handleClearDetailDiagnostic() {
+    setDraft((d) => ({
+      ...d,
+      diagnostics: [],
+      status: 'nao-avaliado',
+    }));
+    setFeedback(null);
+  }
+
+  function handleSpecialWorkflowChange(val: SpecialWorkflowStatus) {
+    if (!val) {
+      const derived = deriveStatusFromDiagnostics(selectedDiagnostics, definition, 'nao-avaliado');
+      patch('status', derived);
+      return;
+    }
+    if (val === 'nao-aplicavel') {
+      setDraft((d) => ({ ...d, diagnostics: [], status: 'nao-aplicavel' }));
+    } else {
+      patch('status', val);
+    }
     setFeedback(null);
   }
 
@@ -753,10 +962,13 @@ function InspectionItemDetail({
       const next = await saveInspectionItem({
         ...draft,
         name: draft.name.trim(),
-        inspectedAt: draft.inspectedAt || (draft.status !== 'nao-avaliado' ? todayISO() : ''),
+        diagnostics: selectedDiagnostics,
+        inspectedAt:
+          draft.inspectedAt ||
+          (selectedDiagnostics.length > 0 || draft.status !== 'nao-avaliado' ? todayISO() : ''),
       });
       setDraft(next);
-      setFeedback({ tone: 'success', text: 'Item salvo localmente.' });
+      setFeedback({ tone: 'success', text: 'Diagnóstico e alterações salvos localmente.' });
     } catch (err) {
       setFeedback({ tone: 'danger', text: (err as Error).message || 'Erro ao salvar item.' });
     } finally {
@@ -775,8 +987,8 @@ function InspectionItemDetail({
   }
 
   const history = item.history ?? [];
-  const selectedStatusInfo = INSPECTION_STATUS.find((s) => s.value === draft.status);
   const selectedPriorityInfo = PRIORITY.find((p) => p.value === draft.priority);
+  const specialWorkflowValue: SpecialWorkflowStatus = isSpecialWorkflow(draft.status) ? draft.status : '';
 
   return (
     <>
@@ -788,15 +1000,15 @@ function InspectionItemDetail({
         actions={
           <div class="row-wrap">
             {item.conditional && <Badge tone="muted">Somente se equipado</Badge>}
-            <OptionBadge options={INSPECTION_STATUS} value={item.status} />
-            {item.priority && <OptionBadge options={PRIORITY} value={item.priority} />}
+            <Badge tone={cls.badgeTone}>{cls.badgeLabel}</Badge>
+            {draft.priority && <OptionBadge options={PRIORITY} value={draft.priority} />}
           </div>
         }
       />
 
       {(item.hint || item.conditional) && (
         <Alert tone="info" class="mb" title={item.conditional ? 'Item opcional (se equipado)' : 'O que verificar'}>
-          {item.hint || 'Se o seu veículo não saiu de fábrica com este equipamento, isso não é um defeito. Use "Não se aplica" ou "Quero instalar".'}
+          {item.hint || 'Se o seu veículo não possui este equipamento, marque "Não se aplica" em situação complementar.'}
         </Alert>
       )}
 
@@ -808,21 +1020,40 @@ function InspectionItemDetail({
 
       <div class="insp-detail-grid">
         <form onSubmit={handleSave} class="stack">
-          <Card title="Avaliação do item" icon="edit">
-            <div class="form-grid">
+          <Card
+            title="Diagnóstico técnico deste item"
+            subtitle="Selecione a 1ª opção para estado íntegro ou marque uma ou mais condições reais de desgaste/defeito."
+            icon="checkCircle"
+          >
+            {cls.isLegacy && (
+              <Alert tone="info" class="mb-sm">
+                Este item possui uma avaliação anterior (<strong>{formatItemDiagnosisSummary(draft, category?.key)}</strong>). Escolha abaixo o diagnóstico técnico específico e salve.
+              </Alert>
+            )}
+
+            <DiagnosticChipGroup
+              itemName={draft.name}
+              categoryKey={category?.key}
+              selected={selectedDiagnostics}
+              onToggle={handleToggleDetailDiagnostic}
+              onClear={selectedDiagnostics.length > 0 ? handleClearDetailDiagnostic : undefined}
+            />
+
+            <div class="form-grid mt">
               {item.custom && (
                 <Field label="Nome do item" full>
                   <TextInput value={draft.name} onInput={(v) => patch('name', v)} />
                 </Field>
               )}
               <Field
-                label="Status atual"
-                hint={selectedStatusInfo?.hint}
+                label="Situação complementar (opcional)"
+                hint="Deixe automático para derivar do diagnóstico técnico acima."
               >
-                <Select
-                  value={draft.status}
-                  onChange={(v) => patch('status', v)}
-                  options={INSPECTION_STATUS.map((o) => ({ value: o.value, label: o.label }))}
+                <Select<SpecialWorkflowStatus>
+                  value={specialWorkflowValue}
+                  onChange={handleSpecialWorkflowChange}
+                  placeholder="Automático pelo diagnóstico"
+                  options={SPECIAL_WORKFLOW_OPTIONS}
                 />
               </Field>
               <Field
@@ -848,12 +1079,12 @@ function InspectionItemDetail({
               <Field label="Custo real (opcional)" hint="Apenas referência neste item de inspeção.">
                 <MoneyInput value={draft.actualCost} onChange={(v) => patch('actualCost', v)} />
               </Field>
-              <Field label="Descrição do estado atual" full>
+              <Field label="Descrição complementar (opcional)" full>
                 <TextArea
                   value={draft.description}
                   onInput={(v) => patch('description', v)}
                   rows={2}
-                  placeholder="Descreva o que foi encontrado (ex.: risco leve no canto esquerdo, folga ao virar…)."
+                  placeholder="Detalhe localização exata, lado (esquerdo/direito) ou contexto adicional…"
                 />
               </Field>
               <Field label="Observações e notas" full>
@@ -941,7 +1172,7 @@ function InspectionItemDetail({
           >
             {history.length === 0 ? (
               <p class="muted">
-                Nenhuma alteração registrada ainda. O histórico começa quando você alterar status,
+                Nenhuma alteração registrada ainda. O histórico começa quando você alterar diagnóstico,
                 prioridade, observações ou anexos.
               </p>
             ) : (

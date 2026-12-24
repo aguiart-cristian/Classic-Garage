@@ -12,6 +12,7 @@ import {
   newProjectItem,
   saveProjectItem,
 } from '../db/repo';
+import { formatItemDiagnosisSummary, readItemDiagnostics } from '../lib/inspection';
 import {
   filterAndSortProjects,
   findDuplicateInspectionProject,
@@ -83,9 +84,14 @@ export function ProjectPage({ routeParts, query }: { routeParts: string[]; query
       ? findDuplicateInspectionProject(items, fromInspection.id)
       : undefined;
 
+    const diagText = fromInspection && readItemDiagnostics(fromInspection).length > 0
+      ? `Diagnóstico: ${formatItemDiagnosisSummary(fromInspection)}.`
+      : '';
     const initial = newProjectItem(vehicle.id, {
       title: fromInspection ? fromInspection.name : '',
-      description: fromInspection ? fromInspection.description || fromInspection.hint : '',
+      description: fromInspection
+        ? [diagText, fromInspection.description || fromInspection.hint].filter(Boolean).join(' ')
+        : '',
       type: fromInspection ? suggestProjectTypeFromInspection(fromInspection) : 'reparo',
       priority: fromInspection?.priority || 'media',
       categoryId: fromInspection?.categoryId || '',

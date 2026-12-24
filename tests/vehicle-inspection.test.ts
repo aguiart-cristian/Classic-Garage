@@ -1,9 +1,13 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { INSPECTION_CATALOG, parseCatalogItem, TOTAL_CATALOG_ITEMS } from '../src/data/inspectionCatalog';
+import { getDiagnosticOptionsForItem, TOTAL_DIAGNOSTIC_ITEMS } from '../src/data/inspectionDiagnostics';
+import { ISSUE_STATUSES } from '../src/data/options';
 import { DB_NAME, closeDB, getAll, getByVehicle, getOne, putOne } from '../src/db/idb';
 import {
   appendInspectionMediaHistory,
   createVehicle,
+  deleteInspectionItem,
   newCategory,
   newInspectionItem,
   saveCategory,
@@ -11,14 +15,20 @@ import {
   saveVehicle,
 } from '../src/db/repo';
 import {
+  classifyInspectionItem,
   computeCategoryProgress,
+  deriveStatusFromDiagnostics,
   diffInspectionHistory,
   filterInspectionItems,
+  formatItemDiagnosisSummary,
   getComparablePhotos,
+  toggleDiagnosticOption,
   validateVehicle,
 } from '../src/lib/inspection';
+import { buildReportDocument, createDefaultReportConfig } from '../src/lib/reports';
+import { exportBackup, inspectBackupZip, restoreFromPreview } from '../src/services/backup';
 import { detachMediaFromRef, hasOtherMediaReferences, setVehicleMainPhoto } from '../src/services/media';
-import type { Expense, InspectionItem, MediaRecord, Vehicle } from '../src/types';
+import type { Expense, InspectionCategory, InspectionItem, MediaRecord, Vehicle } from '../src/types';
 
 function deleteDatabase(): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -162,14 +172,149 @@ describe('Sistema de inspeções, progresso e histórico', () => {
     expect(withMediaHist?.history?.length).toBe(4);
   });
 
-  it('mantém catálogo completo de 15 categorias e 209 itens no banco', async () => {
+  it('mantém catálogo completo de 15 categorias e 203 itens específicos do Classic LS 2013 sem opção genérica residual', async () => {
+    expect(INSPECTION_CATALOG.length).toBe(15);
+    expect(TOTAL_CATALOG_ITEMS).toBe(203);
+    expect(TOTAL_DIAGNOSTIC_ITEMS).toBe(203);
+
+    // Verifica que 100% dos itens das 15 categorias possuem diagnóstico técnico específico
+    const missing: string[] = [];
+    for (const cat of INSPECTION_CATALOG) {
+      for (const raw of cat.items) {
+        const parsed = parseCatalogItem(raw);
+        const { definition, matchedCatalog } = getDiagnosticOptionsForItem(parsed.name, cat.key);
+        if (!matchedCatalog || definition.options.length < 3) {
+          missing.push(`${cat.key}:${parsed.name}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+
     const v = await createVehicle();
-    const cats = await getByVehicle('inspectionCategories', v.id);
+    const cats = await getByVehicle<InspectionCategory>('inspectionCategories', v.id);
     const items = await getByVehicle<InspectionItem>('inspectionItems', v.id);
     expect(cats.length).toBe(15);
-    expect(items.length).toBe(209);
+    expect(items.length).toBe(203);
     // Nenhum item é marcado como bom ou inspecionado automaticamente
     expect(items.every((i) => i.status === 'nao-avaliado')).toBe(true);
+    // Respeita a configuração real do Classic LS 2013 (vidros elétricos dianteiros, manuais traseiros, sem ABS/trava elétrica de fábrica)
+    expect(items.some((i) => i.name === 'Botões dos vidros elétricos (dianteiros)')).toBe(true);
+    expect(items.some((i) => i.name === 'Manivelas dos vidros manuais (traseiros)')).toBe(true);
+    expect(items.some((i) => i.name === 'Vidros elétricos (dianteiros)')).toBe(true);
+    expect(items.some((i) => i.name === 'Ar-condicionado')).toBe(true);
+    expect(items.some((i) => i.name === 'Trava elétrica')).toBe(false);
+    expect(items.some((i) => i.name === 'ABS')).toBe(false);
+  });
+
+  it('alterna estado íntegro e múltiplos defeitos com exclusividade mútua, persiste, exclui e exibe em relatórios', async () => {
+    const v = await createVehicle();
+    const cats = await getByVehicle<InspectionCategory>('inspectionCategories', v.id);
+    const items = await getByVehicle<InspectionItem>('inspectionItems', v.id);
+    const portas = items.find((i) => i.name === 'Portas')!;
+    const { definition } = getDiagnosticOptionsForItem('Portas', 'carroceria');
+
+    // Marcar íntegro
+    let sel = toggleDiagnosticOption([], definition.normal, definition);
+    expect(sel).toEqual(['íntegras sem folga']);
+    expect(deriveStatusFromDiagnostics(sel, definition)).toBe('bom');
+
+    // Marcar defeito 1 desmarca íntegro automaticamente
+    sel = toggleDiagnosticOption(sel, 'amassado na folha externa', definition);
+    expect(sel).toEqual(['amassado na folha externa']);
+    expect(ISSUE_STATUSES).toContain(deriveStatusFromDiagnostics(sel, definition));
+
+    // Marcar defeito 2 acumula múltiplos defeitos simultaneamente
+    sel = toggleDiagnosticOption(sel, 'ferrugem na borda inferior', definition);
+    expect(sel).toEqual(['amassado na folha externa', 'ferrugem na borda inferior']);
+
+    const saved = await saveInspectionItem({
+      ...portas,
+      diagnostics: sel,
+      status: deriveStatusFromDiagnostics(sel, definition),
+      notes: 'Porta dianteira esquerda',
+      inspectedAt: '2026-12-24',
+    });
+
+    // Simula recarregamento do banco local (fechar e reabrir IndexedDB)
+    await closeDB();
+    const reloaded = await getOne<InspectionItem>('inspectionItems', saved.id);
+    expect(reloaded?.diagnostics).toEqual(['amassado na folha externa', 'ferrugem na borda inferior']);
+    expect(reloaded?.notes).toBe('Porta dianteira esquerda');
+    expect(formatItemDiagnosisSummary(reloaded!, 'carroceria')).toBe(
+      'amassado na folha externa · ferrugem na borda inferior',
+    );
+
+    // Relatório exibe os diagnósticos técnicos específicos escolhidos
+    const repDoc = buildReportDocument(createDefaultReportConfig('inspecoes', '2026-12-24'), {
+      vehicle: v,
+      settings: {
+        key: 'app', activeVehicleId: v.id, theme: 'escuro', accent: 'ciano', compactMode: false,
+        optimizeImages: true, maxImageMB: 10, maxVideoMB: 50, preferences: [], preferencesNotes: '',
+        useBudgetInAI: false, budgetTotal: null, budgetMonthly: null, categoryBudgets: {},
+        reminderLeadDays: 30, reminderLeadKm: 1000,
+        ai: { provider: 'nenhum', apiKey: '', rememberKey: false, model: '', baseUrl: '', maxImages: 4, framesPerVideo: 4, imageMaxSide: 1280, temperature: 0.3, acceptedTerms: false },
+        lastBackupAt: '', onboarded: false,
+      },
+      categories: cats,
+      inspectionItems: [reloaded!],
+      projectItems: [], maintenance: [], reminders: [], expenses: [],
+      financeAccounts: [], financeCategories: [], creditCards: [], creditInvoices: [],
+      products: [], productCategories: [], productComparisons: [], media: [], mediaComparisons: [],
+      today: '2026-12-24',
+    });
+    expect(JSON.stringify(repDoc)).toContain('amassado na folha externa');
+    expect(JSON.stringify(repDoc)).toContain('ferrugem na borda inferior');
+
+    // Marcar íntegro limpa os defeitos automaticamente
+    const backToNormal = toggleDiagnosticOption(sel, definition.normal, definition);
+    expect(backToNormal).toEqual(['íntegras sem folga']);
+    expect(deriveStatusFromDiagnostics(backToNormal, definition)).toBe('bom');
+
+    // Backup/restauração preserva diagnostics[]
+    const backup = await exportBackup();
+    await closeDB();
+    await deleteDatabase();
+    const preview = await inspectBackupZip(backup.blob, backup.filename);
+    expect(preview.canRestore).toBe(true);
+    await restoreFromPreview(preview);
+    expect((await getOne<InspectionItem>('inspectionItems', saved.id))?.diagnostics).toEqual([
+      'amassado na folha externa',
+      'ferrugem na borda inferior',
+    ]);
+
+    // Excluir item personalizado funciona sem erro
+    const custom = await saveInspectionItem(
+      newInspectionItem(v.id, cats[0].id, { name: 'Item temporário', custom: true }),
+      { log: false },
+    );
+    await deleteInspectionItem(custom.id);
+    expect(await getOne<InspectionItem>('inspectionItems', custom.id)).toBeUndefined();
+  });
+
+  it('mantém compatibilidade retroativa com vistorias legadas (string simples como bom/ruim/regular e nomes antigos)', () => {
+    // Registro legado sem campo diagnostics e com string arbitrária "ruim"
+    const legacyRuim = {
+      ...newInspectionItem('v1', 'c1', { name: 'Portas', status: 'ruim' as InspectionItem['status'] }),
+      diagnostics: undefined,
+    };
+    const clsRuim = classifyInspectionItem(legacyRuim, 'carroceria');
+    expect(clsRuim.bucket).toBe('issue');
+    expect(clsRuim.isLegacy).toBe(true);
+    expect(formatItemDiagnosisSummary(legacyRuim, 'carroceria')).toContain('ruim');
+
+    const legacyBom = {
+      ...newInspectionItem('v1', 'c1', { name: 'Faróis', status: 'bom' }),
+      diagnostics: undefined,
+    };
+    const clsBom = classifyInspectionItem(legacyBom, 'iluminacao');
+    expect(clsBom.bucket).toBe('ok');
+    expect(clsBom.isLegacy).toBe(true);
+
+    // Aliases de nomes salvos em bancos anteriores continuam resolvendo as opções técnicas corretas
+    expect(getDiagnosticOptionsForItem('Botões dos vidros elétricos', 'vidros').matchedCatalog).toBe(true);
+    expect(getDiagnosticOptionsForItem('Manivelas dos vidros manuais', 'vidros').matchedCatalog).toBe(true);
+    expect(getDiagnosticOptionsForItem('Vidros elétricos', 'conforto').matchedCatalog).toBe(true);
+    expect(getDiagnosticOptionsForItem('ABS', 'freios').matchedCatalog).toBe(true);
   });
 });
 

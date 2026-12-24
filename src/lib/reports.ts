@@ -46,7 +46,12 @@ import {
   settledAmountOfOp,
 } from './finance';
 import { parseMediaRefs, uniqueMediaById } from './gallery';
-import { computeCategoryProgress, filterInspectionItems } from './inspection';
+import {
+  classifyInspectionItem,
+  computeCategoryProgress,
+  filterInspectionItems,
+  formatItemDiagnosisSummary,
+} from './inspection';
 import {
   buildComparisonMatrix,
   computePriceHistoryStats,
@@ -705,11 +710,18 @@ function buildInspectionsReport(config: ReportConfig, data: ReportDataBundle): {
   }
 
   if (config.sections.itens) {
-    // Separa: atenção, desejos/andamento e aprovados/pendentes
+    const catKeyMap = new Map(data.categories.map((c) => [c.id, c.key]));
+    // Separa: atenção, andamento, desejos e íntegros/não avaliados
     const ordered = [...filtered].sort((a, b) => {
-      const groupRank = (s: InspectionStatus) =>
-        ISSUE_STATUSES.includes(s) ? 0 : s === 'em-andamento' ? 1 : WISH_STATUSES.includes(s) ? 2 : OK_STATUSES.includes(s) ? 3 : 4;
-      const gr = groupRank(a.status) - groupRank(b.status);
+      const bucketRank = (item: InspectionItem) => {
+        const b = classifyInspectionItem(item, catKeyMap.get(item.categoryId)).bucket;
+        if (b === 'issue') return 0;
+        if (b === 'in-progress') return 1;
+        if (b === 'wish') return 2;
+        if (b === 'ok') return 3;
+        return 4;
+      };
+      const gr = bucketRank(a) - bucketRank(b);
       if (gr !== 0) return gr;
       const ca = catMap.get(a.categoryId) ?? '';
       const cb = catMap.get(b.categoryId) ?? '';
@@ -720,19 +732,28 @@ function buildInspectionsReport(config: ReportConfig, data: ReportDataBundle): {
       kind: 'table',
       title: 'Itens de inspeção',
       columns: [
-        { label: 'Item / Categoria', weight: 2.2 },
-        { label: 'Status', weight: 1.5 },
-        { label: 'Prioridade', weight: 0.9 },
-        { label: 'Data', weight: 0.95 },
-        { label: 'Observações', weight: 2.0 },
+        { label: 'Item / Categoria', weight: 2.0 },
+        { label: 'Diagnóstico técnico', weight: 2.2 },
+        { label: 'Prioridade', weight: 0.85 },
+        { label: 'Data', weight: 0.9 },
+        { label: 'Observações', weight: 1.75 },
       ],
-      rows: ordered.map((i) => [
-        `${i.name}\n(${catMap.get(i.categoryId) ?? 'Categoria removida'})`,
-        labelOf(INSPECTION_STATUS, i.status),
-        i.priority ? labelOf(PRIORITY, i.priority) : '—',
-        i.inspectedAt ? formatDate(i.inspectedAt) : '—',
-        i.notes.trim() || i.description.trim() || '—',
-      ]),
+      rows: ordered.map((i) => {
+        const catKey = catKeyMap.get(i.categoryId);
+        const cls = classifyInspectionItem(i, catKey);
+        const diag = formatItemDiagnosisSummary(i, catKey);
+        const diagCell =
+          cls.diagnostics.length > 0
+            ? `${cls.badgeLabel}: ${diag}`
+            : diag;
+        return [
+          `${i.name}\n(${catMap.get(i.categoryId) ?? 'Categoria removida'})`,
+          diagCell,
+          i.priority ? labelOf(PRIORITY, i.priority) : '—',
+          i.inspectedAt ? formatDate(i.inspectedAt) : '—',
+          i.notes.trim() || i.description.trim() || '—',
+        ];
+      }),
       emptyText: 'Nenhum item de inspeção encontrado para os filtros selecionados.',
     });
   }
