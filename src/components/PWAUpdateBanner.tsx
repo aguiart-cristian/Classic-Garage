@@ -32,7 +32,7 @@ export function PWAUpdateBanner() {
           </div>
         }
       >
-        A atualização só será aplicada quando você confirmar. Seus dados salvos no IndexedDB serão preservados.
+        A atualização só será aplicada quando você confirmar. Seus dados locais serão preservados.
       </Alert>
     </div>
   );

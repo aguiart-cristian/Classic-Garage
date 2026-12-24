@@ -8,7 +8,7 @@ import { MONEY_STORES, convertRecordMoneyToCents } from './migrations';
 import type { SchemaMeta } from '../types';
 
 export const DB_NAME = 'classic-garage';
-export const DB_VERSION = 7;
+export const DB_VERSION = 6;
 
 export const STORES = [
   'meta',
@@ -22,7 +22,11 @@ export const STORES = [
   'productCategories',
   'productComparisons',
   'expenses',
-  'installmentPurchases',
+  'financeAccounts',
+  'financeCategories',
+  'creditCards',
+  'creditInvoices',
+  'financeRecurring',
   'maintenance',
   'reminders',
   'media',
@@ -47,7 +51,11 @@ export const VEHICLE_STORES: StoreName[] = [
   'productCategories',
   'productComparisons',
   'expenses',
-  'installmentPurchases',
+  'financeAccounts',
+  'financeCategories',
+  'creditCards',
+  'creditInvoices',
+  'financeRecurring',
   'maintenance',
   'reminders',
   'media',
@@ -138,6 +146,23 @@ function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
     }
   }
 
+  if (oldVersion < 3) {
+    // v3: adiciona tabelas do módulo financeiro completo de forma não destrutiva.
+    const financeStores: StoreName[] = [
+      'financeAccounts',
+      'financeCategories',
+      'creditCards',
+      'creditInvoices',
+      'financeRecurring',
+    ];
+    for (const name of financeStores) {
+      if (!db.objectStoreNames.contains(name)) {
+        const s = db.createObjectStore(name, { keyPath: 'id' });
+        s.createIndex('vehicleId', 'vehicleId', { unique: false });
+      }
+    }
+  }
+
   if (oldVersion < 4) {
     // v4: adiciona comparações antes/depois (referenciam IDs originais, sem duplicar Blobs).
     if (!db.objectStoreNames.contains('mediaComparisons')) {
@@ -174,27 +199,6 @@ function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
     // v6: adiciona configurações e histórico da Central de Análises (dossiês Markdown).
     if (!db.objectStoreNames.contains('analysisDossiers')) {
       const s = db.createObjectStore('analysisDossiers', { keyPath: 'id' });
-      s.createIndex('vehicleId', 'vehicleId', { unique: false });
-    }
-  }
-
-  if (oldVersion < 7) {
-    // v7: remove estruturas de finanças pessoais (contas, cartões, faturas, categorias, recorrências)
-    // e adiciona compras parceladas simplificadas do veículo.
-    const obsoleteStores = [
-      'financeAccounts',
-      'financeCategories',
-      'creditCards',
-      'creditInvoices',
-      'financeRecurring',
-    ];
-    for (const name of obsoleteStores) {
-      if (db.objectStoreNames.contains(name)) {
-        db.deleteObjectStore(name);
-      }
-    }
-    if (!db.objectStoreNames.contains('installmentPurchases')) {
-      const s = db.createObjectStore('installmentPurchases', { keyPath: 'id' });
       s.createIndex('vehicleId', 'vehicleId', { unique: false });
     }
     const metaStore = tx.objectStore('meta');
