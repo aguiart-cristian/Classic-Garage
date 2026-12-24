@@ -447,3 +447,49 @@ export function filterOperations(ops: Expense[], filter: OpFilter): Expense[] {
     })
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.createdAt < b.createdAt ? 1 : -1));
 }
+
+export interface SimpleExpensesSummary {
+  /** Total efetivamente pago (em centavos inteiros BRL). Em gastos parciais, conta somente o valor pago. */
+  paidCents: Cents;
+  /** Total ainda em aberto (pendentes, saldo restante de parciais e parcelados). */
+  pendingCents: Cents;
+  /** Quantidade de gastos reais na lista. */
+  count: number;
+  /** Quantidade de gastos com valor em aberto (pendente, parcial ou parcelado). */
+  pendingCount: number;
+}
+
+/**
+ * Filtra os gastos reais do veículo (exclui receitas, transferências, ajustes,
+ * pagamentos de fatura e rascunhos de orçamento) ordenados do mais recente ao mais antigo.
+ */
+export function listSimpleExpenses(ops: Expense[]): Expense[] {
+  return ops
+    .filter((op) => kindOfOp(op) === 'expense' && op.paymentStatus !== 'orcamento')
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.createdAt < b.createdAt ? 1 : -1));
+}
+
+/** Calcula em centavos inteiros o total pago e o saldo pendente dos gastos reais do veículo. */
+export function computeSimpleExpensesSummary(ops: Expense[]): SimpleExpensesSummary {
+  const expenses = listSimpleExpenses(ops);
+  const paidParts: Cents[] = [];
+  const pendingParts: Cents[] = [];
+  let pendingCount = 0;
+
+  for (const op of expenses) {
+    const settled = settledAmountOfOp(op);
+    const remaining = remainingAmountOfOp(op);
+    if (settled > 0) paidParts.push(settled);
+    if (remaining > 0) {
+      pendingParts.push(remaining);
+      pendingCount += 1;
+    }
+  }
+
+  return {
+    paidCents: sumCents(paidParts),
+    pendingCents: sumCents(pendingParts),
+    count: expenses.length,
+    pendingCount,
+  };
+}

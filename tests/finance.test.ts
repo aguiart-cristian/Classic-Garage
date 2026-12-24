@@ -2,8 +2,10 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { DB_NAME, closeDB, getAll, getOne } from '../src/db/idb';
 import {
+  createExpenseFromPurchase,
   createVehicle,
   deleteCreditCard,
+  deleteExpense,
   deleteFinanceAccount,
   deleteFinanceCategory,
   generateFromRecurring,
@@ -11,6 +13,7 @@ import {
   newExpense,
   newFinanceAccount,
   newFinanceCategory,
+  newPurchase,
   newRecurringOperation,
   payCardInvoice,
   saveCardPurchase,
@@ -18,6 +21,7 @@ import {
   saveExpense,
   saveFinanceAccount,
   saveFinanceCategory,
+  savePurchase,
   saveRecurringOperation,
   saveTransfer,
   seedDefaultFinanceCategories,
@@ -29,10 +33,13 @@ import {
   computeConsolidatedBalance,
   computeFinancialSummary,
   computeInvoiceSummary,
+  computeSimpleExpensesSummary,
+  listSimpleExpenses,
   remainingAmountOfOp,
   splitCents,
 } from '../src/lib/finance';
-import type { Expense, FinanceAccount, FinanceCategory, RecurringOperation } from '../src/types';
+import { formatBRL, parseBRL } from '../src/lib/utils';
+import type { Expense, FinanceAccount, FinanceCategory, Purchase, RecurringOperation } from '../src/types';
 
 function deleteDatabase(): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -181,5 +188,97 @@ describe('Categorias personalizáveis e recorrências explícitas', () => {
     const updatedRec = await getOne<RecurringOperation>('financeRecurring', rec.id);
     expect(updatedRec?.nextDate).toBe('2027-01-10');
     expect(updatedRec?.lastGeneratedDate).toBe('2026-12-10');
+  });
+});
+
+describe('Financeiro simplificado (centavos, pendências, vínculos e veículos)', () => {
+  it('soma R$ 0,10 + R$ 0,20 = R$ 0,30 e interpreta 1.250,50 em centavos inteiros', async () => {
+    const v = await createVehicle();
+    const c1 = parseBRL('0,10');
+    const c2 = parseBRL('0,20');
+    const c3 = parseBRL('1.250,50');
+    expect(c1).toBe(10);
+    expect(c2).toBe(20);
+    expect(c3).toBe(125050);
+
+    const e1 = await saveExpense(newExpense(v.id, { kind: 'expense', paymentStatus: 'pago', date: '2026-12-20', paidDate: '2026-12-20', description: 'Arruela', amount: c1! }));
+    const e2 = await saveExpense(newExpense(v.id, { kind: 'expense', paymentStatus: 'pago', date: '2026-12-21', paidDate: '2026-12-21', description: 'Parafuso', amount: c2! }));
+    expect(e1.paidDate).toBe('2026-12-20');
+    expect(e2.paidDate).toBe('2026-12-21');
+
+    const ops = await getAll<Expense>('expenses');
+    const list = listSimpleExpenses(ops);
+    expect(list.map((x) => x.description)).toEqual(['Parafuso', 'Arruela']); // mais recente primeiro
+
+    const summary = computeSimpleExpensesSummary(ops);
+    expect(summary.paidCents).toBe(30);
+    expect(formatBRL(summary.paidCents)).toBe('R$\u00a00,30');
+  });
+
+  it('separa gastos pendentes/parciais do total pago, marca como pago e ignora transferências/receitas', async () => {
+    const v1 = await createVehicle({ make: 'Chevrolet', model: 'Classic', year: 2013 });
+    const v2 = await createVehicle({ make: 'Fiat', model: 'Uno', year: 2010 });
+    const bank = await saveFinanceAccount(newFinanceAccount(v1.id, { name: 'Banco', openingBalance: 100000 }));
+    const cash = await saveFinanceAccount(newFinanceAccount(v1.id, { name: 'Carteira', openingBalance: 10000 }));
+
+    await saveExpense(newExpense(v1.id, { kind: 'expense', paymentStatus: 'pago', date: '2026-12-10', paidDate: '2026-12-10', description: 'Óleo', amount: 15000 }));
+    const partial = await saveExpense(newExpense(v1.id, { kind: 'expense', paymentStatus: 'parcial', date: '2026-12-12', description: 'Funilaria', amount: 50000, paidAmount: 20000, notes: 'Nota antiga' }));
+    const pending = await saveExpense(newExpense(v1.id, { kind: 'expense', paymentStatus: 'pendente', date: '2026-12-14', description: 'Alinhamento', amount: 12000 }));
+    // Não devem entrar na lista nem no total gasto
+    await saveExpense(newExpense(v1.id, { kind: 'income', paymentStatus: 'pago', date: '2026-12-01', description: 'Aporte', amount: 90000 }));
+    await saveTransfer({ vehicleId: v1.id, fromAccountId: bank.id, toAccountId: cash.id, amount: 10000, date: '2026-12-02', description: 'Transferência' });
+    // Gasto de outro veículo
+    await saveExpense(newExpense(v2.id, { kind: 'expense', paymentStatus: 'pago', date: '2026-12-15', paidDate: '2026-12-15', description: 'Filtro Uno', amount: 8000 }));
+
+    const allOps = await getAll<Expense>('expenses');
+    const opsV1 = allOps.filter((o) => o.vehicleId === v1.id);
+    const opsV2 = allOps.filter((o) => o.vehicleId === v2.id);
+
+    const sumV1 = computeSimpleExpensesSummary(opsV1);
+    expect(sumV1.paidCents).toBe(35000); // 150,00 pago + 200,00 parcial pago
+    expect(sumV1.pendingCents).toBe(42000); // 300,00 resta parcial + 120,00 pendente
+    expect(sumV1.count).toBe(3);
+    expect(sumV1.pendingCount).toBe(2);
+
+    // Separação por veículo
+    expect(computeSimpleExpensesSummary(opsV2).paidCents).toBe(8000);
+
+    // Bater exatamente com computeFinancialSummary.paidCents
+    const canonical = computeFinancialSummary(opsV1, { budgetTotal: null, budgetMonthly: null }, '2026-12-24');
+    expect(sumV1.paidCents).toBe(canonical.paidCents);
+    expect(sumV1.pendingCents).toBe(canonical.pendingCents + canonical.installmentCents);
+
+    // Editar preserva campos existentes (notes, paymentStatus, paidAmount)
+    await saveExpense({ ...partial, description: 'Funilaria lateral', amount: 55000 });
+    const edited = await getOne<Expense>('expenses', partial.id);
+    expect(edited?.notes).toBe('Nota antiga');
+    expect(edited?.paidAmount).toBe(20000);
+
+    // Marcar pendente como pago
+    await saveExpense({ ...pending, paymentStatus: 'pago', paidAmount: null, paidDate: '2026-12-24' });
+    const afterPaid = computeSimpleExpensesSummary((await getAll<Expense>('expenses')).filter((o) => o.vehicleId === v1.id));
+    expect(afterPaid.paidCents).toBe(47000);
+    expect(afterPaid.pendingCents).toBe(35000); // 55000 - 20000
+  });
+
+  it('deleteExpense limpa purchase.expenseId atomicamente sem deixar referência quebrada', async () => {
+    const v = await createVehicle();
+    const prod = await savePurchase(newPurchase(v.id, { name: 'Central Multimídia', price: 75000, status: 'comprado' }));
+    const exp = await createExpenseFromPurchase({
+      productId: prod.id,
+      amount: 75000,
+      date: '2026-12-20',
+      accountId: '',
+      category: 'acessorios',
+    });
+
+    const linkedProd = await getOne<Purchase>('purchases', prod.id);
+    expect(linkedProd?.expenseId).toBe(exp.id);
+
+    await deleteExpense(exp.id);
+    expect(await getOne<Expense>('expenses', exp.id)).toBeUndefined();
+    const cleanedProd = await getOne<Purchase>('purchases', prod.id);
+    expect(cleanedProd).toBeDefined();
+    expect(cleanedProd?.expenseId).toBe('');
   });
 });

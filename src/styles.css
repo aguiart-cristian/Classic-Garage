@@ -3561,3 +3561,130 @@ a.btn:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* Financeiro simplificado */
+.simple-fin-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.simple-fin-hero-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.simple-fin-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.simple-fin-total {
+  font-size: clamp(28px, 6vw, 38px);
+  line-height: 1.1;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.simple-fin-meta {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.simple-fin-pending {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 13.5px;
+}
+
+.simple-exp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.simple-exp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.simple-exp-row:last-child {
+  border-bottom: 0;
+}
+
+.simple-exp-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.simple-exp-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.simple-exp-desc {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.simple-exp-amount {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.simple-exp-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.simple-exp-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 680px) {
+  .simple-exp-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 14px 15px;
+  }
+
+  .simple-exp-actions {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: 4px;
+    border-top: 1px solid var(--border-subtle);
+  }
+}

@@ -1057,15 +1057,18 @@ export async function saveTransfer(input: {
   );
 }
 
-/** Exclui um gasto e limpa os vínculos de mídia em uma única transação atômica. */
+/** Exclui um gasto e limpa vínculos de mídia e produto em uma única transação atômica. */
 export async function deleteExpense(id: ID): Promise<void> {
   const ref: RefKey = `expense:${id}`;
-  await atomic(['expenses', 'media'], (os) => {
+  await atomic(['expenses', 'purchases', 'media'], (os) => {
     const req = os('expenses').get(id);
     req.onsuccess = () => {
       const e = req.result as Expense | undefined;
       if (!e) return;
       const now = nowISO();
+      txUpdateRecords<Purchase>(os('purchases'), 'vehicleId', e.vehicleId, (p) =>
+        p.expenseId === id ? { ...p, expenseId: '', updatedAt: now } : null,
+      );
       txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', e.vehicleId, (m) =>
         m.refs.includes(ref) ? { ...m, refs: m.refs.filter((r) => r !== ref), updatedAt: now } : null,
       );
@@ -1297,12 +1300,27 @@ export async function saveCardPurchase(input: {
   return rows;
 }
 
-/** Exclui todas as parcelas de uma mesma compra no cartão atomicamente. */
+/** Exclui todas as parcelas de uma mesma compra no cartão atomicamente e limpa vínculos. */
 export async function deleteCardPurchaseGroup(groupId: ID): Promise<void> {
-  await atomic(['expenses'], (os) => {
-    txUpdateRecords<Expense>(os('expenses'), null, null, (e) =>
-      e.installmentGroupId === groupId ? 'DELETE' : null,
-    );
+  await atomic(['expenses', 'purchases', 'media'], (os) => {
+    const allReq = os('expenses').getAll();
+    allReq.onsuccess = () => {
+      const all = allReq.result as Expense[];
+      const targets = all.filter((e) => e.installmentGroupId === groupId);
+      if (!targets.length) return;
+      const ids = new Set(targets.map((t) => t.id));
+      const refs = new Set<RefKey>(targets.map((t): RefKey => `expense:${t.id}`));
+      const vehicleId = targets[0].vehicleId;
+      const now = nowISO();
+
+      txUpdateRecords<Purchase>(os('purchases'), 'vehicleId', vehicleId, (p) =>
+        p.expenseId && ids.has(p.expenseId) ? { ...p, expenseId: '', updatedAt: now } : null,
+      );
+      txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', vehicleId, (m) =>
+        m.refs.some((r) => refs.has(r)) ? { ...m, refs: m.refs.filter((r) => !refs.has(r)), updatedAt: now } : null,
+      );
+      for (const t of targets) os('expenses').delete(t.id);
+    };
   });
 }
 

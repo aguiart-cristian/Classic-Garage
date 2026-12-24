@@ -414,17 +414,6 @@ export function DashboardPage() {
             </div>
           </div>
 
-          {metrics.finance.budgetTotalCents !== null && metrics.finance.budgetTotalPct !== null && (
-            <div class="mb-sm">
-              <ProgressBar
-                value={metrics.finance.budgetTotalPct}
-                tone={metrics.finance.budgetTotalPct > 100 ? 'danger' : metrics.finance.budgetTotalPct >= 80 ? 'warning' : 'accent'}
-                label={`Orçamento total (${formatBRL(metrics.finance.committedCents)} de ${formatBRL(metrics.finance.budgetTotalCents)})`}
-                showValue
-              />
-            </div>
-          )}
-
           {metrics.finance.byCategory.length === 0 ? (
             <p class="muted">
               Nenhum gasto lançado até o momento. Os gastos por categoria aparecerão aqui conforme forem registrados.

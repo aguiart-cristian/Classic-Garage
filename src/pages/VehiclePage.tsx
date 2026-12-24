@@ -7,6 +7,7 @@ import {
   saveSettings,
   saveVehicle,
 } from '../db/repo';
+import { computeSimpleExpensesSummary } from '../lib/finance';
 import { validateVehicle, type VehicleValidationErrors } from '../lib/inspection';
 import { formatBRL, formatDate, formatKm, formatNumber } from '../lib/utils';
 import {
@@ -156,9 +157,7 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
     );
   }
 
-  const paidTotalCents = expenses
-    .filter((e) => e.paymentStatus === 'pago')
-    .reduce((acc, e) => acc + e.amount, 0);
+  const paidTotalCents = computeSimpleExpensesSummary(expenses).paidCents;
   const completedTasks = projects.filter((p) => p.status === 'concluido').length;
   const pendingTasks = projects.filter((p) => p.status !== 'concluido' && p.status !== 'desisti').length;
   const plannedUpgrades = projects.filter(

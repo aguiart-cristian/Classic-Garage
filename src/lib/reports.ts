@@ -1085,7 +1085,11 @@ function buildFinancialReport(config: ReportConfig, data: ReportDataBundle, toda
       cards: [
         { label: 'Receitas recebidas', value: formatBRL(summary.incomePaidCents), hint: summary.incomePendingCents > 0 ? `+ ${formatBRL(summary.incomePendingCents)} a receber` : undefined, tone: 'success' },
         { label: 'Despesas pagas', value: formatBRL(summary.paidCents), tone: 'danger' },
-        { label: 'Despesas pendentes', value: formatBRL(summary.pendingCents), tone: summary.pendingCents > 0 ? 'warning' : 'neutral' },
+        {
+          label: 'Despesas pendentes',
+          value: formatBRL(sumCents([summary.pendingCents, summary.installmentCents])),
+          tone: summary.pendingCents + summary.installmentCents > 0 ? 'warning' : 'neutral',
+        },
         { label: 'Total comprometido (despesas)', value: formatBRL(summary.committedCents), hint: summary.cardPurchasesCents > 0 ? `Inclui ${formatBRL(summary.cardPurchasesCents)} no cartão` : undefined, tone: 'accent' },
         { label: 'Saldo atual das contas', value: formatBRL(consolidatedBalance), tone: consolidatedBalance < 0 ? 'danger' : 'info' },
         { label: 'Transferências / Ajustes', value: `${formatBRL(summary.transfersCents)} / ${formatBRL(summary.adjustmentsCents)}`, hint: 'Não entram como receita ou despesa' },
