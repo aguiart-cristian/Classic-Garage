@@ -334,13 +334,13 @@ export function AnalysisCenterPage() {
               icon="layers"
             >
               <div class="dossier-cat-grid">
-                {DOSSIER_CATEGORIES.map((c) => {
+                {[...DOSSIER_CATEGORIES].sort((a, b) => (a.value === 'completa' ? -1 : b.value === 'completa' ? 1 : 0)).map((c) => {
                   const active = config.categories.includes(c.value);
                   return (
                     <button
                       key={c.value}
                       type="button"
-                      class={`report-type-card ${active ? 'active' : ''}`}
+                      class={`report-type-card ${c.value === 'completa' ? 'dossier-cat-wide' : ''} ${active ? 'active' : ''}`}
                       aria-pressed={active}
                       onClick={() => toggleCategory(c.value)}
                     >
@@ -582,9 +582,6 @@ export function AnalysisCenterPage() {
                   </Alert>
                 )}
                 <div class="stack-sm mt-sm">
-                  <Button variant="primary" icon="eye" block onClick={() => setView('preview')}>
-                    Gerar e visualizar Markdown
-                  </Button>
                   <Button variant="secondary" icon="copy" block onClick={handleCopyMd}>
                     Copiar Markdown
                   </Button>

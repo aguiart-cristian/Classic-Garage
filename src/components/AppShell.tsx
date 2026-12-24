@@ -1,11 +1,20 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { MOBILE_BAR_IDS, NAV_ITEMS, NAV_SECTIONS, type NavItem } from '../data/nav';
+import { saveSettings } from '../db/repo';
+import { formatDate, formatKm } from '../lib/utils';
 import { useApp } from '../state/hooks';
-import { formatKm } from '../lib/utils';
+import type { AppSettings } from '../types';
 import { Icon } from './Icon';
 import { IconButton } from './ui';
 import { VehiclePhoto } from './VehiclePhoto';
+
+const ACCENT_SWATCHES: { value: AppSettings['accent']; label: string; color: string }[] = [
+  { value: 'ambar', label: 'Âmbar de painel', color: '#f59e0b' },
+  { value: 'ciano', label: 'Ciano telemetria', color: '#22d3ee' },
+  { value: 'azul', label: 'Azul cobalto', color: '#60a5fa' },
+  { value: 'verde', label: 'Verde osciloscópio', color: '#22c55e' },
+];
 
 export interface AppShellProps {
   activeNav: NavItem | undefined;
@@ -24,7 +33,7 @@ export function AppShell({
   overdueRemindersCount = 0,
   children,
 }: AppShellProps) {
-  const { vehicle, online } = useApp();
+  const { vehicle, settings, online } = useApp();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   // Fecha o menu lateral móvel ao trocar de rota ou apertar Escape
@@ -50,6 +59,12 @@ export function AppShell({
     .filter(Boolean)
     .join(' · ') || 'Complete os dados do veículo';
 
+  const isLightTheme =
+    settings.theme === 'claro' ||
+    (settings.theme === 'sistema' &&
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: light)').matches);
+
   const mobileBarItems = MOBILE_BAR_IDS.map((id) => NAV_ITEMS.find((n) => n.id === id)!).filter(Boolean);
 
   return (
@@ -73,7 +88,7 @@ export function AppShell({
           </div>
           <div class="brand-text">
             <div class="brand-name">Classic Garage</div>
-            <div class="brand-sub">Garagem pessoal</div>
+            <div class="brand-sub">Oficina pessoal</div>
           </div>
           <IconButton
             icon="x"
@@ -136,12 +151,64 @@ export function AppShell({
           })}
         </nav>
 
+        <div class="sidebar-controls">
+          <div class="theme-switch-bar" role="group" aria-label="Alternar tema visual">
+            <button
+              type="button"
+              class={`theme-switch-btn ${!isLightTheme ? 'active' : ''}`}
+              aria-pressed={!isLightTheme}
+              onClick={() => saveSettings({ theme: 'escuro' })}
+            >
+              <Icon name="moon" size={12} />
+              <span>Painel</span>
+            </button>
+            <button
+              type="button"
+              class={`theme-switch-btn ${isLightTheme ? 'active' : ''}`}
+              aria-pressed={isLightTheme}
+              onClick={() => saveSettings({ theme: 'claro' })}
+            >
+              <Icon name="sun" size={12} />
+              <span>Manual</span>
+            </button>
+          </div>
+
+          <div class="accent-dot-row">
+            <span class="accent-dot-label">Acento</span>
+            <div class="accent-dots" role="group" aria-label="Cor de destaque">
+              {ACCENT_SWATCHES.map((sw) => (
+                <button
+                  key={sw.value}
+                  type="button"
+                  class={`accent-dot-btn ${settings.accent === sw.value ? 'active' : ''}`}
+                  style={{ background: sw.color }}
+                  title={sw.label}
+                  aria-label={sw.label}
+                  aria-pressed={settings.accent === sw.value}
+                  onClick={() => saveSettings({ accent: sw.value })}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
         <div class="sidebar-foot">
           <span class={`status-pill ${online ? '' : 'offline'}`}>
             <span class="status-dot" aria-hidden="true" />
             {online ? 'Local · online' : 'Modo offline'}
           </span>
-          <span title="Todos os dados são salvos neste navegador">IndexedDB</span>
+          <a
+            href="#/configuracoes"
+            class="sidebar-backup-link"
+            title={
+              settings.lastBackupAt
+                ? `Último backup em ${formatDate(settings.lastBackupAt)}`
+                : 'Nenhum backup exportado ainda — clique para proteger seus dados'
+            }
+          >
+            <Icon name="archive" size={12} />
+            <span>{settings.lastBackupAt ? `Backup ${formatDate(settings.lastBackupAt)}` : 'Fazer backup'}</span>
+          </a>
         </div>
       </aside>
 
@@ -161,6 +228,11 @@ export function AppShell({
             </div>
           </div>
           <div class="topbar-actions">
+            <a href="#/veiculo" class="topbar-telemetry" title="Abrir perfil do veículo">
+              <Icon name="car" size={13} />
+              <span>{vehicleName}</span>
+              {vehicle.mileage !== null && <span>· {formatKm(vehicle.mileage)}</span>}
+            </a>
             {!online && (
               <span class="status-pill offline" role="status">
                 <Icon name="wifiOff" size={13} />

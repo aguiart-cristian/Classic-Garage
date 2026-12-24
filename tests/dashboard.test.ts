@@ -28,7 +28,7 @@ describe('computeDashboardMetrics', () => {
     expect(m.inspection.evaluated).toBe(0);
     expect(m.inspection.completionPct).toBe(0);
     expect(m.project.total).toBe(0);
-    expect(m.finance.paidTotalCents).toBe(0);
+    expect(m.finance.paidCents).toBe(0);
     expect(m.maintenance.activeCount).toBe(0);
     expect(m.vehicle.filled).toBe(0);
     expect(m.vehicle.total).toBe(6);
@@ -54,8 +54,9 @@ describe('computeDashboardMetrics', () => {
     ];
 
     const expenses = [
-      newExpense(v.id, { description: 'Óleo', category: 'manutencao-mecanica', date: '2026-12-10', amount: 18050, paymentStatus: 'pago' }),
-      newExpense(v.id, { description: 'Pneus', category: 'pneus-rodas', date: '2026-11-20', amount: 12000, paymentStatus: 'pendente' }),
+      newExpense(v.id, { description: 'Óleo', category: 'manutencao', date: '2026-12-10', amount: 18050, paymentStatus: 'pago' }),
+      newExpense(v.id, { description: 'Pastilhas', category: 'pecas', date: '2026-11-20', amount: 12000, paymentStatus: 'pendente' }),
+      newExpense(v.id, { description: 'Orçamento pintura', category: 'personalizacao', date: '2026-12-01', amount: 250000, paymentStatus: 'orcamento' }),
     ];
 
     const reminders = [
@@ -75,10 +76,9 @@ describe('computeDashboardMetrics', () => {
       items,
       projectItems,
       expenses,
-      installmentPurchases: [],
       reminders,
       activities,
-      settings: DEFAULT_SETTINGS,
+      settings: { ...DEFAULT_SETTINGS, budgetTotal: 100000, budgetMonthly: 50000 },
       today: '2026-12-20',
     });
 
@@ -99,10 +99,13 @@ describe('computeDashboardMetrics', () => {
     expect(m.project.estimatedActiveCents).toBe(130000);
     expect(m.project.topPending[0].title).toBe('Trocar correia');
 
-    expect(m.finance.paidTotalCents).toBe(18050);
-    expect(m.finance.pendingTotalCents).toBe(12000);
-    expect(m.finance.totalSpentCents).toBe(30050);
-    expect(m.finance.currentMonthCents).toBe(18050);
+    expect(m.finance.paidCents).toBe(18050);
+    expect(m.finance.pendingCents).toBe(12000);
+    expect(m.finance.quotedCents).toBe(250000);
+    expect(m.finance.committedCents).toBe(30050);
+    expect(m.finance.budgetTotalPct).toBe(30);
+    expect(m.finance.monthPaidCents).toBe(18050);
+    expect(m.finance.budgetMonthlyPct).toBe(36);
 
     expect(m.maintenance.overdueCount).toBe(1);
     expect(m.maintenance.dueSoonCount).toBe(1);
