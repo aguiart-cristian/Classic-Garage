@@ -53,7 +53,7 @@ export interface CarLookupData {
   summary: string;
 }
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const CACHE_TTL_MS = 1000 * 60 * 60 * 24; // 24 horas
 const MAX_CACHE_ENTRIES = 250;
 const RATE_LIMIT_WINDOW_MS = 60_000; // 1 minuto
@@ -379,7 +379,7 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL;
+  const model = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
   const controller = new AbortController();
