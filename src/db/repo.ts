@@ -17,7 +17,13 @@ import {
   emitChange,
 } from './idb';
 import { INSPECTION_CATALOG, parseCatalogItem } from '../data/inspectionCatalog';
-import { assertCents, formatBRL, maintenanceTotalCents, nowISO, todayISO, uid } from '../lib/utils';
+import {
+  filterCatalogForVehicle,
+  formatVehicleTitle,
+  profileToVehicleFields,
+  vehicleToProfile,
+} from '../lib/catalog-filter';
+import { assertCents, formatBRL, maintenanceTotalCents, normalize, nowISO, todayISO, uid } from '../lib/utils';
 import { addCycleMonth, computeCardCycleMonth, nextRecurringDate, splitCents } from '../lib/finance';
 import { diffInspectionHistory, formatItemDiagnosisSummary, makeHistoryEntry, readItemDiagnostics } from '../lib/inspection';
 import { wouldCreateCycle } from '../lib/project-maintenance';
@@ -44,6 +50,7 @@ import type {
   RecurringOperation,
   Reminder,
   Vehicle,
+  VehicleProfile,
   AIAnalysis,
   AnalysisDossierRecord,
   ChatThread,
@@ -225,12 +232,17 @@ export function newVehicle(partial: Partial<Vehicle> = {}): Vehicle {
   };
 }
 
-/** Cria as categorias e itens de inspeção padrão para um veículo. */
-export function buildInspectionSeed(vehicleId: ID): { categories: InspectionCategory[]; items: InspectionItem[] } {
+/** Cria as categorias e itens de inspeção adaptados ao perfil do veículo. */
+export function buildInspectionSeed(
+  vehicleId: ID,
+  profile?: VehicleProfile,
+): { categories: InspectionCategory[]; items: InspectionItem[] } {
   const now = nowISO();
   const categories: InspectionCategory[] = [];
   const items: InspectionItem[] = [];
-  INSPECTION_CATALOG.forEach((cat, ci) => {
+  const effectiveProfile = profile ?? vehicleToProfile(newVehicle({ id: vehicleId }));
+  const filteredCatalog = filterCatalogForVehicle(INSPECTION_CATALOG, effectiveProfile);
+  filteredCatalog.forEach((cat, ci) => {
     const c: InspectionCategory = {
       id: uid(),
       vehicleId,
@@ -283,13 +295,13 @@ export function newInspectionItem(vehicleId: ID, categoryId: ID, partial: Partia
 export async function createVehicle(partial: Partial<Vehicle> = {}): Promise<Vehicle> {
   const v = newVehicle(partial);
   v.purchaseValue = assertCents(v.purchaseValue, 'Valor de aquisição');
-  const seed = buildInspectionSeed(v.id);
+  const seed = buildInspectionSeed(v.id, vehicleToProfile(v));
   await atomic(['vehicles', 'inspectionCategories', 'inspectionItems'], (os) => {
     os('vehicles').put(v);
     seed.categories.forEach((c) => os('inspectionCategories').put(c));
     seed.items.forEach((i) => os('inspectionItems').put(i));
   });
-  await logActivity(v.id, `Veículo ${v.make} ${v.model} ${v.year ?? ''} cadastrado`, 'car', '#/veiculo');
+  await logActivity(v.id, `Veículo ${formatVehicleTitle(v)} cadastrado`, 'car', '#/veiculo');
   return v;
 }
 
@@ -301,6 +313,184 @@ export async function saveVehicle(v: Vehicle): Promise<Vehicle> {
 
 export async function listVehicles(): Promise<Vehicle[]> {
   return getAll<Vehicle>('vehicles');
+}
+
+/** Define o veículo ativo globalmente (persiste em settings). */
+export async function selectActiveVehicle(vehicleId: ID): Promise<AppSettings> {
+  const target = await getOne<Vehicle>('vehicles', vehicleId);
+  if (!target) throw new Error('Veículo selecionado não encontrado.');
+  return saveSettings({ activeVehicleId: vehicleId });
+}
+
+/**
+ * Cria um novo veículo a partir de um VehicleProfile confirmado, gera seu
+ * checklist adaptado aos equipamentos reais e seleciona-o como veículo ativo.
+ */
+export async function createVehicleFromProfile(
+  profile: Omit<VehicleProfile, 'id' | 'createdAt'>,
+): Promise<Vehicle> {
+  const fields = profileToVehicleFields(profile);
+  const v = newVehicle(fields);
+  v.purchaseValue = assertCents(v.purchaseValue, 'Valor de aquisição');
+  const fullProfile: VehicleProfile = { ...profile, id: v.id, createdAt: v.createdAt };
+  const seed = buildInspectionSeed(v.id, fullProfile);
+  await atomic(['vehicles', 'inspectionCategories', 'inspectionItems'], (os) => {
+    os('vehicles').put(v);
+    seed.categories.forEach((c) => os('inspectionCategories').put(c));
+    seed.items.forEach((i) => os('inspectionItems').put(i));
+  });
+  await saveSettings({ activeVehicleId: v.id });
+  await logActivity(
+    v.id,
+    `Veículo ${formatVehicleTitle(v)} cadastrado (${seed.items.length} itens de inspeção)`,
+    'car',
+    '#/inspecao',
+  );
+  return v;
+}
+
+function canonicalCatalogBaseName(name: string): string {
+  return normalize(
+    name
+      .replace(/\s*\(dianteiros\)\s*$/i, '')
+      .replace(/\s*\(traseiros\)\s*$/i, ''),
+  );
+}
+
+function isUntouchedInspectionItem(item: InspectionItem): boolean {
+  return (
+    !item.custom &&
+    item.status === 'nao-avaliado' &&
+    (!item.diagnostics || item.diagnostics.length === 0) &&
+    !item.notes.trim() &&
+    !item.description.trim() &&
+    item.estimatedCost === null &&
+    item.actualCost === null &&
+    (!item.history || item.history.length === 0)
+  );
+}
+
+/**
+ * Atualiza a ficha técnica e equipamentos de um veículo existente e sincroniza
+ * o checklist de inspeção de forma não destrutiva (nunca apaga itens já avaliados
+ * ou personalizados pelo usuário).
+ */
+export async function updateVehicleProfile(
+  vehicleId: ID,
+  profile: Omit<VehicleProfile, 'id' | 'createdAt'>,
+): Promise<{ vehicle: Vehicle; added: number; removed: number; renamed: number }> {
+  const existing = await getOne<Vehicle>('vehicles', vehicleId);
+  if (!existing) throw new Error('Veículo não encontrado.');
+
+  const now = nowISO();
+  const fields = profileToVehicleFields(profile, existing.equipment, existing.missingEquipment);
+  const updatedVehicle: Vehicle = {
+    ...existing,
+    ...fields,
+    purchaseValue: assertCents(existing.purchaseValue, 'Valor de aquisição'),
+    updatedAt: now,
+  };
+
+  const fullProfile: VehicleProfile = { ...profile, id: vehicleId, createdAt: existing.createdAt };
+  const desiredCatalog = filterCatalogForVehicle(INSPECTION_CATALOG, fullProfile);
+
+  const existingCats = await getByVehicle<InspectionCategory>('inspectionCategories', vehicleId);
+  const existingItems = await getByVehicle<InspectionItem>('inspectionItems', vehicleId);
+
+  const catByKey = new Map(existingCats.map((c) => [c.key, c]));
+  const catsToPut: InspectionCategory[] = [];
+  const itemsToPut: InspectionItem[] = [];
+  const itemIdsToDelete: ID[] = [];
+  let added = 0;
+  let removed = 0;
+  let renamed = 0;
+
+  desiredCatalog.forEach((catDef, ci) => {
+    let cat = catByKey.get(catDef.key);
+    if (!cat) {
+      cat = {
+        id: uid(),
+        vehicleId,
+        key: catDef.key,
+        name: catDef.name,
+        description: catDef.description,
+        icon: catDef.icon,
+        group: catDef.group,
+        order: ci,
+        custom: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      catByKey.set(cat.key, cat);
+      catsToPut.push(cat);
+    }
+
+    const catItems = existingItems.filter((it) => it.categoryId === cat!.id);
+    const matchedIds = new Set<ID>();
+
+    catDef.items.forEach((raw, ii) => {
+      const parsed = parseCatalogItem(raw);
+      const normDesired = normalize(parsed.name);
+      const baseDesired = canonicalCatalogBaseName(parsed.name);
+
+      let found = catItems.find((it) => !matchedIds.has(it.id) && normalize(it.name) === normDesired);
+      if (!found) {
+        found = catItems.find(
+          (it) => !matchedIds.has(it.id) && !it.custom && canonicalCatalogBaseName(it.name) === baseDesired,
+        );
+      }
+
+      if (found) {
+        matchedIds.add(found.id);
+        if (found.name !== parsed.name || found.hint !== parsed.hint || found.order !== ii) {
+          if (found.name !== parsed.name) renamed++;
+          itemsToPut.push({
+            ...found,
+            name: parsed.name,
+            hint: parsed.hint,
+            conditional: parsed.conditional,
+            order: ii,
+            updatedAt: now,
+          });
+        }
+      } else {
+        added++;
+        itemsToPut.push(
+          newInspectionItem(vehicleId, cat!.id, {
+            name: parsed.name,
+            hint: parsed.hint,
+            conditional: parsed.conditional,
+            order: ii,
+            custom: false,
+          }),
+        );
+      }
+    });
+
+    for (const it of catItems) {
+      if (matchedIds.has(it.id)) continue;
+      if (isUntouchedInspectionItem(it)) {
+        itemIdsToDelete.push(it.id);
+        removed++;
+      }
+    }
+  });
+
+  await atomic(['vehicles', 'inspectionCategories', 'inspectionItems'], (os) => {
+    os('vehicles').put(updatedVehicle);
+    catsToPut.forEach((c) => os('inspectionCategories').put(c));
+    itemsToPut.forEach((i) => os('inspectionItems').put(i));
+    itemIdsToDelete.forEach((id) => os('inspectionItems').delete(id));
+  });
+
+  await logActivity(
+    vehicleId,
+    `Ficha e checklist de ${formatVehicleTitle(updatedVehicle)} atualizados (+${added} / -${removed})`,
+    'car',
+    '#/inspecao',
+  );
+
+  return { vehicle: updatedVehicle, added, removed, renamed };
 }
 
 let initPromise: Promise<{ settings: AppSettings; vehicle: Vehicle }> | null = null;
@@ -315,6 +505,23 @@ async function ensureInitialDataUnlocked(): Promise<{ settings: AppSettings; veh
   if (settings.activeVehicleId !== vehicle.id) {
     settings = await saveSettings({ activeVehicleId: vehicle.id });
   }
+
+  // Preservação retroativa: vincula eventuais categorias ou itens legados sem vehicleId ao veículo padrão
+  const allCats = await getAll<InspectionCategory>('inspectionCategories');
+  const allItems = await getAll<InspectionItem>('inspectionItems');
+  const orphanCats = allCats.filter((c) => !c.vehicleId);
+  const orphanItems = allItems.filter((i) => !i.vehicleId);
+  if (orphanCats.length > 0 || orphanItems.length > 0) {
+    await atomic(['inspectionCategories', 'inspectionItems'], (os) => {
+      for (const c of orphanCats) {
+        os('inspectionCategories').put({ ...c, vehicleId: vehicle!.id });
+      }
+      for (const i of orphanItems) {
+        os('inspectionItems').put({ ...i, vehicleId: vehicle!.id });
+      }
+    });
+  }
+
   return { settings, vehicle };
 }
 

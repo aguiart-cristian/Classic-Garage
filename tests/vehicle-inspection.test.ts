@@ -174,8 +174,8 @@ describe('Sistema de inspeções, progresso e histórico', () => {
 
   it('mantém catálogo completo de 15 categorias e 203 itens específicos do Classic LS 2013 sem opção genérica residual', async () => {
     expect(INSPECTION_CATALOG.length).toBe(15);
-    expect(TOTAL_CATALOG_ITEMS).toBe(203);
-    expect(TOTAL_DIAGNOSTIC_ITEMS).toBe(203);
+    expect(TOTAL_CATALOG_ITEMS).toBe(209);
+    expect(TOTAL_DIAGNOSTIC_ITEMS).toBe(209);
 
     // Verifica que 100% dos itens das 15 categorias possuem diagnóstico técnico específico
     const missing: string[] = [];

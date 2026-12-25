@@ -664,6 +664,12 @@ export const DIAGNOSTICS_BY_CATEGORY: Record<string, Record<string, DiagnosticDe
       'encosto ausente',
       'revestimento rasgado',
     ),
+    'Rebatimento do banco traseiro': def(
+      'destrava, rebate e trava novamente com firmeza',
+      'trava emperrada ou dura para liberar',
+      'encosto não trava corretamente ao retornar',
+      'puxador ou alça de liberação quebrado',
+    ),
   },
 
   comandos: {
@@ -1172,6 +1178,12 @@ export const DIAGNOSTICS_BY_CATEGORY: Record<string, Record<string, DiagnosticDe
       'não trava uma das rodas traseiras',
       'cabo esticado ou enferrujado travando a roda após soltar',
     ),
+    ABS: def(
+      'sistema operacional sem luz de falha',
+      'luz do ABS acesa ou piscando no painel',
+      'sensor de roda com leitura intermitente ou falhando',
+      'acionamento prematuro ou pulsação irregular em baixa velocidade',
+    ),
     'Pedal do freio': def(
       'firme com curso curto e progressivo',
       'pedal borrachudo (ar no sistema)',
@@ -1304,6 +1316,30 @@ export const DIAGNOSTICS_BY_CATEGORY: Record<string, Record<string, DiagnosticDe
       'função um-toque ou subida no alarme inoperante',
       'lado do passageiro inoperante',
     ),
+    'Trava elétrica': def(
+      'travamento e destravamento simultâneo em todas as portas',
+      'uma ou mais portas não travam ou destravam',
+      'atuador fraco ou fazendo ruído anormal',
+      'acionamento intermitente por mau contato no chicote',
+    ),
+    Alarme: def(
+      'acionamento, sirene e bloqueio funcionando sem falhas',
+      'disparo falso ou sensor ultrassom desregulado',
+      'sirene muda ou muito baixa',
+      'drenando bateria com o carro parado',
+    ),
+    'Controles remotos': def(
+      'botões responsivos e bom alcance',
+      'bateria fraca ou alcance muito curto',
+      'carcaça quebrada ou botão sem clique',
+      'controle reserva ausente ou descodificado',
+    ),
+    'Carregador USB': def(
+      'alimentação estável e encaixe firme',
+      'mau contato soltando o cabo com vibração',
+      'carregamento muito lento ou intermitente',
+      'porta USB sem alimentação',
+    ),
     'Iluminação interna': def(
       'luz de teto e porta-malas (se equipada) acendendo bem',
       'iluminação fraca',
@@ -1421,9 +1457,13 @@ export const CUSTOM_ITEM_DIAGNOSTICS: DiagnosticDefinition = def(
   'componente danificado ou ausente',
 );
 
-/** Aliases de nomes presentes em bancos salvos antes da especificação do Classic LS 2013. */
+/** Aliases de nomes presentes entre catálogo mestre e variações filtradas por veículo. */
 const ITEM_NAME_ALIASES: Record<string, { categoryKey?: string; targetName: string }> = {
   [normalize('Botões dos vidros elétricos')]: {
+    categoryKey: 'vidros',
+    targetName: 'Botões dos vidros elétricos (dianteiros)',
+  },
+  [normalize('Botões dos vidros elétricos (traseiros)')]: {
     categoryKey: 'vidros',
     targetName: 'Botões dos vidros elétricos (dianteiros)',
   },
@@ -1431,7 +1471,15 @@ const ITEM_NAME_ALIASES: Record<string, { categoryKey?: string; targetName: stri
     categoryKey: 'vidros',
     targetName: 'Manivelas dos vidros manuais (traseiros)',
   },
+  [normalize('Manivelas dos vidros manuais (dianteiros)')]: {
+    categoryKey: 'vidros',
+    targetName: 'Manivelas dos vidros manuais (traseiros)',
+  },
   [normalize('Vidros elétricos')]: {
+    categoryKey: 'conforto',
+    targetName: 'Vidros elétricos (dianteiros)',
+  },
+  [normalize('Vidros elétricos (traseiros)')]: {
     categoryKey: 'conforto',
     targetName: 'Vidros elétricos (dianteiros)',
   },

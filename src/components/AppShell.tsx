@@ -1,7 +1,8 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { MOBILE_BAR_IDS, NAV_ITEMS, NAV_SECTIONS, type NavItem } from '../data/nav';
-import { saveSettings } from '../db/repo';
+import { saveSettings, selectActiveVehicle } from '../db/repo';
+import { formatVehicleTitle } from '../lib/catalog-filter';
 import { formatDate, formatKm } from '../lib/utils';
 import { useApp } from '../state/hooks';
 import type { AppSettings } from '../types';
@@ -33,7 +34,7 @@ export function AppShell({
   overdueRemindersCount = 0,
   children,
 }: AppShellProps) {
-  const { vehicle, settings, online } = useApp();
+  const { vehicle, vehicles, settings, online } = useApp();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   // Fecha o menu lateral móvel ao trocar de rota ou apertar Escape
@@ -50,7 +51,7 @@ export function AppShell({
     };
   }, []);
 
-  const vehicleName = `${vehicle.make} ${vehicle.model}`.trim() || 'Meu veículo';
+  const vehicleName = formatVehicleTitle(vehicle) || 'Meu veículo';
   const vehicleMeta = [
     vehicle.year ? String(vehicle.year) : '',
     vehicle.version || '',
@@ -112,6 +113,31 @@ export function AppShell({
           </div>
           <Icon name="right" size={16} class="muted" />
         </a>
+
+        {vehicles.length > 1 && (
+          <div class="sidebar-vehicle-switcher">
+            <label class="sr-only" htmlFor="sidebar-vehicle-select">
+              Trocar veículo ativo
+            </label>
+            <select
+              id="sidebar-vehicle-select"
+              class="sidebar-vehicle-select"
+              value={vehicle.id}
+              onChange={(e) => {
+                const nextId = (e.currentTarget as HTMLSelectElement).value;
+                if (nextId && nextId !== vehicle.id) {
+                  void selectActiveVehicle(nextId);
+                }
+              }}
+            >
+              {vehicles.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {formatVehicleTitle(v)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <nav class="sidebar-nav">
           {NAV_SECTIONS.map((sec) => {

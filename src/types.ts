@@ -32,9 +32,65 @@ export interface BaseRecord {
 
 export type ConditionLevel = '' | 'excelente' | 'bom' | 'regular' | 'ruim' | 'critico';
 export type ProjectPhase = '' | 'avaliacao' | 'restauracao' | 'manutencao' | 'personalizacao' | 'concluido' | 'pausado';
+export type VehicleTransmissionType = 'manual' | 'automatic';
+export type TimingSystemType = 'belt' | 'chain';
+
+export interface VehicleEquipmentFlags {
+  hasAC: boolean;
+  hasFrontPowerWindows: boolean;
+  hasRearPowerWindows: boolean;
+  hasPowerLocks: boolean;
+  hasRemoteControl: boolean;
+  hasAlarm: boolean;
+  hasABS: boolean;
+  hasUsbCharger: boolean;
+  hasFoldingRearSeat: boolean;
+  hasHubcaps: boolean;
+  hasSparkPlugWires: boolean;
+}
+
+/** Perfil técnico e de equipamentos usado para adaptar o checklist de inspeção a cada carro. */
+export interface VehicleProfile {
+  id: ID;
+  nickname?: string;
+  brand: string;
+  model: string;
+  version: string;
+  year: number | null;
+  engine: string;
+  fuel: string;
+  transmission: VehicleTransmissionType;
+  timingSystem: TimingSystemType;
+  equipment: VehicleEquipmentFlags;
+  summary?: string;
+  createdAt: ISODateTime;
+}
+
+export interface CarLookupResult {
+  brand: string;
+  model: string;
+  version: string;
+  year: number | null;
+  engine: string;
+  fuel: string;
+  transmission: VehicleTransmissionType;
+  timingSystem: TimingSystemType;
+  equipment: VehicleEquipmentFlags;
+  summary: string;
+}
+
+export interface CarLookupResponse {
+  fallbackManual: boolean;
+  reason?: string;
+  cached?: boolean;
+  source?: 'local-cache' | 'server-cache' | 'api' | 'manual';
+  data?: CarLookupResult;
+}
 
 export interface Vehicle {
   id: ID;
+  /** Apelido opcional dado pelo dono (ex.: "Classic do dia a dia"). */
+  nickname?: string;
   make: string;
   model: string;
   year: number | null;
@@ -43,6 +99,7 @@ export interface Vehicle {
   engine: string;
   fuel: string;
   transmission: string;
+  timingSystem?: TimingSystemType;
   color: string;
   plate: string;
   vin: string;
@@ -57,6 +114,12 @@ export interface Vehicle {
   equipment: string[];
   /** Equipamentos que o dono confirmou NÃO existir. */
   missingEquipment: string[];
+  /** Mapa booleano detalhado de equipamentos usados no filtro dinâmico do checklist. */
+  equipmentProfile?: VehicleEquipmentFlags;
+  /** Resumo informativo retornado na pesquisa técnica (se usado). */
+  lookupSummary?: string;
+  /** Indica se o perfil técnico/equipamentos já passou pela tela de confirmação. */
+  profileConfirmed?: boolean;
   mainPhotoId: ID | null;
   /** Campos confirmados pelo dono (versão, motor...), para a IA saber o que é fato. */
   confirmed: Record<string, boolean>;

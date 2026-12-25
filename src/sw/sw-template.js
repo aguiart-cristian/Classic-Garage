@@ -51,8 +51,9 @@ function shouldHandleRequest(request, scopeOrigin) {
   if (url.origin !== scopeOrigin) return false;
   // Nunca cacheia requisições com credenciais/chaves
   if (hasSensitiveHeaders(request)) return false;
-  // Nunca cacheia o próprio service worker
+  // Nunca cacheia o próprio service worker nem rotas serverless /api/*
   if (url.pathname.endsWith('/sw.js') || url.pathname === '/sw.js') return false;
+  if (url.pathname.startsWith('/api/')) return false;
   return true;
 }
 

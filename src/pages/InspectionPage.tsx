@@ -9,7 +9,13 @@ import {
   newInspectionItem,
   saveCategory,
   saveInspectionItem,
+  selectActiveVehicle,
 } from '../db/repo';
+import {
+  formatVehicleTitle,
+  summarizeVehicleProfileTags,
+  vehicleToProfile,
+} from '../lib/catalog-filter';
 import {
   classifyInspectionItem,
   computeCategoryProgress,
@@ -33,6 +39,7 @@ import type {
 } from '../types';
 import { Icon } from '../components/Icon';
 import { MediaAttachments } from '../components/MediaAttachments';
+import { VehicleWizardModal, type VehicleWizardResult } from '../components/VehicleWizardModal';
 import {
   Alert,
   Badge,
@@ -275,11 +282,45 @@ function InspectionOverview({
   mediaCountByItem: Map<string, number>;
   initialGroup?: AreaGroup | '';
 }) {
-  const { vehicle } = useApp();
+  const { vehicle, vehicles } = useApp();
   const [query, setQuery] = useState('');
   const [healthFilter, setHealthFilter] = useState<InspectionHealthFilter>('');
   const [priorityFilter, setPriorityFilter] = useState<Priority | ''>('');
   const [groupFilter, setGroupFilter] = useState<AreaGroup | ''>(initialGroup);
+
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardMode, setWizardMode] = useState<'create' | 'edit'>('create');
+  const [vehicleFeedback, setVehicleFeedback] = useState<string | null>(null);
+  const [switchingVehicleId, setSwitchingVehicleId] = useState<string | null>(null);
+
+  const activeProfileTags = useMemo(
+    () => summarizeVehicleProfileTags(vehicleToProfile(vehicle)),
+    [vehicle],
+  );
+
+  async function handleSelectVehicle(id: string) {
+    if (id === vehicle.id || switchingVehicleId) return;
+    setSwitchingVehicleId(id);
+    setVehicleFeedback(null);
+    try {
+      await selectActiveVehicle(id);
+    } finally {
+      setSwitchingVehicleId(null);
+    }
+  }
+
+  function handleWizardSaved(result: VehicleWizardResult) {
+    const title = formatVehicleTitle(result.vehicle);
+    if (result.mode === 'create') {
+      setVehicleFeedback(
+        `${title} adicionado à garagem com ${result.itemCount} itens de inspeção adaptados.`,
+      );
+    } else {
+      setVehicleFeedback(
+        `Ficha de ${title} atualizada (${result.added ?? 0} item(ns) incluído(s), ${result.removed ?? 0} removido(s)).`,
+      );
+    }
+  }
 
   useEffect(() => {
     setGroupFilter(initialGroup);
@@ -346,13 +387,99 @@ function InspectionOverview({
       <PageHeader
         icon="checkCircle"
         title="Inspeções"
-        subtitle="Diagnóstico técnico específico por componente. Abrir um item nunca altera sua avaliação automaticamente."
+        subtitle="Diagnóstico técnico adaptado aos equipamentos reais do veículo selecionado."
         actions={
-          <Button variant="secondary" size="sm" icon="plus" onClick={() => setNewCatOpen(true)}>
-            Nova categoria
-          </Button>
+          <div class="row-wrap">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="plus"
+              onClick={() => setNewCatOpen(true)}
+            >
+              Nova categoria
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              icon="car"
+              onClick={() => {
+                setWizardMode('create');
+                setWizardOpen(true);
+              }}
+            >
+              + Adicionar carro
+            </Button>
+          </div>
         }
       />
+
+      {vehicleFeedback && (
+        <div class="mb">
+          <Alert
+            tone="success"
+            title="Garagem atualizada"
+            action={
+              <Button variant="ghost" size="sm" icon="x" onClick={() => setVehicleFeedback(null)}>
+                Fechar
+              </Button>
+            }
+          >
+            {vehicleFeedback}
+          </Alert>
+        </div>
+      )}
+
+      {/* Barra de seleção e perfil do veículo ativo */}
+      <Card class="mb veh-garage-card">
+        <div class="veh-garage-bar">
+          <div class="veh-garage-left">
+            <div class="veh-garage-label">
+              <Icon name="car" size={14} />
+              <span>{vehicles.length > 1 ? `Veículos na garagem (${vehicles.length})` : 'Veículo em inspeção'}</span>
+            </div>
+            <div class="veh-switcher-pills" role="group" aria-label="Selecionar veículo para inspeção">
+              {vehicles.map((v) => {
+                const active = v.id === vehicle.id;
+                const label = formatVehicleTitle(v);
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    class={`veh-pill ${active ? 'is-active' : ''}`}
+                    aria-pressed={active}
+                    disabled={switchingVehicleId === v.id}
+                    onClick={() => void handleSelectVehicle(v.id)}
+                  >
+                    <Icon name={active ? 'checkCircle' : 'car'} size={13} />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div class="veh-profile-tags" aria-label="Resumo técnico do veículo ativo">
+              {activeProfileTags.map((tag) => (
+                <span key={tag} class="veh-profile-tag">
+                  {tag}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div class="veh-garage-actions">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="gear"
+              onClick={() => {
+                setWizardMode('edit');
+                setWizardOpen(true);
+              }}
+            >
+              Ajustar equipamentos
+            </Button>
+          </div>
+        </div>
+      </Card>
 
       {/* Resumo geral */}
       <Card class="mb">
@@ -566,6 +693,13 @@ function InspectionOverview({
           </Field>
         </div>
       </Modal>
+      <VehicleWizardModal
+        open={wizardOpen}
+        mode={wizardMode}
+        initialVehicle={wizardMode === 'edit' ? vehicle : undefined}
+        onClose={() => setWizardOpen(false)}
+        onSaved={handleWizardSaved}
+      />
     </>
   );
 }
