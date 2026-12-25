@@ -2,8 +2,9 @@
  * Cliente de pesquisa de ficha técnica com cache local (localStorage + memória).
  * Chama POST /api/car-lookup (Vercel Function) e faz fallback seguro para preenchimento manual
  * quando offline, sem chave configurada ou fora da Vercel.
+ * Nunca armazena erros ou respostas `fallbackManual: true` no cache.
  */
-import type { CarLookupResponse, CarLookupResult } from '../types';
+import type { CarLookupResponse, CarLookupResult, VehicleEquipmentFlags } from '../types';
 
 const STORAGE_KEY = 'classic-garage:car-lookup-cache:v1';
 const CACHE_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 dias
@@ -24,6 +25,35 @@ export function normalizeCarQuery(query: string): string {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function isValidCarLookupResult(data: unknown): data is CarLookupResult {
+  if (!data || typeof data !== 'object') return false;
+  const d = data as Partial<CarLookupResult>;
+  return Boolean(
+    typeof d.brand === 'string' &&
+      d.brand.trim() &&
+      typeof d.model === 'string' &&
+      d.model.trim() &&
+      d.equipment &&
+      typeof d.equipment === 'object',
+  );
+}
+
+function normalizeEquipmentFlags(raw: Partial<VehicleEquipmentFlags>): VehicleEquipmentFlags {
+  return {
+    hasAC: Boolean(raw.hasAC),
+    hasFrontPowerWindows: Boolean(raw.hasFrontPowerWindows),
+    hasRearPowerWindows: Boolean(raw.hasRearPowerWindows),
+    hasPowerLocks: Boolean(raw.hasPowerLocks),
+    hasRemoteControl: Boolean(raw.hasRemoteControl),
+    hasAlarm: Boolean(raw.hasAlarm),
+    hasABS: Boolean(raw.hasABS),
+    hasUsbCharger: Boolean(raw.hasUsbCharger),
+    hasFoldingRearSeat: Boolean(raw.hasFoldingRearSeat),
+    hasHubcaps: Boolean(raw.hasHubcaps),
+    hasSparkPlugWires: raw.hasSparkPlugWires !== undefined ? Boolean(raw.hasSparkPlugWires) : true,
+  };
 }
 
 function readLocalStorageMap(): Record<string, LocalCacheEntry> {
@@ -53,14 +83,14 @@ export function getCachedCarLookup(query: string, now = Date.now()): CarLookupRe
 
   const mem = memoryCache.get(key);
   if (mem) {
-    if (now - mem.savedAt <= CACHE_TTL_MS) return mem.data;
+    if (now - mem.savedAt <= CACHE_TTL_MS && isValidCarLookupResult(mem.data)) return mem.data;
     memoryCache.delete(key);
   }
 
   const stored = readLocalStorageMap();
   const entry = stored[key];
   if (!entry) return null;
-  if (now - entry.savedAt > CACHE_TTL_MS) {
+  if (now - entry.savedAt > CACHE_TTL_MS || !isValidCarLookupResult(entry.data)) {
     delete stored[key];
     writeLocalStorageMap(stored);
     return null;
@@ -71,7 +101,7 @@ export function getCachedCarLookup(query: string, now = Date.now()): CarLookupRe
 
 export function setCachedCarLookup(query: string, data: CarLookupResult, now = Date.now()): void {
   const key = normalizeCarQuery(query);
-  if (!key) return;
+  if (!key || !isValidCarLookupResult(data)) return;
   const entry: LocalCacheEntry = { data, savedAt: now };
   memoryCache.set(key, entry);
 
@@ -98,9 +128,10 @@ export function clearCarLookupCache(): void {
 
 /**
  * Pesquisa a ficha técnica provável de um veículo.
- * 1) Reaproveita cache local se já consultado.
+ * 1) Reaproveita cache local se já consultado com sucesso.
  * 2) Consulta `POST /api/car-lookup` (Vercel).
- * 3) Em qualquer indisponibilidade, devolve `{ fallbackManual: true, reason }` sem lançar exceção.
+ * 3) Em qualquer indisponibilidade, devolve `{ fallbackManual: true, reason, httpStatus }`
+ *    sem lançar exceção e sem gravar no cache.
  */
 export async function lookupCarSpec(
   query: string,
@@ -152,8 +183,11 @@ export async function lookupCarSpec(
       return {
         fallbackManual: true,
         source: 'manual',
+        httpStatus: res.status,
         reason:
-          'A rota /api/car-lookup não está ativa neste ambiente local (funciona no deploy da Vercel). Preencha manualmente ou teste com vercel dev.',
+          res.status === 404
+            ? 'A rota /api/car-lookup retornou HTTP 404 (não disponível no servidor estático local; funciona no deploy da Vercel ou com "vercel dev"). Preencha os dados manualmente.'
+            : `A rota /api/car-lookup respondeu HTTP ${res.status} fora do formato JSON esperado. Preencha os dados manualmente.`,
       };
     }
 
@@ -161,29 +195,40 @@ export async function lookupCarSpec(
       fallbackManual?: boolean;
       reason?: string;
       cached?: boolean;
+      httpStatus?: number;
     };
 
-    if (body.fallbackManual || !body.brand || !body.model || !body.equipment) {
+    if (!res.ok || body.fallbackManual || !body.brand || !body.model || !body.equipment) {
+      const status = body.httpStatus ?? (!res.ok ? res.status : undefined);
+      const defaultReason = status
+        ? `A pesquisa automática retornou HTTP ${status}. Preencha os dados manualmente.`
+        : 'Não foi possível completar a pesquisa automática agora. Preencha os dados manualmente.';
       return {
         fallbackManual: true,
         source: 'manual',
-        reason:
-          body.reason ||
-          'Não foi possível completar a pesquisa automática agora. Você pode preencher os dados manualmente.',
+        httpStatus: status,
+        reason: body.reason || defaultReason,
       };
     }
 
+    const yearParsed =
+      typeof body.year === 'number'
+        ? body.year
+        : typeof body.year === 'string' && String(body.year).trim()
+          ? Number.parseInt(String(body.year).trim(), 10)
+          : null;
+
     const result: CarLookupResult = {
-      brand: body.brand,
-      model: body.model,
-      version: body.version || '',
-      year: typeof body.year === 'number' ? body.year : null,
-      engine: body.engine || '',
-      fuel: body.fuel || '',
+      brand: body.brand.trim(),
+      model: body.model.trim(),
+      version: (body.version || '').trim(),
+      year: yearParsed !== null && Number.isInteger(yearParsed) ? yearParsed : null,
+      engine: (body.engine || '').trim(),
+      fuel: (body.fuel || '').trim(),
       transmission: body.transmission === 'automatic' ? 'automatic' : 'manual',
       timingSystem: body.timingSystem === 'chain' ? 'chain' : 'belt',
-      equipment: body.equipment,
-      summary: body.summary || '',
+      equipment: normalizeEquipmentFlags(body.equipment),
+      summary: (body.summary || '').trim(),
     };
 
     setCachedCarLookup(normalized, result);
@@ -193,12 +238,17 @@ export async function lookupCarSpec(
       source: body.cached ? 'server-cache' : 'api',
       data: result,
     };
-  } catch {
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
     return {
       fallbackManual: true,
       source: 'manual',
-      reason:
-        'Sem conexão com o serviço de pesquisa automática. Continue preenchendo os dados manualmente.',
+      reason: isOffline
+        ? 'Sem conexão com a internet no momento. Preencha os dados manualmente — o app funciona 100% offline.'
+        : isAbort
+          ? 'A consulta automática excedeu o tempo limite (15s). Tente novamente ou preencha manualmente.'
+          : 'Não foi possível conectar à rota /api/car-lookup. Continue preenchendo os dados manualmente.',
     };
   } finally {
     clearTimeout(timer);

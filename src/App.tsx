@@ -3,7 +3,8 @@ import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { PlaceholderPage, type PlaceholderSpec } from './components/PlaceholderPage';
-import { EmptyState, ErrorState, LoadingState } from './components/ui';
+import { FirstVehicleWelcome } from './components/VehicleWizardModal';
+import { Alert, Button, EmptyState, ErrorState, LoadingState } from './components/ui';
 import { findNavByPath } from './data/nav';
 import { ensureInitialData, getSettings, listVehicles } from './db/repo';
 import { computeDashboardMetrics } from './lib/dashboard';
@@ -20,7 +21,7 @@ import { ProjectPage } from './pages/ProjectPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { VehiclePage } from './pages/VehiclePage';
-import { AppContext, useApp, useCollection, useLive, useOnline, useRoute } from './state/hooks';
+import { AppContext, navigate, useApp, useCollection, useLive, useOnline, useRoute } from './state/hooks';
 import type {
   AIAnalysis,
   AppSettings,
@@ -260,6 +261,37 @@ function Workspace() {
 import { newVehicle } from './db/repo';
 import { useRef } from 'preact/hooks';
 
+function EmptyGarageView() {
+  const route = useRoute();
+  if (route.path === '/configuracoes') {
+    return (
+      <AppShell
+        activeNav={findNavByPath('/configuracoes')}
+        pageTitle="Configurações"
+        pageSubtitle="Restaurar backup ou ajustar preferências"
+      >
+        <div class="mb">
+          <Alert
+            tone="info"
+            title="Nenhum veículo cadastrado ainda"
+            action={
+              <Button variant="primary" size="sm" icon="car" onClick={() => navigate('/')}>
+                Cadastrar meu carro
+              </Button>
+            }
+          >
+            Você pode importar um backup anterior abaixo ou voltar para cadastrar o seu primeiro carro.
+          </Alert>
+        </div>
+        <ErrorBoundary>
+          <SettingsPage />
+        </ErrorBoundary>
+      </AppShell>
+    );
+  }
+  return <FirstVehicleWelcome onRestoreBackupClick={() => navigate('/configuracoes')} />;
+}
+
 export function App() {
   const online = useOnline();
   const initializedRef = useRef(false);
@@ -317,12 +349,10 @@ export function App() {
   }
 
   if (!data.vehicle) {
-    const emptyVehicle = newVehicle({ make: 'Garagem', model: 'vazia', year: null });
+    const emptyVehicle = newVehicle({ make: '', model: '', year: null });
     return (
       <AppContext.Provider value={{ settings: data.settings, vehicle: emptyVehicle, vehicles: [], online }}>
-        <AppShell activeNav={findNavByPath('/veiculo')} pageTitle="Meu veículo" pageSubtitle="Nenhum veículo cadastrado">
-          <VehiclePage emptyGarage />
-        </AppShell>
+        <EmptyGarageView />
       </AppContext.Provider>
     );
   }

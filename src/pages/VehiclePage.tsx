@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { CONDITION, EQUIPMENT, PROJECT_PHASE } from '../data/options';
 import {
   createVehicle,
-  deleteVehicleCascade,
+  deleteVehicle,
   logActivity,
   saveSettings,
   saveVehicle,
@@ -302,7 +302,7 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
   async function handleDeleteVehicle() {
     setDeleting(true);
     try {
-      await deleteVehicleCascade(vehicle.id);
+      await deleteVehicle(vehicle.id);
       setDeleteOpen(false);
     } catch (err) {
       setFeedback({ tone: 'danger', text: (err as Error).message || 'Falha ao excluir veículo.' });

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { INSPECTION_CATALOG, TOTAL_CATALOG_ITEMS } from '../data/inspectionCatalog';
-import { createVehicleFromProfile, updateVehicleProfile } from '../db/repo';
+import { createVehicleFromProfile, deleteVehicle, updateVehicleProfile } from '../db/repo';
 import {
   DEFAULT_MANUAL_EQUIPMENT,
   VEHICLE_EQUIPMENT_OPTIONS,
   countCatalogItems,
   filterCatalogForVehicle,
+  formatVehicleTitle,
   vehicleToProfile,
 } from '../lib/catalog-filter';
 import { lookupCarSpec } from '../services/carLookup';
@@ -18,7 +19,7 @@ import type {
   VehicleTransmissionType,
 } from '../types';
 import { Icon } from './Icon';
-import { Alert, Badge, Button, Field, Modal, Select, TextInput } from './ui';
+import { Alert, Badge, Button, Card, ConfirmDialog, Field, Modal, Select, TextInput } from './ui';
 
 export interface VehicleWizardResult {
   vehicle: Vehicle;
@@ -34,6 +35,7 @@ export interface VehicleWizardModalProps {
   initialVehicle?: Vehicle;
   onClose: () => void;
   onSaved?: (result: VehicleWizardResult) => void;
+  onDeleted?: (info: { deletedTitle: string; remainingCount: number }) => void;
 }
 
 interface DraftProfileState {
@@ -133,27 +135,23 @@ function draftFromManualQuery(rawQuery: string): DraftProfileState {
 
   let remaining = text;
 
-  // Ano (4 dígitos entre 1950 e 2035)
   const yearMatch = remaining.match(/\b(19[5-9]\d|20[0-3]\d)\b/);
   if (yearMatch) {
     base.year = yearMatch[1];
     remaining = remaining.replace(yearMatch[0], ' ');
   }
 
-  // Câmbio automático mencionado explicitamente
   if (/\b(autom[aá]tic[oa]|cvt|tiptronic|dsg|at\d?)\b/i.test(remaining)) {
     base.transmission = 'automatic';
     remaining = remaining.replace(/\b(autom[aá]tic[oa]|cvt|tiptronic|dsg|at\d?)\b/gi, ' ');
   }
 
-  // Motor (ex.: 1.0, 1.6 8V, 2.0 Turbo)
   const engineMatch = remaining.match(/\b([1-6]\.\d(?:\s*(?:8v|16v|turbo|tsi|tfsi|flex|vhc-?e|mpfi|vvt-?i))?)\b/i);
   if (engineMatch) {
     base.engine = engineMatch[1].trim();
     remaining = remaining.replace(engineMatch[0], ' ');
   }
 
-  // Marca explícita ou inferida pelo nome do modelo
   for (const b of KNOWN_BRANDS) {
     if (b.pattern.test(remaining)) {
       base.brand = b.name;
@@ -194,13 +192,34 @@ function describeWindowSetup(eq: VehicleEquipmentFlags): string {
   return 'Vidros manuais nas 4 portas (oculta botões e motores de vidro elétrico).';
 }
 
-export function VehicleWizardModal({
-  open,
+function formatFallbackNotice(reason?: string, httpStatus?: number): string {
+  const base =
+    reason ||
+    'Não foi possível consultar a ficha técnica automaticamente. Você pode preencher e confirmar os dados manualmente.';
+  if (httpStatus && !base.includes(String(httpStatus))) {
+    return `${base} (HTTP ${httpStatus})`;
+  }
+  return base;
+}
+
+interface WizardControllerProps {
+  resetKey: string | number;
+  mode: 'create' | 'edit';
+  initialVehicle?: Vehicle;
+  isOnboarding?: boolean;
+  onClose?: () => void;
+  onSaved?: (result: VehicleWizardResult) => void;
+  onDeleted?: (info: { deletedTitle: string; remainingCount: number }) => void;
+}
+
+function useVehicleWizard({
+  resetKey,
   mode,
   initialVehicle,
   onClose,
   onSaved,
-}: VehicleWizardModalProps) {
+  onDeleted,
+}: WizardControllerProps) {
   const [step, setStep] = useState<'search' | 'confirm'>(mode === 'edit' ? 'confirm' : 'search');
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
@@ -211,14 +230,16 @@ export function VehicleWizardModal({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
-  // Reinicia o estado sempre que o modal abre
   useEffect(() => {
-    if (!open) return;
     setError(null);
     setLookupNotice(null);
     setSearching(false);
     setSaving(false);
+    setDeleteOpen(false);
+    setDeleting(false);
     if (mode === 'edit' && initialVehicle) {
       setStep('confirm');
       setLookupSource('manual');
@@ -229,7 +250,7 @@ export function VehicleWizardModal({
       setLookupSource('manual');
       setDraft(emptyDraft());
     }
-  }, [open, mode, initialVehicle]);
+  }, [resetKey, mode, initialVehicle?.id]);
 
   const previewProfile: VehicleProfile = useMemo(() => {
     const parsedYear = Number.parseInt(draft.year, 10);
@@ -270,13 +291,15 @@ export function VehicleWizardModal({
     }));
   }
 
-  async function handleSearch(overrideQuery?: string) {
+  /** Pesquisa a partir da Etapa 1 (texto livre) */
+  async function handleSearchFromStep1(overrideQuery?: string) {
     const q = (overrideQuery ?? searchQuery).trim();
     if (q.length < 2) {
       setError('Digite pelo menos o modelo e o ano (ex.: Classic LS 2013 ou Gol G5 1.6 2011).');
       return;
     }
     setError(null);
+    setLookupNotice(null);
     setSearching(true);
     try {
       const result = await lookupCarSpec(q);
@@ -301,10 +324,53 @@ export function VehicleWizardModal({
       } else {
         setDraft(draftFromManualQuery(q));
         setLookupSource('manual');
-        setLookupNotice(
-          result.reason || 'Não foi possível consultar a ficha automaticamente. Preencha e confirme os dados manualmente.',
-        );
+        setLookupNotice(formatFallbackNotice(result.reason, result.httpStatus));
         setStep('confirm');
+      }
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  /** Pesquisa a partir da Etapa 2 usando Marca, Modelo, Versão e Ano preenchidos */
+  async function handleLookupFromStep2() {
+    const queryParts = [
+      draft.brand.trim(),
+      draft.model.trim(),
+      draft.version.trim(),
+      draft.year.trim(),
+    ].filter(Boolean);
+    const composed = queryParts.join(' ');
+    if (composed.length < 2) {
+      setError('Informe ao menos a marca e o modelo (e o ano, se souber) para buscar a ficha técnica com IA.');
+      return;
+    }
+
+    setError(null);
+    setLookupNotice(null);
+    setSearching(true);
+    try {
+      const result = await lookupCarSpec(composed);
+      if (!result.fallbackManual && result.data) {
+        const d = result.data;
+        setDraft((prev) => ({
+          ...prev,
+          brand: d.brand || prev.brand,
+          model: d.model || prev.model,
+          version: d.version || prev.version,
+          year: d.year ? String(d.year) : prev.year,
+          engine: d.engine || prev.engine,
+          fuel: d.fuel || prev.fuel,
+          transmission: d.transmission,
+          timingSystem: d.timingSystem,
+          equipment: { ...d.equipment },
+          summary: d.summary,
+        }));
+        setLookupSource(result.source === 'local-cache' ? 'local-cache' : result.cached ? 'server-cache' : 'api');
+        setLookupNotice(null);
+      } else {
+        setLookupSource('manual');
+        setLookupNotice(formatFallbackNotice(result.reason, result.httpStatus));
       }
     } finally {
       setSearching(false);
@@ -363,7 +429,7 @@ export function VehicleWizardModal({
           added: res.added,
           removed: res.removed,
         });
-        onClose();
+        onClose?.();
       } else {
         const created = await createVehicleFromProfile(payload);
         onSaved?.({
@@ -371,7 +437,7 @@ export function VehicleWizardModal({
           mode: 'create',
           itemCount: previewItemCount,
         });
-        onClose();
+        onClose?.();
         navigate('/inspecao');
       }
     } catch (err) {
@@ -381,111 +447,101 @@ export function VehicleWizardModal({
     }
   }
 
-  const modalTitle =
-    step === 'search'
-      ? 'Adicionar carro à garagem'
-      : mode === 'edit'
-        ? 'Ajustar ficha e equipamentos'
-        : 'Confirmar ficha e equipamentos';
+  async function handleConfirmDelete() {
+    if (!initialVehicle) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      const deletedTitle = formatVehicleTitle(initialVehicle);
+      const res = await deleteVehicle(initialVehicle.id);
+      setDeleteOpen(false);
+      onDeleted?.({ deletedTitle, remainingCount: res.remainingCount });
+      onClose?.();
+    } catch (err) {
+      setError((err as Error).message || 'Não foi possível excluir o veículo.');
+      setDeleteOpen(false);
+    } finally {
+      setDeleting(false);
+    }
+  }
 
-  const modalSubtitle =
-    step === 'search'
-      ? 'Digite o modelo para buscar a ficha provável ou preencha manualmente.'
-      : 'Confira o que o seu exemplar realmente tem. O checklist de inspeção se adapta automaticamente.';
+  const canLookupFromStep2 = Boolean(draft.brand.trim() || draft.model.trim());
 
+  return {
+    step,
+    setStep,
+    searchQuery,
+    setSearchQuery,
+    searching,
+    lookupSource,
+    lookupNotice,
+    draft,
+    setDraft,
+    saving,
+    error,
+    setError,
+    deleteOpen,
+    setDeleteOpen,
+    deleting,
+    previewItemCount,
+    selectedEquipmentCount,
+    canLookupFromStep2,
+    toggleEquipment,
+    handleSearchFromStep1,
+    handleLookupFromStep2,
+    handleOpenManual,
+    handleConfirmSave,
+    handleConfirmDelete,
+  };
+}
+
+function WizardStepBody({
+  w,
+  mode,
+  isOnboarding = false,
+}: {
+  w: ReturnType<typeof useVehicleWizard>;
+  mode: 'create' | 'edit';
+  isOnboarding?: boolean;
+}) {
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={modalTitle}
-      subtitle={modalSubtitle}
-      size={step === 'search' ? 'md' : 'lg'}
-      footer={
-        step === 'search' ? (
-          <>
-            <Button variant="secondary" onClick={onClose} disabled={searching}>
-              Cancelar
-            </Button>
-            <Button variant="secondary" icon="edit" onClick={handleOpenManual} disabled={searching}>
-              Preencher manualmente
-            </Button>
-            <Button
-              variant="primary"
-              icon="search"
-              onClick={() => handleSearch()}
-              disabled={searching}
-            >
-              {searching ? 'Pesquisando ficha…' : 'Pesquisar ficha técnica'}
-            </Button>
-          </>
-        ) : (
-          <div class="wizard-footer-row">
-            <div class="wizard-footer-left">
-              {mode === 'create' && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  icon="left"
-                  onClick={() => {
-                    setError(null);
-                    setStep('search');
-                  }}
-                  disabled={saving}
-                >
-                  Voltar à busca
-                </Button>
-              )}
-            </div>
-            <div class="wizard-footer-right">
-              <Button variant="secondary" onClick={onClose} disabled={saving}>
-                Cancelar
-              </Button>
-              <Button
-                variant="primary"
-                icon="checkCircle"
-                onClick={handleConfirmSave}
-                disabled={saving}
-              >
-                {saving
-                  ? 'Salvando…'
-                  : mode === 'edit'
-                    ? 'Salvar e atualizar checklist'
-                    : 'Confirmar e abrir inspeção'}
-              </Button>
-            </div>
-          </div>
-        )
-      }
-    >
-      {error && (
+    <>
+      {w.error && (
         <div class="mb">
           <Alert tone="danger" title="Verifique os dados">
-            {error}
+            {w.error}
           </Alert>
         </div>
       )}
 
-      {step === 'search' ? (
+      {w.step === 'search' ? (
         <form
           class="wizard-search-step"
           onSubmit={(e) => {
             e.preventDefault();
-            void handleSearch();
+            void w.handleSearchFromStep1();
           }}
         >
           <Field
-            label="Qual carro você quer adicionar?"
-            htmlFor="car-lookup-query"
+            label={isOnboarding ? 'Qual é o seu carro?' : 'Qual carro você quer adicionar?'}
+            htmlFor={isOnboarding ? 'onboarding-car-query' : 'car-lookup-query'}
             hint="Digite marca, modelo, versão e ano em texto livre. Não usamos Tabela FIPE."
           >
             <TextInput
-              id="car-lookup-query"
-              value={searchQuery}
-              onInput={setSearchQuery}
+              id={isOnboarding ? 'onboarding-car-query' : 'car-lookup-query'}
+              value={w.searchQuery}
+              onInput={w.setSearchQuery}
               placeholder="Ex.: Gol G5 1.6 Power 2011, Corolla XEi 2015, Classic LS 2013…"
-              disabled={searching}
+              disabled={w.searching}
             />
           </Field>
+
+          {w.searching && (
+            <div class="wizard-loading-strip" role="status" aria-live="polite">
+              <span class="spinner" aria-hidden="true" />
+              <span>Consultando ficha técnica e equipamentos prováveis com IA…</span>
+            </div>
+          )}
 
           <div class="wizard-examples">
             <span class="wizard-examples-label">Exemplos rápidos:</span>
@@ -495,10 +551,10 @@ export function VehicleWizardModal({
                   key={example}
                   type="button"
                   class="chip"
-                  disabled={searching}
+                  disabled={w.searching}
                   onClick={() => {
-                    setSearchQuery(example);
-                    setError(null);
+                    w.setSearchQuery(example);
+                    w.setError(null);
                   }}
                 >
                   {example}
@@ -509,42 +565,62 @@ export function VehicleWizardModal({
 
           <Alert tone="info" title="Como funciona">
             A pesquisa sugere os dados técnicos e equipamentos prováveis da versão consultada e salva em cache local
-            para evitar novas chamadas. Na próxima etapa você confirma ou ajusta cada item antes de gerar a inspeção.
+            para economizar consultas. Na próxima etapa você confirma ou ajusta cada item antes de gerar a inspeção.
           </Alert>
         </form>
       ) : (
         <div class="wizard-confirm-step">
-          {lookupNotice && (
+          {w.searching && (
+            <div class="wizard-loading-strip mb" role="status" aria-live="polite">
+              <span class="spinner" aria-hidden="true" />
+              <span>Buscando ficha técnica com IA para preencher os dados automaticamente…</span>
+            </div>
+          )}
+
+          {w.lookupNotice && !w.searching && (
             <div class="mb">
-              <Alert tone="warning" title="Preenchimento manual ativado">
-                {lookupNotice}
+              <Alert tone="warning" title="Modo manual — detalhe da pesquisa automática">
+                {w.lookupNotice}
               </Alert>
             </div>
           )}
 
-          {draft.summary && lookupSource !== 'manual' && (
+          {w.draft.summary && w.lookupSource !== 'manual' && !w.searching && (
             <div class="mb">
               <Alert
                 tone="info"
                 title={
-                  lookupSource === 'local-cache'
+                  w.lookupSource === 'local-cache'
                     ? 'Ficha recuperada do cache local'
-                    : lookupSource === 'server-cache'
+                    : w.lookupSource === 'server-cache'
                       ? 'Ficha encontrada no cache da pesquisa'
-                      : 'Ficha sugerida pela pesquisa automática'
+                      : 'Ficha preenchida pela pesquisa automática'
                 }
               >
-                {draft.summary}
+                {w.draft.summary}
               </Alert>
             </div>
           )}
 
           <div class="wizard-section-head">
-            <h3 class="wizard-section-title">Dados técnicos do veículo</h3>
-            <Badge tone="muted">
-              {draft.transmission === 'automatic' ? 'Automático' : 'Manual'} ·{' '}
-              {draft.timingSystem === 'chain' ? 'Corrente' : 'Correia dentada'}
-            </Badge>
+            <div>
+              <h3 class="wizard-section-title">Dados técnicos do veículo</h3>
+              <p class="wizard-section-hint">
+                Preencha marca, modelo e ano e clique para puxar o restante automaticamente, ou ajuste manualmente.
+              </p>
+            </div>
+            <div class="row-wrap">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="sparkle"
+                loading={w.searching}
+                disabled={w.saving || !w.canLookupFromStep2}
+                onClick={() => void w.handleLookupFromStep2()}
+              >
+                {w.searching ? 'Buscando com IA…' : 'Buscar ficha técnica com IA'}
+              </Button>
+            </div>
           </div>
 
           <div class="form-grid mb">
@@ -552,8 +628,9 @@ export function VehicleWizardModal({
               <TextInput
                 id="wiz-brand"
                 required
-                value={draft.brand}
-                onInput={(v) => setDraft((p) => ({ ...p, brand: v }))}
+                disabled={w.searching}
+                value={w.draft.brand}
+                onInput={(v) => w.setDraft((p) => ({ ...p, brand: v }))}
                 placeholder="Ex.: Chevrolet, Volkswagen, Toyota"
               />
             </Field>
@@ -561,16 +638,18 @@ export function VehicleWizardModal({
               <TextInput
                 id="wiz-model"
                 required
-                value={draft.model}
-                onInput={(v) => setDraft((p) => ({ ...p, model: v }))}
+                disabled={w.searching}
+                value={w.draft.model}
+                onInput={(v) => w.setDraft((p) => ({ ...p, model: v }))}
                 placeholder="Ex.: Classic, Gol, Corolla"
               />
             </Field>
             <Field label="Versão" htmlFor="wiz-version">
               <TextInput
                 id="wiz-version"
-                value={draft.version}
-                onInput={(v) => setDraft((p) => ({ ...p, version: v }))}
+                disabled={w.searching}
+                value={w.draft.version}
+                onInput={(v) => w.setDraft((p) => ({ ...p, version: v }))}
                 placeholder="Ex.: LS, G5 Power, XEi"
               />
             </Field>
@@ -578,32 +657,36 @@ export function VehicleWizardModal({
               <TextInput
                 id="wiz-year"
                 inputMode="numeric"
-                value={draft.year}
-                onInput={(v) => setDraft((p) => ({ ...p, year: v.replace(/[^\d]/g, '').slice(0, 4) }))}
+                disabled={w.searching}
+                value={w.draft.year}
+                onInput={(v) => w.setDraft((p) => ({ ...p, year: v.replace(/[^\d]/g, '').slice(0, 4) }))}
                 placeholder="Ex.: 2013"
               />
             </Field>
             <Field label="Motor" htmlFor="wiz-engine">
               <TextInput
                 id="wiz-engine"
-                value={draft.engine}
-                onInput={(v) => setDraft((p) => ({ ...p, engine: v }))}
+                disabled={w.searching}
+                value={w.draft.engine}
+                onInput={(v) => w.setDraft((p) => ({ ...p, engine: v }))}
                 placeholder="Ex.: 1.0 VHC-E, 1.6 8V, 2.0 16V"
               />
             </Field>
             <Field label="Combustível" htmlFor="wiz-fuel">
               <TextInput
                 id="wiz-fuel"
-                value={draft.fuel}
-                onInput={(v) => setDraft((p) => ({ ...p, fuel: v }))}
+                disabled={w.searching}
+                value={w.draft.fuel}
+                onInput={(v) => w.setDraft((p) => ({ ...p, fuel: v }))}
                 placeholder="Ex.: Flex, Gasolina, Diesel"
               />
             </Field>
             <Field label="Câmbio" htmlFor="wiz-transmission">
               <Select<VehicleTransmissionType>
                 id="wiz-transmission"
-                value={draft.transmission}
-                onChange={(v) => setDraft((p) => ({ ...p, transmission: v || 'manual' }))}
+                disabled={w.searching}
+                value={w.draft.transmission}
+                onChange={(v) => w.setDraft((p) => ({ ...p, transmission: v || 'manual' }))}
                 options={[
                   { value: 'manual', label: 'Manual (com pedal de embreagem)' },
                   { value: 'automatic', label: 'Automático / CVT (oculta embreagem)' },
@@ -613,8 +696,9 @@ export function VehicleWizardModal({
             <Field label="Sincronismo do motor" htmlFor="wiz-timing">
               <Select<TimingSystemType>
                 id="wiz-timing"
-                value={draft.timingSystem}
-                onChange={(v) => setDraft((p) => ({ ...p, timingSystem: v || 'belt' }))}
+                disabled={w.searching}
+                value={w.draft.timingSystem}
+                onChange={(v) => w.setDraft((p) => ({ ...p, timingSystem: v || 'belt' }))}
                 options={[
                   { value: 'belt', label: 'Correia dentada' },
                   { value: 'chain', label: 'Corrente de comando' },
@@ -624,9 +708,10 @@ export function VehicleWizardModal({
             <Field label="Apelido na garagem (opcional)" htmlFor="wiz-nickname" class="span-2">
               <TextInput
                 id="wiz-nickname"
-                value={draft.nickname}
-                onInput={(v) => setDraft((p) => ({ ...p, nickname: v }))}
-                placeholder="Ex.: Classic do dia a dia, Carro da viagem"
+                disabled={w.searching}
+                value={w.draft.nickname}
+                onInput={(v) => w.setDraft((p) => ({ ...p, nickname: v }))}
+                placeholder="Ex.: Meu carro do dia a dia, Carro da família"
               />
             </Field>
           </div>
@@ -634,16 +719,16 @@ export function VehicleWizardModal({
           <div class="wizard-section-head">
             <div>
               <h3 class="wizard-section-title">Equipamentos deste exemplar</h3>
-              <p class="wizard-section-hint">{describeWindowSetup(draft.equipment)}</p>
+              <p class="wizard-section-hint">{describeWindowSetup(w.draft.equipment)}</p>
             </div>
             <Badge tone="accent">
-              {selectedEquipmentCount} de {VEHICLE_EQUIPMENT_OPTIONS.length} ativos
+              {w.selectedEquipmentCount} de {VEHICLE_EQUIPMENT_OPTIONS.length} ativos
             </Badge>
           </div>
 
           <div class="equip-toggle-grid mb" role="group" aria-label="Equipamentos do veículo">
             {VEHICLE_EQUIPMENT_OPTIONS.map((opt) => {
-              const checked = draft.equipment[opt.key];
+              const checked = w.draft.equipment[opt.key];
               return (
                 <label
                   key={opt.key}
@@ -653,7 +738,8 @@ export function VehicleWizardModal({
                     type="checkbox"
                     class="equip-toggle-input"
                     checked={checked}
-                    onChange={() => toggleEquipment(opt.key)}
+                    disabled={w.searching}
+                    onChange={() => w.toggleEquipment(opt.key)}
                   />
                   <span class="equip-toggle-check" aria-hidden="true">
                     {checked && <Icon name="check" size={12} strokeWidth={2.6} />}
@@ -671,7 +757,7 @@ export function VehicleWizardModal({
             <div class="wizard-preview-main">
               <Icon name="checkCircle" size={16} />
               <span>
-                <strong>{previewItemCount} itens</strong> serão exibidos no checklist de inspeção
+                <strong>{w.previewItemCount} itens</strong> serão exibidos no checklist de inspeção
                 <span class="muted"> (de {TOTAL_CATALOG_ITEMS} no catálogo completo)</span>
               </span>
             </div>
@@ -683,6 +769,233 @@ export function VehicleWizardModal({
           </div>
         </div>
       )}
-    </Modal>
+    </>
+  );
+}
+
+/** Modal de adição ou ajuste de veículo (usado dentro do app). */
+export function VehicleWizardModal({
+  open,
+  mode,
+  initialVehicle,
+  onClose,
+  onSaved,
+  onDeleted,
+}: VehicleWizardModalProps) {
+  const w = useVehicleWizard({
+    resetKey: open ? `open-${mode}-${initialVehicle?.id ?? 'new'}` : 'closed',
+    mode,
+    initialVehicle,
+    onClose,
+    onSaved,
+    onDeleted,
+  });
+
+  const modalTitle =
+    w.step === 'search'
+      ? 'Adicionar carro à garagem'
+      : mode === 'edit'
+        ? 'Ajustar ficha e equipamentos'
+        : 'Confirmar ficha e equipamentos';
+
+  const modalSubtitle =
+    w.step === 'search'
+      ? 'Digite o modelo para buscar a ficha provável ou preencha manualmente.'
+      : 'Confira o que o seu exemplar realmente tem. O checklist de inspeção se adapta automaticamente.';
+
+  const vehicleTitle = initialVehicle ? formatVehicleTitle(initialVehicle) : 'este veículo';
+
+  return (
+    <>
+      <Modal
+        open={open}
+        onClose={onClose}
+        title={modalTitle}
+        subtitle={modalSubtitle}
+        size={w.step === 'search' ? 'md' : 'lg'}
+        footer={
+          w.step === 'search' ? (
+            <>
+              <Button variant="secondary" onClick={onClose} disabled={w.searching}>
+                Cancelar
+              </Button>
+              <Button variant="secondary" icon="edit" onClick={w.handleOpenManual} disabled={w.searching}>
+                Preencher manualmente
+              </Button>
+              <Button
+                variant="primary"
+                icon="search"
+                loading={w.searching}
+                onClick={() => void w.handleSearchFromStep1()}
+              >
+                {w.searching ? 'Pesquisando ficha…' : 'Pesquisar ficha técnica'}
+              </Button>
+            </>
+          ) : (
+            <div class="wizard-footer-row">
+              <div class="wizard-footer-left">
+                {mode === 'create' ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon="left"
+                    onClick={() => {
+                      w.setError(null);
+                      w.setStep('search');
+                    }}
+                    disabled={w.saving || w.searching}
+                  >
+                    Voltar à busca
+                  </Button>
+                ) : (
+                  initialVehicle && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon="trash"
+                      class="btn-danger-ghost"
+                      onClick={() => w.setDeleteOpen(true)}
+                      disabled={w.saving || w.searching}
+                    >
+                      Excluir carro
+                    </Button>
+                  )
+                )}
+              </div>
+              <div class="wizard-footer-right">
+                <Button variant="secondary" onClick={onClose} disabled={w.saving || w.searching}>
+                  Cancelar
+                </Button>
+                <Button
+                  variant="primary"
+                  icon="checkCircle"
+                  loading={w.saving}
+                  disabled={w.searching}
+                  onClick={() => void w.handleConfirmSave()}
+                >
+                  {w.saving
+                    ? 'Salvando…'
+                    : mode === 'edit'
+                      ? 'Salvar e atualizar checklist'
+                      : 'Confirmar e abrir inspeção'}
+                </Button>
+              </div>
+            </div>
+          )
+        }
+      >
+        <WizardStepBody w={w} mode={mode} />
+      </Modal>
+
+      <ConfirmDialog
+        open={w.deleteOpen}
+        title={`Excluir "${vehicleTitle}"?`}
+        message={`Todo o histórico de inspeção, manutenções, projeto, despesas e mídias de "${vehicleTitle}" será apagado permanentemente deste dispositivo. Esta ação não pode ser desfeita.`}
+        confirmLabel="Excluir permanentemente"
+        loading={w.deleting}
+        onCancel={() => w.setDeleteOpen(false)}
+        onConfirm={() => void w.handleConfirmDelete()}
+      />
+    </>
+  );
+}
+
+/**
+ * Tela de boas-vindas exibida no primeiro acesso (ou quando o último veículo é excluído),
+ * reutilizando o fluxo de pesquisa automática + confirmação de equipamentos.
+ */
+export function FirstVehicleWelcome({
+  onRestoreBackupClick,
+}: {
+  onRestoreBackupClick?: () => void;
+}) {
+  const w = useVehicleWizard({
+    resetKey: 'onboarding',
+    mode: 'create',
+    isOnboarding: true,
+  });
+
+  return (
+    <div class="welcome-shell">
+      <div class="welcome-header">
+        <div class="welcome-brand">
+          <div class="brand-mark" aria-hidden="true">
+            CG
+          </div>
+          <div>
+            <h1 class="welcome-title">Bem-vindo ao Classic Garage</h1>
+            <p class="welcome-sub">
+              Sua garagem local para inspecionar, manter e acompanhar o seu carro — tudo salvo no dispositivo, sem conta obrigatória.
+            </p>
+          </div>
+        </div>
+        {onRestoreBackupClick && (
+          <Button variant="ghost" size="sm" icon="archive" onClick={onRestoreBackupClick}>
+            Restaurar backup
+          </Button>
+        )}
+      </div>
+
+      <Card
+        class="welcome-card"
+        title={w.step === 'search' ? 'Qual é o seu carro?' : 'Confirmar ficha e equipamentos'}
+        subtitle={
+          w.step === 'search'
+            ? 'Comece pesquisando o modelo para sugerirmos a ficha técnica ou preencha manualmente.'
+            : 'Ajuste os dados conforme o seu exemplar. O checklist de inspeção será montado sob medida para ele.'
+        }
+        icon="car"
+      >
+        <WizardStepBody w={w} mode="create" isOnboarding />
+        <div class="welcome-card-foot">
+          {w.step === 'search' ? (
+            <div class="wizard-footer-row">
+              <div class="wizard-footer-left" />
+              <div class="wizard-footer-right">
+                <Button variant="secondary" icon="edit" onClick={w.handleOpenManual} disabled={w.searching}>
+                  Preencher manualmente
+                </Button>
+                <Button
+                  variant="primary"
+                  icon="search"
+                  loading={w.searching}
+                  onClick={() => void w.handleSearchFromStep1()}
+                >
+                  {w.searching ? 'Pesquisando ficha…' : 'Pesquisar ficha técnica'}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div class="wizard-footer-row">
+              <div class="wizard-footer-left">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="left"
+                  onClick={() => {
+                    w.setError(null);
+                    w.setStep('search');
+                  }}
+                  disabled={w.saving || w.searching}
+                >
+                  Voltar à busca
+                </Button>
+              </div>
+              <div class="wizard-footer-right">
+                <Button
+                  variant="primary"
+                  icon="checkCircle"
+                  loading={w.saving}
+                  disabled={w.searching}
+                  onClick={() => void w.handleConfirmSave()}
+                >
+                  {w.saving ? 'Criando garagem…' : 'Confirmar e abrir inspeção'}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      </Card>
+    </div>
   );
 }

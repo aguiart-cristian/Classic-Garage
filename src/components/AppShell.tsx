@@ -51,14 +51,17 @@ export function AppShell({
     };
   }, []);
 
-  const vehicleName = formatVehicleTitle(vehicle) || 'Meu veículo';
-  const vehicleMeta = [
-    vehicle.year ? String(vehicle.year) : '',
-    vehicle.version || '',
-    vehicle.mileage !== null ? formatKm(vehicle.mileage) : '',
-  ]
-    .filter(Boolean)
-    .join(' · ') || 'Complete os dados do veículo';
+  const hasVehicle = vehicles.length > 0;
+  const vehicleName = hasVehicle ? formatVehicleTitle(vehicle) || 'Meu veículo' : 'Garagem vazia';
+  const vehicleMeta = hasVehicle
+    ? [
+        vehicle.year ? String(vehicle.year) : '',
+        vehicle.version || '',
+        vehicle.mileage !== null ? formatKm(vehicle.mileage) : '',
+      ]
+        .filter(Boolean)
+        .join(' · ') || 'Complete os dados do veículo'
+    : 'Cadastre seu primeiro carro';
 
   const isLightTheme =
     settings.theme === 'claro' ||
@@ -254,11 +257,13 @@ export function AppShell({
             </div>
           </div>
           <div class="topbar-actions">
-            <a href="#/veiculo" class="topbar-telemetry" title="Abrir perfil do veículo">
-              <Icon name="car" size={13} />
-              <span>{vehicleName}</span>
-              {vehicle.mileage !== null && <span>· {formatKm(vehicle.mileage)}</span>}
-            </a>
+            {hasVehicle && (
+              <a href="#/veiculo" class="topbar-telemetry" title="Abrir perfil do veículo">
+                <Icon name="car" size={13} />
+                <span>{vehicleName}</span>
+                {vehicle.mileage !== null && <span>· {formatKm(vehicle.mileage)}</span>}
+              </a>
+            )}
             {!online && (
               <span class="status-pill offline" role="status">
                 <Icon name="wifiOff" size={13} />

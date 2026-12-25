@@ -82,6 +82,7 @@ export interface CarLookupResult {
 export interface CarLookupResponse {
   fallbackManual: boolean;
   reason?: string;
+  httpStatus?: number;
   cached?: boolean;
   source?: 'local-cache' | 'server-cache' | 'api' | 'manual';
   data?: CarLookupResult;

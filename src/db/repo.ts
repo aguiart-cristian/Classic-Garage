@@ -18,6 +18,7 @@ import {
 } from './idb';
 import { INSPECTION_CATALOG, parseCatalogItem } from '../data/inspectionCatalog';
 import {
+  CLASSIC_LS_2013_EQUIPMENT,
   filterCatalogForVehicle,
   formatVehicleTitle,
   profileToVehicleFields,
@@ -493,31 +494,50 @@ export async function updateVehicleProfile(
   return { vehicle: updatedVehicle, added, removed, renamed };
 }
 
-let initPromise: Promise<{ settings: AppSettings; vehicle: Vehicle }> | null = null;
+let initPromise: Promise<{ settings: AppSettings; vehicle: Vehicle | null }> | null = null;
 
-async function ensureInitialDataUnlocked(): Promise<{ settings: AppSettings; vehicle: Vehicle }> {
+async function ensureInitialDataUnlocked(): Promise<{ settings: AppSettings; vehicle: Vehicle | null }> {
   let settings = await getSettings();
   const vehicles = await listVehicles();
-  let vehicle = vehicles.find((v) => v.id === settings.activeVehicleId) || vehicles[0];
-  if (!vehicle) {
-    vehicle = await createVehicle();
-  }
-  if (settings.activeVehicleId !== vehicle.id) {
-    settings = await saveSettings({ activeVehicleId: vehicle.id });
-  }
-
-  // Preservação retroativa: vincula eventuais categorias ou itens legados sem vehicleId ao veículo padrão
   const allCats = await getAll<InspectionCategory>('inspectionCategories');
   const allItems = await getAll<InspectionItem>('inspectionItems');
   const orphanCats = allCats.filter((c) => !c.vehicleId);
   const orphanItems = allItems.filter((i) => !i.vehicleId);
-  if (orphanCats.length > 0 || orphanItems.length > 0) {
+  const hasLegacyOrphans = orphanCats.length > 0 || orphanItems.length > 0;
+
+  let vehicle: Vehicle | null = vehicles.find((v) => v.id === settings.activeVehicleId) || vehicles[0] || null;
+
+  // Só cria o Classic LS 2013 automaticamente se houver registros legados sem vehicleId.
+  // Em primeiro acesso real (banco vazio), mantém a garagem vazia para acionar o onboarding.
+  if (!vehicle && hasLegacyOrphans) {
+    vehicle = await createVehicle({
+      make: 'Chevrolet',
+      model: 'Classic',
+      version: 'LS',
+      year: 2013,
+      engine: '1.0 VHC-E',
+      fuel: 'Flex',
+      transmission: 'Manual',
+      timingSystem: 'belt',
+      equipmentProfile: { ...CLASSIC_LS_2013_EQUIPMENT },
+      profileConfirmed: true,
+    });
+  }
+
+  const desiredActiveId = vehicle ? vehicle.id : null;
+  if (settings.activeVehicleId !== desiredActiveId) {
+    settings = await saveSettings({ activeVehicleId: desiredActiveId });
+  }
+
+  // Preservação retroativa: vincula categorias ou itens legados sem vehicleId ao veículo recuperado/ativo
+  if (vehicle && hasLegacyOrphans) {
+    const targetVehicleId = vehicle.id;
     await atomic(['inspectionCategories', 'inspectionItems'], (os) => {
       for (const c of orphanCats) {
-        os('inspectionCategories').put({ ...c, vehicleId: vehicle!.id });
+        os('inspectionCategories').put({ ...c, vehicleId: targetVehicleId });
       }
       for (const i of orphanItems) {
-        os('inspectionItems').put({ ...i, vehicleId: vehicle!.id });
+        os('inspectionItems').put({ ...i, vehicleId: targetVehicleId });
       }
     });
   }
@@ -525,8 +545,11 @@ async function ensureInitialDataUnlocked(): Promise<{ settings: AppSettings; veh
   return { settings, vehicle };
 }
 
-/** Garante que exista ao menos um veículo e um veículo ativo (protegido contra concorrência). */
-export async function ensureInitialData(): Promise<{ settings: AppSettings; vehicle: Vehicle }> {
+/**
+ * Inicializa os dados locais preservando registros legados.
+ * Retorna `vehicle: null` quando o banco está completamente vazio (primeiro acesso).
+ */
+export async function ensureInitialData(): Promise<{ settings: AppSettings; vehicle: Vehicle | null }> {
   if (initPromise) return initPromise;
   const run = async () => {
     const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
@@ -543,8 +566,17 @@ export async function ensureInitialData(): Promise<{ settings: AppSettings; vehi
   }
 }
 
-/** Exclui um veículo e TODOS os dados vinculados a ele em uma única transação atômica. */
-export async function deleteVehicleCascade(vehicleId: ID): Promise<void> {
+/**
+ * Exclui um veículo e TODOS os dados vinculados a ele (inspeções, manutenções, projeto,
+ * despesas, mídias, etc.) em uma única transação atômica.
+ * Se era o carro ativo, seleciona o próximo restante ou define `activeVehicleId = null`.
+ */
+export async function deleteVehicle(
+  vehicleId: ID,
+): Promise<{ nextActiveVehicleId: ID | null; remainingCount: number }> {
+  let nextActiveVehicleId: ID | null = null;
+  let remainingCount = 0;
+
   await atomic([...VEHICLE_STORES, 'vehicles', 'mediaBlobs', 'mediaThumbs', 'settings'], (os) => {
     const mediaReq = os('media').index('vehicleId').getAll(vehicleId);
     mediaReq.onsuccess = () => {
@@ -561,18 +593,36 @@ export async function deleteVehicleCascade(vehicleId: ID): Promise<void> {
     }
     os('vehicles').delete(vehicleId);
 
-    const settingsReq = os('settings').get('app');
-    settingsReq.onsuccess = () => {
-      const settings = settingsReq.result as AppSettings | undefined;
-      if (settings && settings.activeVehicleId === vehicleId) {
-        const vehiclesReq = os('vehicles').getAll();
-        vehiclesReq.onsuccess = () => {
-          const remaining = (vehiclesReq.result as Vehicle[]).filter((v) => v.id !== vehicleId);
-          os('settings').put({ ...settings, activeVehicleId: remaining[0]?.id ?? null });
-        };
-      }
+    const vehiclesReq = os('vehicles').getAll();
+    vehiclesReq.onsuccess = () => {
+      const remaining = (vehiclesReq.result as Vehicle[]).filter((v) => v.id !== vehicleId);
+      remainingCount = remaining.length;
+      const settingsReq = os('settings').get('app');
+      settingsReq.onsuccess = () => {
+        const current = (settingsReq.result as AppSettings | undefined) ?? { ...DEFAULT_SETTINGS };
+        const shouldReplaceActive =
+          current.activeVehicleId === vehicleId ||
+          !remaining.some((v) => v.id === current.activeVehicleId);
+        nextActiveVehicleId = shouldReplaceActive ? (remaining[0]?.id ?? null) : current.activeVehicleId;
+        if (shouldReplaceActive || current.activeVehicleId !== nextActiveVehicleId) {
+          os('settings').put({
+            ...DEFAULT_SETTINGS,
+            ...current,
+            key: 'app',
+            activeVehicleId: nextActiveVehicleId,
+            ai: { ...DEFAULT_SETTINGS.ai, ...(current.ai || {}), apiKey: '', rememberKey: false },
+          });
+        }
+      };
     };
   });
+
+  return { nextActiveVehicleId, remainingCount };
+}
+
+/** Alias retrocompatível para exclusão em cascata de um veículo. */
+export async function deleteVehicleCascade(vehicleId: ID): Promise<void> {
+  await deleteVehicle(vehicleId);
 }
 
 /* ------------------------------------------------------------------ */

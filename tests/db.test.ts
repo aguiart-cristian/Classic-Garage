@@ -261,14 +261,22 @@ describe('IndexedDB v2: migração monetária e integridade', () => {
     expect(meta?.warnings.length).toBe(1);
   });
 
-  it('ensureInitialData não duplica veículo em chamadas concorrentes', async () => {
+  it('ensureInitialData mantém banco zerado vazio e não duplica veículo legado em chamadas concorrentes', async () => {
+    const [e1, e2] = await Promise.all([ensureInitialData(), ensureInitialData()]);
+    expect(e1.vehicle).toBeNull();
+    expect(e2.vehicle).toBeNull();
+    expect((await getAll<Vehicle>('vehicles')).length).toBe(0);
+
+    // Com registro legado sem vehicleId, chamadas concorrentes criam apenas 1 Classic padrão
+    await putOne('inspectionItems', newInspectionItem('', 'legacy-cat', { id: 'legacy-1', name: 'Farol' }));
     const [r1, r2, r3] = await Promise.all([
       ensureInitialData(),
       ensureInitialData(),
       ensureInitialData(),
     ]);
-    expect(r1.vehicle.id).toBe(r2.vehicle.id);
-    expect(r2.vehicle.id).toBe(r3.vehicle.id);
+    expect(r1.vehicle).not.toBeNull();
+    expect(r1.vehicle?.id).toBe(r2.vehicle?.id);
+    expect(r2.vehicle?.id).toBe(r3.vehicle?.id);
     const vehicles = await getAll<Vehicle>('vehicles');
     expect(vehicles.length).toBe(1);
   });

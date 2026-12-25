@@ -8,6 +8,8 @@ import {
   appendInspectionMediaHistory,
   createVehicle,
   deleteInspectionItem,
+  deleteVehicle,
+  getSettings,
   newCategory,
   newInspectionItem,
   saveCategory,
@@ -368,5 +370,18 @@ describe('Gerenciamento seguro de mídia e prevenção de órfãos', () => {
     const pairs = getComparablePhotos([m1, m2, m3]);
     expect(pairs.before.map((m) => m.id)).toEqual(['b1']);
     expect(pairs.after.map((m) => m.id)).toEqual(['a1']);
+  });
+
+  it('deleteVehicle remove veículo, itens de inspeção e mídias sem deixar órfãos', async () => {
+    const v = await createVehicle();
+    await seedMedia(v.id, 'm-del-1', [`vehicle:${v.id}`]);
+    const res = await deleteVehicle(v.id);
+    expect(res.remainingCount).toBe(0);
+    expect(res.nextActiveVehicleId).toBeNull();
+    expect((await getSettings()).activeVehicleId).toBeNull();
+    expect(await getOne('vehicles', v.id)).toBeUndefined();
+    expect((await getByVehicle<InspectionItem>('inspectionItems', v.id)).length).toBe(0);
+    expect(await getOne('media', 'm-del-1')).toBeUndefined();
+    expect(await getOne('mediaBlobs', 'm-del-1')).toBeUndefined();
   });
 });
