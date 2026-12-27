@@ -329,6 +329,22 @@ function validateCentsFields(
       check(cfg.budgetMax, 'config.budgetMax');
       check(cfg.budgetMin, 'config.budgetMin');
     }
+  } else if (storeName === 'analysisSessions') {
+    check(record.budgetLimit, 'budgetLimit');
+    if (Array.isArray(record.recommendations)) {
+      record.recommendations.forEach((rec, idx) => {
+        if (rec && typeof rec === 'object') {
+          const r = rec as Record<string, unknown>;
+          check(r.estimatedPartsCost, `recommendations[${idx}].estimatedPartsCost`, true);
+          check(r.estimatedLaborCost, `recommendations[${idx}].estimatedLaborCost`, true);
+        }
+      });
+    }
+  } else if (storeName === 'actionItems') {
+    check(record.partsCost, 'partsCost', true);
+    check(record.laborCost, 'laborCost', true);
+  } else if (storeName === 'maintenanceLogs') {
+    check(record.totalPaid, 'totalPaid', true);
   }
 }
 

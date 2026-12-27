@@ -842,3 +842,120 @@ export interface AppSettings {
   lastBackupAt: ISODateTime | '';
   onboarded: boolean;
 }
+
+/* ------------------------------------------------------------------ */
+/* Closed-Loop Workflow: Report -> Analysis Center -> Action Plan      */
+/* ------------------------------------------------------------------ */
+
+export type WorkflowSeverity = 'critical' | 'attention' | 'ok' | 'uninspected' | 'na';
+
+export type AnalysisScope = 'complete' | 'mechanical' | 'electrical' | 'audio' | 'aesthetics';
+
+export type AnalysisSeverityFilter = 'critical_only' | 'critical_and_attention';
+
+export type ActionPriority = 'safety' | 'mechanical' | 'preventive' | 'upgrade';
+
+export type ActionStatus = 'pending' | 'quoting' | 'purchased' | 'done';
+
+export type ActionSource = 'manual' | 'report_shortcut' | 'analysis';
+
+export interface InspectionSnapshot {
+  id: ID;
+  vehicleId: ID;
+  dossierCode: string;
+  createdAt: ISODateTime;
+  mileageKm: number | null;
+  counts: {
+    critical: number;
+    attention: number;
+    ok: number;
+  };
+  flaggedItemIds: ID[];
+  rawDossierText: string;
+}
+
+export interface AnalysisRecommendation {
+  id: ID;
+  title: string;
+  category: string;
+  priority: ActionPriority;
+  linkedInspectionItemIds: ID[];
+  diagnosis: string;
+  legalNote?: string;
+  /** Stored as integer BRL cents. */
+  estimatedPartsCost: Cents;
+  /** Stored as integer BRL cents. */
+  estimatedLaborCost: Cents;
+  promotedToActionId?: ID;
+}
+
+export interface AnalysisSession {
+  id: ID;
+  vehicleId: ID;
+  snapshotId: ID | '';
+  createdAt: ISODateTime;
+  scope: AnalysisScope;
+  severityFilter: AnalysisSeverityFilter;
+  /** Optional budget cap in integer BRL cents. */
+  budgetLimit?: Cents | null;
+  includedObdData: boolean;
+  obdNotes?: string;
+  source: 'vercel_api' | 'manual_json';
+  summary: string;
+  generatedPrompt: string;
+  recommendations: AnalysisRecommendation[];
+}
+
+export interface ActionItem {
+  id: ID;
+  vehicleId: ID;
+  title: string;
+  category: string;
+  priority: ActionPriority;
+  status: ActionStatus;
+  source: ActionSource;
+  analysisSessionId?: ID;
+  recommendationId?: ID;
+  linkedInspectionItemIds: ID[];
+  partName?: string;
+  partUrl?: string;
+  workshopName?: string;
+  /** Stored as integer BRL cents. */
+  partsCost: Cents;
+  /** Stored as integer BRL cents. */
+  laborCost: Cents;
+  notes?: string;
+  createdAt: ISODateTime;
+  updatedAt?: ISODateTime;
+  completedAt?: ISODateTime;
+  completedMileageKm?: number | null;
+}
+
+export interface MaintenanceLogEntry {
+  id: ID;
+  vehicleId: ID;
+  actionItemId: ID;
+  title: string;
+  category: string;
+  doneAt: ISODateTime;
+  mileageKm: number | null;
+  /** Stored as integer BRL cents. */
+  totalPaid: Cents;
+  workshopName?: string;
+  notes?: string;
+}
+
+/** Unified JSON contract returned by /api/analyze-vehicle and manual AI paste (costs in BRL Reais). */
+export interface AnalysisJsonContract {
+  summary: string;
+  recommendations: {
+    title: string;
+    category: string;
+    priority: ActionPriority;
+    linkedInspectionItemIds: string[];
+    diagnosis: string;
+    legalNote?: string;
+    estimatedPartsCost: number;
+    estimatedLaborCost: number;
+  }[];
+}

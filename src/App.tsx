@@ -10,6 +10,7 @@ import { ensureInitialData, getSettings, listVehicles } from './db/repo';
 import { computeDashboardMetrics } from './lib/dashboard';
 import { formatBRL, formatNumber } from './lib/utils';
 import { DashboardPage } from './pages/DashboardPage';
+import { ActionPlanPage } from './pages/ActionPlanPage';
 import { AnalysisCenterPage } from './pages/AnalysisCenterPage';
 import { AssistantPage } from './pages/AssistantPage';
 import { FinancePage } from './pages/FinancePage';
@@ -237,6 +238,8 @@ function Workspace() {
     content = <ReportsPage />;
   } else if (activeNav.id === 'analises') {
     content = <AnalysisCenterPage />;
+  } else if (activeNav.id === 'plano-de-acao') {
+    content = <ActionPlanPage />;
   } else if (activeNav.id === 'assistente') {
     content = <AssistantPage />;
   } else if (activeNav.id === 'configuracoes') {

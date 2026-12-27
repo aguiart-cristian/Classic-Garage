@@ -17,6 +17,7 @@ import {
   emitChange,
 } from './idb';
 import { INSPECTION_CATALOG, parseCatalogItem } from '../data/inspectionCatalog';
+import { getDiagnosticOptionsForItem } from '../data/inspectionDiagnostics';
 import {
   CLASSIC_LS_2013_EQUIPMENT,
   filterCatalogForVehicle,
@@ -24,13 +25,17 @@ import {
   profileToVehicleFields,
   vehicleToProfile,
 } from '../lib/catalog-filter';
+import { inferActionPriorityFromTriage, type TriageItemView } from '../lib/workflow';
 import { assertCents, formatBRL, maintenanceTotalCents, normalize, nowISO, todayISO, uid } from '../lib/utils';
 import { addCycleMonth, computeCardCycleMonth, nextRecurringDate, splitCents } from '../lib/finance';
 import { diffInspectionHistory, formatItemDiagnosisSummary, makeHistoryEntry, readItemDiagnostics } from '../lib/inspection';
 import { wouldCreateCycle } from '../lib/project-maintenance';
 import { INSPECTION_STATUS, PROJECT_STATUS, labelOf } from '../data/options';
 import type {
+  ActionItem,
   Activity,
+  AnalysisRecommendation,
+  AnalysisSession,
   AppSettings,
   Cents,
   CreditCard,
@@ -40,6 +45,8 @@ import type {
   ID,
   InspectionCategory,
   InspectionItem,
+  InspectionSnapshot,
+  MaintenanceLogEntry,
   MaintenanceRecord,
   MediaComparison,
   MediaRecord,
@@ -2022,4 +2029,378 @@ export async function saveAnalysisDossier(rec: AnalysisDossierRecord): Promise<A
 
 export async function deleteAnalysisDossier(id: ID): Promise<void> {
   await deleteOne('analysisDossiers', id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Closed-Loop Workflow: Snapshots, Analysis Sessions, Action Plan,    */
+/* and Immutable Maintenance Log Entries                               */
+/* ------------------------------------------------------------------ */
+
+export async function saveInspectionSnapshot(snapshot: InspectionSnapshot): Promise<InspectionSnapshot> {
+  await putOne('inspectionSnapshots', snapshot);
+  await logActivity(
+    snapshot.vehicleId,
+    `Registro de relatório salvo (${snapshot.dossierCode})`,
+    'doc',
+    '#/relatorios',
+  );
+  return snapshot;
+}
+
+export async function deleteInspectionSnapshot(id: ID): Promise<void> {
+  await deleteOne('inspectionSnapshots', id);
+}
+
+export async function saveAnalysisSession(session: AnalysisSession): Promise<AnalysisSession> {
+  const next: AnalysisSession = {
+    ...session,
+    budgetLimit:
+      session.budgetLimit !== undefined && session.budgetLimit !== null
+        ? assertCents(session.budgetLimit, 'Teto de orçamento')
+        : null,
+    recommendations: session.recommendations.map((rec) => ({
+      ...rec,
+      estimatedPartsCost: assertCents(rec.estimatedPartsCost, 'Custo estimado de peças') ?? 0,
+      estimatedLaborCost: assertCents(rec.estimatedLaborCost, 'Custo estimado de mão de obra') ?? 0,
+    })),
+  };
+  await putOne('analysisSessions', next);
+  await logActivity(
+    next.vehicleId,
+    `Análise salva na Central (${next.recommendations.length} recomendação(ões))`,
+    'sparkle',
+    '#/analises',
+  );
+  return next;
+}
+
+export async function deleteAnalysisSession(id: ID): Promise<void> {
+  await deleteOne('analysisSessions', id);
+}
+
+export function newActionItem(vehicleId: ID, partial: Partial<ActionItem> = {}): ActionItem {
+  const now = nowISO();
+  return {
+    id: uid(),
+    vehicleId,
+    title: '',
+    category: 'Geral',
+    priority: 'preventive',
+    status: 'pending',
+    source: 'manual',
+    linkedInspectionItemIds: [],
+    partName: '',
+    partUrl: '',
+    workshopName: '',
+    partsCost: 0,
+    laborCost: 0,
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+    ...partial,
+  };
+}
+
+export async function saveActionItem(item: ActionItem): Promise<ActionItem> {
+  const next: ActionItem = {
+    ...item,
+    title: item.title.trim() || 'Tarefa sem título',
+    category: item.category.trim() || 'Geral',
+    partsCost: assertCents(item.partsCost, 'Valor da peça') ?? 0,
+    laborCost: assertCents(item.laborCost, 'Mão de obra') ?? 0,
+    linkedInspectionItemIds: Array.from(new Set(item.linkedInspectionItemIds || [])),
+    updatedAt: nowISO(),
+  };
+  await putOne('actionItems', next);
+  return next;
+}
+
+export async function deleteActionItem(id: ID): Promise<void> {
+  await deleteOne('actionItems', id);
+}
+
+/**
+ * Creates an ActionItem directly from a flagged Report item (source: 'report_shortcut').
+ * Prevents duplicates if an active (non-done) ActionItem already links to the same inspection item.
+ */
+export async function createActionFromReportItem(
+  vehicleId: ID,
+  entry: TriageItemView,
+): Promise<{ item: ActionItem; alreadyExisted: boolean }> {
+  const existing = await getByVehicle<ActionItem>('actionItems', vehicleId);
+  const activeMatch = existing.find(
+    (a) => a.status !== 'done' && a.linkedInspectionItemIds.includes(entry.item.id),
+  );
+  if (activeMatch) {
+    return { item: activeMatch, alreadyExisted: true };
+  }
+
+  const created = await saveActionItem(
+    newActionItem(vehicleId, {
+      title: entry.item.name,
+      category: entry.category?.name || 'Vistoria',
+      priority: inferActionPriorityFromTriage(entry),
+      status: 'pending',
+      source: 'report_shortcut',
+      linkedInspectionItemIds: [entry.item.id],
+      partsCost: entry.item.estimatedCost ?? 0,
+      laborCost: 0,
+      notes: [entry.diagnosisSummary, entry.item.notes.trim()].filter(Boolean).join(' — '),
+    }),
+  );
+
+  await logActivity(
+    vehicleId,
+    `Item "${created.title}" enviado do Relatório para o Plano de Ação`,
+    'roadmap',
+    '#/plano-de-acao',
+  );
+  return { item: created, alreadyExisted: false };
+}
+
+/**
+ * Promotes a single AnalysisRecommendation into an ActionItem and persists
+ * `promotedToActionId` atomically on the AnalysisSession to prevent duplicates.
+ */
+export async function promoteRecommendationToAction(
+  sessionId: ID,
+  recommendationId: ID,
+): Promise<{ action: ActionItem; session: AnalysisSession; alreadyPromoted: boolean }> {
+  const session = await getOne<AnalysisSession>('analysisSessions', sessionId);
+  if (!session) throw new Error('Sessão de análise não encontrada.');
+
+  const rec = session.recommendations.find((r) => r.id === recommendationId);
+  if (!rec) throw new Error('Recomendação não encontrada nesta análise.');
+
+  if (rec.promotedToActionId) {
+    const existingAction = await getOne<ActionItem>('actionItems', rec.promotedToActionId);
+    if (existingAction) {
+      return { action: existingAction, session, alreadyPromoted: true };
+    }
+  }
+
+  const action = newActionItem(session.vehicleId, {
+    title: rec.title,
+    category: rec.category,
+    priority: rec.priority,
+    status: 'pending',
+    source: 'analysis',
+    analysisSessionId: session.id,
+    recommendationId: rec.id,
+    linkedInspectionItemIds: [...rec.linkedInspectionItemIds],
+    partsCost: assertCents(rec.estimatedPartsCost, 'Valor estimado de peças') ?? 0,
+    laborCost: assertCents(rec.estimatedLaborCost, 'Valor estimado de mão de obra') ?? 0,
+    notes: [rec.diagnosis, rec.legalNote ? `Atenção legal (CTB/CONTRAN): ${rec.legalNote}` : '']
+      .filter(Boolean)
+      .join('\n'),
+  });
+
+  const updatedSession: AnalysisSession = {
+    ...session,
+    recommendations: session.recommendations.map((r) =>
+      r.id === rec.id ? { ...r, promotedToActionId: action.id } : r,
+    ),
+  };
+
+  await atomic(['actionItems', 'analysisSessions'], (os) => {
+    os('actionItems').put(action);
+    os('analysisSessions').put(updatedSession);
+  });
+
+  await logActivity(
+    session.vehicleId,
+    `Recomendação "${action.title}" adicionada ao Plano de Ação`,
+    'roadmap',
+    '#/plano-de-acao',
+  );
+
+  return { action, session: updatedSession, alreadyPromoted: false };
+}
+
+/**
+ * Promotes every unpromoted recommendation in an AnalysisSession into ActionItems in one atomic batch.
+ */
+export async function promoteAllRecommendationsToActions(
+  sessionId: ID,
+): Promise<{ createdCount: number; skippedCount: number; session: AnalysisSession }> {
+  const session = await getOne<AnalysisSession>('analysisSessions', sessionId);
+  if (!session) throw new Error('Sessão de análise não encontrada.');
+
+  const actionsToCreate: ActionItem[] = [];
+  let skippedCount = 0;
+
+  const updatedRecs: AnalysisRecommendation[] = session.recommendations.map((rec) => {
+    if (rec.promotedToActionId) {
+      skippedCount++;
+      return rec;
+    }
+    const action = newActionItem(session.vehicleId, {
+      title: rec.title,
+      category: rec.category,
+      priority: rec.priority,
+      status: 'pending',
+      source: 'analysis',
+      analysisSessionId: session.id,
+      recommendationId: rec.id,
+      linkedInspectionItemIds: [...rec.linkedInspectionItemIds],
+      partsCost: assertCents(rec.estimatedPartsCost, 'Valor estimado de peças') ?? 0,
+      laborCost: assertCents(rec.estimatedLaborCost, 'Valor estimado de mão de obra') ?? 0,
+      notes: [rec.diagnosis, rec.legalNote ? `Atenção legal (CTB/CONTRAN): ${rec.legalNote}` : '']
+        .filter(Boolean)
+        .join('\n'),
+    });
+    actionsToCreate.push(action);
+    return { ...rec, promotedToActionId: action.id };
+  });
+
+  if (actionsToCreate.length === 0) {
+    return { createdCount: 0, skippedCount, session };
+  }
+
+  const updatedSession: AnalysisSession = {
+    ...session,
+    recommendations: updatedRecs,
+  };
+
+  await atomic(['actionItems', 'analysisSessions'], (os) => {
+    actionsToCreate.forEach((a) => os('actionItems').put(a));
+    os('analysisSessions').put(updatedSession);
+  });
+
+  await logActivity(
+    session.vehicleId,
+    `${actionsToCreate.length} recomendação(ões) enviadas da Central de Análise para o Plano de Ação`,
+    'roadmap',
+    '#/plano-de-acao',
+  );
+
+  return { createdCount: actionsToCreate.length, skippedCount, session: updatedSession };
+}
+
+/**
+ * Atomically completes an ActionItem and closes the workflow loop:
+ * 1. Marks ActionItem as 'done' with completedAt and completedMileageKm.
+ * 2. Updates Vehicle.mileage if completedMileageKm is higher.
+ * 3. Appends an immutable MaintenanceLogEntry.
+ * 4. Marks all linked InspectionItems as approved/ok so they leave the Report pending lists.
+ */
+export async function completeActionItem(
+  actionId: ID,
+  params: {
+    completedMileageKm: number | null;
+    finalPaidCents: Cents;
+    workshopName?: string;
+    notes?: string;
+  },
+): Promise<{
+  action: ActionItem;
+  logEntry: MaintenanceLogEntry;
+  resolvedInspectionIds: ID[];
+  vehicleMileageUpdated: boolean;
+}> {
+  const existing = await getOne<ActionItem>('actionItems', actionId);
+  if (!existing) throw new Error('Tarefa do Plano de Ação não encontrada.');
+
+  const finalPaid = assertCents(params.finalPaidCents, 'Valor final pago') ?? 0;
+  const mileageKm = params.completedMileageKm;
+  if (mileageKm !== null && (!Number.isInteger(mileageKm) || mileageKm < 0)) {
+    throw new Error('A quilometragem atual deve ser um número inteiro não negativo.');
+  }
+
+  const vehicle = await getOne<Vehicle>('vehicles', existing.vehicleId);
+  const categories = await getByVehicle<InspectionCategory>('inspectionCategories', existing.vehicleId);
+  const catMap = new Map(categories.map((c) => [c.id, c]));
+
+  const now = nowISO();
+  const today = todayISO();
+
+  // Keep partsCost + laborCost synchronized with finalPaid so financial summaries stay exact
+  let nextPartsCost = existing.partsCost;
+  let nextLaborCost = existing.laborCost;
+  if (nextPartsCost + nextLaborCost !== finalPaid) {
+    if (finalPaid >= existing.laborCost) {
+      nextPartsCost = finalPaid - existing.laborCost;
+    } else {
+      nextPartsCost = finalPaid;
+      nextLaborCost = 0;
+    }
+  }
+
+  const workshopName =
+    params.workshopName !== undefined ? params.workshopName.trim() : existing.workshopName || '';
+  const notes = params.notes !== undefined ? params.notes.trim() : existing.notes || '';
+
+  const updatedAction: ActionItem = {
+    ...existing,
+    status: 'done',
+    partsCost: nextPartsCost,
+    laborCost: nextLaborCost,
+    workshopName: workshopName || undefined,
+    notes: notes || undefined,
+    completedAt: now,
+    completedMileageKm: mileageKm,
+    updatedAt: now,
+  };
+
+  const logEntry: MaintenanceLogEntry = {
+    id: uid(),
+    vehicleId: existing.vehicleId,
+    actionItemId: existing.id,
+    title: existing.title,
+    category: existing.category,
+    doneAt: now,
+    mileageKm,
+    totalPaid: finalPaid,
+    workshopName: workshopName || undefined,
+    notes: notes || undefined,
+  };
+
+  let vehicleMileageUpdated = false;
+  let updatedVehicle: Vehicle | null = null;
+  if (vehicle && mileageKm !== null && (vehicle.mileage === null || mileageKm > vehicle.mileage)) {
+    vehicleMileageUpdated = true;
+    updatedVehicle = { ...vehicle, mileage: mileageKm, updatedAt: now };
+  }
+
+  const itemsToResolve: InspectionItem[] = [];
+  for (const inspId of existing.linkedInspectionItemIds) {
+    const insp = await getOne<InspectionItem>('inspectionItems', inspId);
+    if (!insp || insp.vehicleId !== existing.vehicleId) continue;
+    const cat = catMap.get(insp.categoryId);
+    const { definition } = getDiagnosticOptionsForItem(insp.name, cat?.key);
+    const historyEntry = makeHistoryEntry(
+      'status',
+      `Resolvido pelo Plano de Ação ("${existing.title}") — marcado como ${definition.normal}.`,
+    );
+    itemsToResolve.push({
+      ...insp,
+      status: 'concluido',
+      diagnostics: [definition.normal],
+      inspectedAt: today,
+      completedAt: today,
+      history: [...(insp.history || []), historyEntry],
+      updatedAt: now,
+    });
+  }
+
+  await atomic(['actionItems', 'vehicles', 'maintenanceLogs', 'inspectionItems'], (os) => {
+    os('actionItems').put(updatedAction);
+    if (updatedVehicle) os('vehicles').put(updatedVehicle);
+    os('maintenanceLogs').put(logEntry);
+    itemsToResolve.forEach((it) => os('inspectionItems').put(it));
+  });
+
+  await logActivity(
+    existing.vehicleId,
+    `Serviço concluído no Plano de Ação: "${existing.title}" (${formatBRL(finalPaid)})`,
+    'checkCircle',
+    '#/manutencao',
+  );
+
+  return {
+    action: updatedAction,
+    logEntry,
+    resolvedInspectionIds: itemsToResolve.map((i) => i.id),
+    vehicleMileageUpdated,
+  };
 }

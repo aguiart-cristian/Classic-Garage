@@ -446,7 +446,7 @@ describe('IndexedDB v6 persistence & ZIP backup compatibility', () => {
 
     // Backup export + restore roundtrip
     const exp = await exportBackup();
-    expect(exp.manifest.schemaVersion).toBe(6);
+    expect(exp.manifest.schemaVersion).toBe(7);
     expect(exp.manifest.stores).toContain('analysisDossiers');
 
     await deleteAnalysisDossier(saved.id);

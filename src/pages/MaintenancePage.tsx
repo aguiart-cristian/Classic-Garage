@@ -25,6 +25,7 @@ import { navigate, useApp, useCollection } from '../state/hooks';
 import type {
   Expense,
   InspectionItem,
+  MaintenanceLogEntry,
   MaintenanceRecord,
   MaintenanceStatus,
   MaintenanceType,
@@ -75,6 +76,7 @@ export function MaintenancePage({ routeParts, query }: { routeParts: string[]; q
   const { vehicle, settings } = useApp();
 
   const records = useCollection<MaintenanceRecord>('maintenance', vehicle.id);
+  const maintenanceLogs = useCollection<MaintenanceLogEntry>('maintenanceLogs', vehicle.id);
   const reminders = useCollection<Reminder>('reminders', vehicle.id);
   const inspectionItems = useCollection<InspectionItem>('inspectionItems', vehicle.id);
   const projectItems = useCollection<ProjectItem>('projectItems', vehicle.id);
@@ -141,6 +143,7 @@ export function MaintenancePage({ routeParts, query }: { routeParts: string[]; q
     <MaintenanceOverview
       initialTab={query.get('tab') === 'lembretes' ? 'lembretes' : 'historico'}
       records={records}
+      maintenanceLogs={maintenanceLogs}
       reminders={reminders}
       currentKm={vehicle.mileage}
       leadDays={settings.reminderLeadDays}
@@ -156,6 +159,7 @@ export function MaintenancePage({ routeParts, query }: { routeParts: string[]; q
 function MaintenanceOverview({
   initialTab,
   records,
+  maintenanceLogs,
   reminders,
   currentKm,
   leadDays,
@@ -163,6 +167,7 @@ function MaintenanceOverview({
 }: {
   initialTab: 'historico' | 'lembretes';
   records: MaintenanceRecord[];
+  maintenanceLogs: MaintenanceLogEntry[];
   reminders: Reminder[];
   currentKm: number | null;
   leadDays: number;
@@ -319,13 +324,53 @@ function MaintenanceOverview({
         onChange={setTab}
         class="mb"
         tabs={[
-          { value: 'historico', label: 'Histórico e planejadas', icon: 'history', count: records.length },
+          {
+            value: 'historico',
+            label: 'Histórico e planejadas',
+            icon: 'history',
+            count: records.length + maintenanceLogs.length,
+          },
           { value: 'lembretes', label: 'Lembretes', icon: 'clock', count: activeReminders.length },
         ]}
       />
 
       {tab === 'historico' ? (
         <>
+          {maintenanceLogs.length > 0 && (
+            <Card
+              class="mb"
+              title={`Concluídos pelo Plano de Ação (${maintenanceLogs.length})`}
+              subtitle="Registros imutáveis gerados automaticamente ao concluir tarefas do Plano de Ação."
+              icon="checkCircle"
+            >
+              <div class="maint-log-list">
+                {[...maintenanceLogs]
+                  .sort((a, b) => (a.doneAt < b.doneAt ? 1 : -1))
+                  .map((entry) => (
+                    <div key={entry.id} class="maint-log-row">
+                      <div class="maint-log-main">
+                        <div class="row-wrap">
+                          <strong>{entry.title}</strong>
+                          <Badge tone="success">Concluído</Badge>
+                          <Badge tone="muted">{entry.category}</Badge>
+                        </div>
+                        <div class="maint-log-meta">
+                          <span>Data: {formatDate(entry.doneAt.slice(0, 10))}</span>
+                          {entry.mileageKm !== null && <span>{formatKm(entry.mileageKm)}</span>}
+                          {entry.workshopName && <span>Oficina: {entry.workshopName}</span>}
+                        </div>
+                        {entry.notes && (
+                          <p class="muted" style={{ margin: '2px 0 0', fontSize: '12.5px' }}>
+                            {entry.notes}
+                          </p>
+                        )}
+                      </div>
+                      <strong class="tabular">{formatBRL(entry.totalPaid)}</strong>
+                    </div>
+                  ))}
+              </div>
+            </Card>
+          )}
           <div class="toolbar insp-toolbar">
             <SearchInput value={search} onInput={setSearch} placeholder="Buscar serviço, peça, oficina…" />
             <Select
