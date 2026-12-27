@@ -1,4 +1,5 @@
 import { useMemo } from 'preact/hooks';
+import { Analytics } from '@vercel/analytics/react';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
@@ -329,22 +330,28 @@ export function App() {
 
   if (loading && !data) {
     return (
-      <main class="boot">
-        <div class="boot-logo">CG</div>
-        <LoadingState label="Inicializando painel local…" />
-      </main>
+      <>
+        <main class="boot">
+          <div class="boot-logo">CG</div>
+          <LoadingState label="Inicializando painel local…" />
+        </main>
+        <Analytics />
+      </>
     );
   }
 
   if (error || !data) {
     return (
-      <main class="content">
-        <ErrorState
-          title="Não foi possível abrir o Classic Garage"
-          message={error || 'Erro desconhecido ao acessar o armazenamento local (IndexedDB).'}
-          onRetry={reload}
-        />
-      </main>
+      <>
+        <main class="content">
+          <ErrorState
+            title="Não foi possível abrir o Classic Garage"
+            message={error || 'Erro desconhecido ao acessar o armazenamento local (IndexedDB).'}
+            onRetry={reload}
+          />
+        </main>
+        <Analytics />
+      </>
     );
   }
 
@@ -353,6 +360,7 @@ export function App() {
     return (
       <AppContext.Provider value={{ settings: data.settings, vehicle: emptyVehicle, vehicles: [], online }}>
         <EmptyGarageView />
+        <Analytics />
       </AppContext.Provider>
     );
   }
@@ -360,6 +368,7 @@ export function App() {
   return (
     <AppContext.Provider value={{ settings: data.settings, vehicle: data.vehicle, vehicles: data.vehicles, online }}>
       <Workspace />
+      <Analytics />
     </AppContext.Provider>
   );
 }
