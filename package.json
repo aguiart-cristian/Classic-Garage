@@ -13,6 +13,7 @@
     "icons": "node scripts/gen-icons.mjs"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
     "preact": "^11.3.0"
   },
   "devDependencies": {
