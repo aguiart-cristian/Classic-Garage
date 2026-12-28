@@ -8,6 +8,8 @@
 
 declare const process: { env: Record<string, string | undefined> };
 
+import { callGeminiJsonWithFallback } from './_utils/geminiWithFallback';
+
 interface IncomingRequest {
   method?: string;
   body?: unknown;
@@ -23,7 +25,6 @@ interface OutgoingResponse {
   end?: () => void;
 }
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 8;
 
@@ -96,11 +97,6 @@ async function readRequestBody(req: IncomingRequest): Promise<Record<string, unk
     }
   }
   return {};
-}
-
-function sanitizeErrorMessage(msg: string, secret: string): string {
-  const safe = secret ? msg.split(secret).join('[REDACTED]') : msg;
-  return safe.replace(/\s+/g, ' ').trim().slice(0, 180);
 }
 
 function extractJsonObject(text: string): Record<string, unknown> | null {
@@ -257,88 +253,43 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL;
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-
   const systemInstruction =
     'Você é um planejador de manutenção automotiva especialista no mercado brasileiro. Responda EXCLUSIVAMENTE em português do Brasil (pt-BR), com custos em Reais (R$), notas de CTB/CONTRAN quando aplicável, e cronograma mensal (scheduledMonth no formato AAAA-MM). Retorne APENAS JSON válido com "summary" e "recommendations".';
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 28_000);
+  const gemini = await callGeminiJsonWithFallback({
+    apiKey,
+    prompt,
+    systemInstruction,
+    temperature: 0.25,
+  });
 
-  try {
-    const upstream = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemInstruction }] },
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.25,
-          responseMimeType: 'application/json',
-        },
-      }),
-    });
-
-    if (!upstream.ok) {
-      let detail = '';
-      try {
-        const errPayload = (await upstream.json()) as { error?: { message?: string } };
-        if (errPayload?.error?.message) {
-          detail = ` (${sanitizeErrorMessage(errPayload.error.message, apiKey)})`;
-        }
-      } catch {
-        /* ignore */
-      }
-
-      const reason =
-        upstream.status === 429
-          ? 'Cota temporária da API Gemini atingida (HTTP 429). Use o Modo Manual ou tente novamente em instantes.'
-          : upstream.status === 401 || upstream.status === 403
-            ? `Chave GEMINI_API_KEY recusada pelo Google (HTTP ${upstream.status})${detail}. Use o Modo Manual ou revise a chave na Vercel.`
-            : upstream.status === 404
-              ? `Modelo "${model}" não encontrado na API Gemini (HTTP 404)${detail}.`
-              : `A API Gemini retornou HTTP ${upstream.status}${detail}. Use o Modo Manual logo abaixo.`;
-
-      res.status(200).json({ ok: false, httpStatus: upstream.status, reason });
-      return;
-    }
-
-    const payload = (await upstream.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
-    };
-    const text =
-      payload.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text || '')
-        .join('\n')
-        .trim() || '';
-
-    const parsed = extractJsonObject(text);
-    const sanitized = parsed ? sanitizePlanContract(parsed) : null;
-
-    if (!sanitized) {
-      res.status(200).json({
-        ok: false,
-        reason:
-          'A IA retornou uma resposta fora do contrato JSON esperado. Tente novamente ou importe via Modo Manual.',
-      });
-      return;
-    }
-
-    res.status(200).json({ ok: true, data: sanitized });
-  } catch (err) {
-    const isAbort = err instanceof Error && err.name === 'AbortError';
-    res.status(200).json({
+  if (!gemini.ok) {
+    const httpStatus = gemini.status === 503 ? 503 : 200;
+    res.status(httpStatus).json({
       ok: false,
-      reason: isAbort
-        ? 'A geração automática excedeu o tempo limite (28s). Tente novamente ou utilize o Modo Manual.'
-        : 'Falha de rede ao consultar a rota /api/generate-action-plan. O Modo Manual segue disponível normalmente.',
+      httpStatus: gemini.upstreamStatus ?? gemini.status,
+      reason: gemini.reason,
     });
-  } finally {
-    clearTimeout(timeout);
+    return;
   }
+
+  const parsed = extractJsonObject(gemini.text);
+  const sanitized = parsed ? sanitizePlanContract(parsed) : null;
+
+  if (!sanitized) {
+    res.status(503).json({
+      ok: false,
+      httpStatus: 503,
+      reason:
+        'A IA retornou uma resposta fora do contrato JSON esperado. Tente novamente ou utilize o "Modo Manual".',
+    });
+    return;
+  }
+
+  res.status(200).json({
+    ok: true,
+    model: gemini.model,
+    usedFallback: gemini.usedFallback,
+    data: sanitized,
+  });
 }

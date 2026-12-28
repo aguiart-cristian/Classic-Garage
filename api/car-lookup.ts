@@ -11,6 +11,8 @@
 
 declare const process: { env: Record<string, string | undefined> };
 
+import { callGeminiJsonWithFallback } from './_utils/geminiWithFallback';
+
 interface IncomingRequest {
   method?: string;
   body?: unknown;
@@ -53,7 +55,6 @@ export interface CarLookupData {
   summary: string;
 }
 
-const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const CACHE_TTL_MS = 1000 * 60 * 60 * 24; // 24 horas
 const MAX_CACHE_ENTRIES = 250;
 const RATE_LIMIT_WINDOW_MS = 60_000; // 1 minuto
@@ -312,11 +313,6 @@ async function readRequestBody(req: IncomingRequest): Promise<{ query?: unknown 
   return {};
 }
 
-function sanitizeErrorMessage(msg: string, secret: string): string {
-  const safe = secret ? msg.split(secret).join('[REDACTED]') : msg;
-  return safe.replace(/\s+/g, ' ').trim().slice(0, 180);
-}
-
 export default async function handler(req: IncomingRequest, res: OutgoingResponse): Promise<void> {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
@@ -379,90 +375,47 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  const model = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const systemInstruction =
+    'Você é um especialista em fichas técnicas de automóveis vendidos no Brasil. Responda EXCLUSIVAMENTE em português do Brasil (pt-BR) retornando APENAS um objeto JSON válido com brand, model, version, year, engine, fuel, transmission, timingSystem, equipment e summary.';
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 14_000);
+  const gemini = await callGeminiJsonWithFallback({
+    apiKey,
+    prompt: buildGeminiPrompt(rawQuery),
+    systemInstruction,
+    temperature: 0.2,
+  });
 
-  try {
-    const upstream = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: buildGeminiPrompt(rawQuery) }] }],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-        },
-      }),
-    });
-
-    if (!upstream.ok) {
-      let detail = '';
-      try {
-        const errPayload = (await upstream.json()) as { error?: { message?: string } };
-        if (errPayload?.error?.message) {
-          detail = ` (${sanitizeErrorMessage(errPayload.error.message, apiKey)})`;
-        }
-      } catch {
-        /* ignora se corpo não for JSON */
-      }
-
-      const reason =
-        upstream.status === 429
-          ? `Cota temporária da API Gemini atingida (HTTP 429). Preencha manualmente ou tente novamente em instantes.`
-          : upstream.status === 401 || upstream.status === 403
-            ? `Chave GEMINI_API_KEY recusada pelo Google (HTTP ${upstream.status})${detail}. Confira a chave na Vercel.`
-            : upstream.status === 404
-              ? `Modelo "${model}" não encontrado na API Gemini (HTTP 404)${detail}. Verifique GEMINI_MODEL.`
-              : `A API Gemini retornou HTTP ${upstream.status}${detail}. Preencha os dados manualmente.`;
-
-      // Nunca grava erro no cache
-      res.status(200).json({
-        fallbackManual: true,
-        httpStatus: upstream.status,
-        reason,
-      });
-      return;
-    }
-
-    const payload = (await upstream.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
-    };
-    const text =
-      payload.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text || '')
-        .join('\n')
-        .trim() || '';
-
-    const parsed = parseJsonFromGemini(text);
-    const sanitized = parsed ? sanitizeLookupPayload(parsed) : null;
-
-    if (!sanitized) {
-      // Nunca grava resposta inválida no cache
-      res.status(200).json({
-        fallbackManual: true,
-        reason: 'A IA retornou uma resposta incompleta que não pôde ser interpretada em JSON. Preencha os dados manualmente.',
-      });
-      return;
-    }
-
-    setCached(normalizedKey, sanitized);
-    res.status(200).json({ ...sanitized, cached: false, fallbackManual: false });
-  } catch (err) {
-    const isAbort = err instanceof Error && err.name === 'AbortError';
-    res.status(200).json({
+  if (!gemini.ok) {
+    // Nunca grava erro no cache; em falha transitória após retries/fallback devolve HTTP 503 limpo
+    const httpStatus = gemini.status === 503 ? 503 : 200;
+    res.status(httpStatus).json({
       fallbackManual: true,
-      reason: isAbort
-        ? 'A consulta à API Gemini excedeu o tempo limite (14s). Tente novamente ou preencha manualmente.'
-        : 'Falha de rede ao consultar a API Gemini. Preencha os dados manualmente.',
+      httpStatus: gemini.upstreamStatus ?? gemini.status,
+      reason: gemini.reason,
     });
-  } finally {
-    clearTimeout(timeout);
+    return;
   }
+
+  const parsed = parseJsonFromGemini(gemini.text);
+  const sanitized = parsed ? sanitizeLookupPayload(parsed) : null;
+
+  if (!sanitized) {
+    // Nunca grava resposta inválida no cache
+    res.status(503).json({
+      fallbackManual: true,
+      httpStatus: 503,
+      reason:
+        'A IA retornou uma ficha incompleta fora do formato JSON esperado. Utilize o "Modo Manual" para preencher os dados.',
+    });
+    return;
+  }
+
+  setCached(normalizedKey, sanitized);
+  res.status(200).json({
+    ...sanitized,
+    cached: false,
+    fallbackManual: false,
+    model: gemini.model,
+    usedFallback: gemini.usedFallback,
+  });
 }

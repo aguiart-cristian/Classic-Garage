@@ -1,0 +1,318 @@
+/**
+ * Shared Gemini REST API helper with automatic retry, exponential backoff,
+ * and automatic fallback to a lighter secondary model on transient 503/429 errors.
+ *
+ * Designed to stay well within Vercel Serverless Function timeout budgets (< 10s total).
+ */
+
+declare const process: { env: Record<string, string | undefined> };
+
+export const DEFAULT_PRIMARY_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
+
+export interface GeminiJsonRequest {
+  apiKey: string;
+  prompt: string;
+  systemInstruction?: string;
+  temperature?: number;
+  primaryModel?: string;
+  fallbackModel?: string;
+  /** Backoff delays in ms: [before retry 2 on primary, before fallback model]. Default: [600, 1200]. */
+  retryDelaysMs?: [number, number];
+  /** Total wall-clock budget in ms (must stay < 10_000ms for Vercel Serverless). Default: 9_200. */
+  totalBudgetMs?: number;
+  /** Per-request timeout cap in ms. Default: 4_200. */
+  perAttemptTimeoutMs?: number;
+  /** Optional DI hooks for deterministic unit tests. */
+  fetchImpl?: typeof fetch;
+  sleepImpl?: (ms: number) => Promise<void>;
+}
+
+export type GeminiFallbackResult =
+  | {
+      ok: true;
+      text: string;
+      model: string;
+      usedFallback: boolean;
+      attempts: number;
+    }
+  | {
+      ok: false;
+      /** HTTP status to report back to the caller (503 when all transient attempts fail). */
+      status: number;
+      upstreamStatus?: number;
+      retryable: boolean;
+      model: string;
+      attempts: number;
+      /** User-facing message strictly in Brazilian Portuguese (pt-BR). */
+      reason: string;
+    };
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function sanitizeSecretError(msg: string, secret: string): string {
+  const safe = secret ? msg.split(secret).join('[REDACTED]') : msg;
+  return safe.replace(/\s+/g, ' ').trim().slice(0, 180);
+}
+
+/** Never retry 400/401/403 client/auth errors; only retry 429, 503, and transient 5xx/network failures. */
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 503 || status === 429 || status === 500 || status === 502 || status === 504;
+}
+
+function shouldTryFallbackModel(status?: number): boolean {
+  // Fallback when primary is overloaded (503/429), has transient 5xx/network failure, or model name returned 404.
+  return status === undefined || isRetryableHttpStatus(status) || status === 404;
+}
+
+function extractGeminiText(payload: unknown): string {
+  const data = payload as {
+    candidates?: { content?: { parts?: { text?: string }[] } }[];
+  };
+  return (
+    data?.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text || '')
+      .join('\n')
+      .trim() || ''
+  );
+}
+
+interface SingleAttemptResult {
+  ok: boolean;
+  text?: string;
+  upstreamStatus?: number;
+  detail?: string;
+  isAbort?: boolean;
+  isNetworkError?: boolean;
+}
+
+async function runSingleGeminiAttempt(params: {
+  endpoint: string;
+  apiKey: string;
+  bodyString: string;
+  timeoutMs: number;
+  fetchImpl: typeof fetch;
+}): Promise<SingleAttemptResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(500, params.timeoutMs));
+
+  try {
+    const res = await params.fetchImpl(params.endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': params.apiKey,
+      },
+      signal: controller.signal,
+      body: params.bodyString,
+    });
+
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errPayload = (await res.json()) as { error?: { message?: string } };
+        if (errPayload?.error?.message) {
+          detail = sanitizeSecretError(errPayload.error.message, params.apiKey);
+        }
+      } catch {
+        /* ignore non-JSON upstream error bodies */
+      }
+      return { ok: false, upstreamStatus: res.status, detail };
+    }
+
+    const payload = await res.json();
+    const text = extractGeminiText(payload);
+    if (!text) {
+      return { ok: false, upstreamStatus: 503, detail: 'Resposta vazia da API Gemini.' };
+    }
+    return { ok: true, text };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return { ok: false, isAbort, isNetworkError: !isAbort };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Calls Google Gemini JSON generation with:
+ * 1. Primary model (up to 2 attempts on 503/429/transient network errors with short backoff).
+ * 2. Automatic fallback to a lighter secondary model (`GEMINI_FALLBACK_MODEL`, default `gemini-2.5-flash-lite`)
+ *    preserving the exact same systemInstruction, prompt, and JSON responseMimeType.
+ * 3. Clean pt-BR error messaging instructing the user to use "Modo Manual" if all attempts fail.
+ */
+export async function callGeminiJsonWithFallback(
+  req: GeminiJsonRequest,
+): Promise<GeminiFallbackResult> {
+  const fetchImpl = req.fetchImpl ?? fetch;
+  const sleep = req.sleepImpl ?? defaultSleep;
+  const primaryModel = req.primaryModel?.trim() || process.env.GEMINI_MODEL?.trim() || DEFAULT_PRIMARY_MODEL;
+  const fallbackModel =
+    req.fallbackModel?.trim() || process.env.GEMINI_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL;
+  const [firstDelayMs, secondDelayMs] = req.retryDelaysMs ?? [600, 1200];
+  const totalBudgetMs = Math.min(req.totalBudgetMs ?? 9_200, 9_500);
+  const perAttemptCapMs = req.perAttemptTimeoutMs ?? 4_200;
+
+  const requestBody: Record<string, unknown> = {
+    contents: [{ role: 'user', parts: [{ text: req.prompt }] }],
+    generationConfig: {
+      temperature: req.temperature ?? 0.25,
+      responseMimeType: 'application/json',
+    },
+  };
+  if (req.systemInstruction?.trim()) {
+    requestBody.systemInstruction = { parts: [{ text: req.systemInstruction.trim() }] };
+  }
+  const bodyString = JSON.stringify(requestBody);
+
+  const startedAt = Date.now();
+  const remainingMs = () => totalBudgetMs - (Date.now() - startedAt);
+  const makeEndpoint = (model: string) =>
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+  let attempts = 0;
+  let lastAttempt: SingleAttemptResult = { ok: false };
+  let lastModel = primaryModel;
+
+  // Phase 1: Primary model — up to 2 attempts (only retrying transient 503/429/network errors)
+  for (let i = 0; i < 2; i++) {
+    const rem = remainingMs();
+    if (rem < 900) break;
+
+    if (i === 1) {
+      const delay = Math.min(firstDelayMs, Math.max(0, rem - 1_200));
+      if (delay > 0) await sleep(delay);
+    }
+
+    const attemptTimeout = Math.min(perAttemptCapMs, remainingMs());
+    if (attemptTimeout < 600) break;
+
+    attempts++;
+    lastModel = primaryModel;
+    const res = await runSingleGeminiAttempt({
+      endpoint: makeEndpoint(primaryModel),
+      apiKey: req.apiKey,
+      bodyString,
+      timeoutMs: attemptTimeout,
+      fetchImpl,
+    });
+    lastAttempt = res;
+
+    if (res.ok && res.text) {
+      return {
+        ok: true,
+        text: res.text,
+        model: primaryModel,
+        usedFallback: false,
+        attempts,
+      };
+    }
+
+    // Never retry 400, 401, 403, or 404 on the same model
+    if (res.upstreamStatus !== undefined && !isRetryableHttpStatus(res.upstreamStatus)) {
+      break;
+    }
+  }
+
+  // Non-retryable auth/client errors (400/401/403): return immediately without falling back
+  if (
+    lastAttempt.upstreamStatus === 400 ||
+    lastAttempt.upstreamStatus === 401 ||
+    lastAttempt.upstreamStatus === 403
+  ) {
+    const detailSuffix = lastAttempt.detail ? ` (${lastAttempt.detail})` : '';
+    const reason =
+      lastAttempt.upstreamStatus === 400
+        ? `A requisição foi recusada pela API Gemini (HTTP 400)${detailSuffix}. Utilize o "Modo Manual" para continuar.`
+        : `Chave GEMINI_API_KEY recusada pelo Google (HTTP ${lastAttempt.upstreamStatus})${detailSuffix}. Revise a variável na Vercel ou utilize o "Modo Manual".`;
+
+    return {
+      ok: false,
+      status: lastAttempt.upstreamStatus,
+      upstreamStatus: lastAttempt.upstreamStatus,
+      retryable: false,
+      model: lastModel,
+      attempts,
+      reason,
+    };
+  }
+
+  // Phase 2: Automatic fallback to lighter secondary model if distinct & budget allows
+  if (
+    fallbackModel &&
+    fallbackModel !== primaryModel &&
+    shouldTryFallbackModel(lastAttempt.upstreamStatus)
+  ) {
+    const remBeforeWait = remainingMs();
+    if (remBeforeWait >= 1_500) {
+      const delay = Math.min(secondDelayMs, Math.max(0, remBeforeWait - 1_500));
+      if (delay > 0) await sleep(delay);
+
+      const fallbackTimeout = Math.min(perAttemptCapMs, remainingMs());
+      if (fallbackTimeout >= 800) {
+        attempts++;
+        lastModel = fallbackModel;
+        const fallbackRes = await runSingleGeminiAttempt({
+          endpoint: makeEndpoint(fallbackModel),
+          apiKey: req.apiKey,
+          bodyString,
+          timeoutMs: fallbackTimeout,
+          fetchImpl,
+        });
+        lastAttempt = fallbackRes;
+
+        if (fallbackRes.ok && fallbackRes.text) {
+          return {
+            ok: true,
+            text: fallbackRes.text,
+            model: fallbackModel,
+            usedFallback: true,
+            attempts,
+          };
+        }
+
+        // If fallback itself returned 400/401/403, surface that cleanly
+        if (
+          fallbackRes.upstreamStatus === 400 ||
+          fallbackRes.upstreamStatus === 401 ||
+          fallbackRes.upstreamStatus === 403
+        ) {
+          const detailSuffix = fallbackRes.detail ? ` (${fallbackRes.detail})` : '';
+          return {
+            ok: false,
+            status: fallbackRes.upstreamStatus,
+            upstreamStatus: fallbackRes.upstreamStatus,
+            retryable: false,
+            model: fallbackModel,
+            attempts,
+            reason: `Chave ou requisição recusada pela API Gemini (HTTP ${fallbackRes.upstreamStatus})${detailSuffix}. Utilize o "Modo Manual" para continuar.`,
+          };
+        }
+      }
+    }
+  }
+
+  // All attempts exhausted on transient 503/429/network/timeout -> clean HTTP 503 with pt-BR guidance
+  const codeHint =
+    lastAttempt.upstreamStatus === 429
+      ? 'cota temporária atingida (HTTP 429)'
+      : lastAttempt.upstreamStatus === 503
+        ? 'alta demanda temporária nos servidores da IA (HTTP 503)'
+        : lastAttempt.isAbort
+          ? 'tempo limite excedido'
+          : lastAttempt.upstreamStatus
+            ? `indisponibilidade temporária (HTTP ${lastAttempt.upstreamStatus})`
+            : 'falha temporária de conexão com a IA';
+
+  return {
+    ok: false,
+    status: 503,
+    upstreamStatus: lastAttempt.upstreamStatus,
+    retryable: true,
+    model: lastModel,
+    attempts,
+    reason: `Não foi possível concluir automaticamente por ${codeHint}, mesmo após nova tentativa e modelo alternativo. Utilize o "Modo Manual" para continuar imediatamente sem perder seus dados.`,
+  };
+}
