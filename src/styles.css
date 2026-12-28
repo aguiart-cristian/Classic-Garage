@@ -5778,3 +5778,46 @@ select.select::picker-icon {
     padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* ===================================================================== */
+/* Desktop-Only Pinned Sidebar (Mobile/Tablet Drawer Untouched)          */
+/* ===================================================================== */
+
+@media (min-width: 961px) {
+  /* Use clip instead of hidden on desktop so position: sticky works cleanly */
+  html,
+  body {
+    overflow-x: clip;
+  }
+
+  .sidebar {
+    position: sticky;
+    top: 0;
+    align-self: flex-start;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .sidebar-brand,
+  .sidebar-vehicle,
+  .sidebar-vehicle-switcher,
+  .sidebar-controls,
+  .sidebar-foot {
+    flex-shrink: 0;
+  }
+
+  .sidebar-nav {
+    flex: 1 1 auto;
+    min-height: 120px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .workflow-sticky {
+    z-index: 25;
+  }
+}
