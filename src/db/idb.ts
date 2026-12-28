@@ -8,7 +8,7 @@ import { MONEY_STORES, convertRecordMoneyToCents } from './migrations';
 import type { SchemaMeta } from '../types';
 
 export const DB_NAME = 'classic-garage';
-export const DB_VERSION = 7;
+export const DB_VERSION = 8;
 
 export const STORES = [
   'meta',
@@ -38,6 +38,7 @@ export const STORES = [
   'analyses',
   'analysisDossiers',
   'analysisSessions',
+  'actionPlanConfigs',
   'actionItems',
   'chats',
   'activity',
@@ -69,6 +70,7 @@ export const VEHICLE_STORES: StoreName[] = [
   'analyses',
   'analysisDossiers',
   'analysisSessions',
+  'actionPlanConfigs',
   'actionItems',
   'chats',
   'activity',
@@ -238,6 +240,14 @@ function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
         const s = db.createObjectStore(name, { keyPath: 'id' });
         s.createIndex('vehicleId', 'vehicleId', { unique: false });
       }
+    }
+  }
+
+  if (oldVersion < 8) {
+    // v8: additive store for Action Plan scheduling & autopilot configuration per vehicle.
+    if (!db.objectStoreNames.contains('actionPlanConfigs')) {
+      const s = db.createObjectStore('actionPlanConfigs', { keyPath: 'id' });
+      s.createIndex('vehicleId', 'vehicleId', { unique: false });
     }
     const metaStore = tx.objectStore('meta');
     const getMeta = metaStore.get('schema');

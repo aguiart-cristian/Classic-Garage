@@ -1,6 +1,6 @@
 /**
- * Plano de Ação — Execução de reparos, compras e fechamento de ciclo com
- * registro imutável de manutenção e aprovação automática dos itens de vistoria vinculados.
+ * Plano de Ação — Configuração (Montar Manualmente ou Recomendar com IA),
+ * execução com cronograma mensal, controle financeiro em R$ e fechamento de ciclo.
  */
 import { useMemo, useState } from 'preact/hooks';
 import { Icon } from '../components/Icon';
@@ -11,12 +11,14 @@ import {
   Button,
   Card,
   ConfirmDialog,
+  DateInput,
   EmptyState,
   Field,
   Modal,
   MoneyInput,
   NumberInput,
   PageHeader,
+  ProgressBar,
   Select,
   TextArea,
   TextInput,
@@ -26,24 +28,42 @@ import {
   deleteActionItem,
   newActionItem,
   saveActionItem,
+  saveGeneratedActionPlan,
 } from '../db/repo';
 import {
   ACTION_PRIORITY_OPTIONS,
+  ACTION_PRIORITY_RANK,
   ACTION_SOURCE_LABELS,
   ACTION_STATUS_OPTIONS,
   actionTotalCents,
+  autoScheduleDraftTasks,
+  buildActionPlanPrompt,
+  buildTriageSummary,
   computeActionPlanTotals,
+  computeMonthlyBudgetIndicator,
+  currentYearMonth,
+  findActiveActionForInspectionItem,
+  formatMonthPT,
   getActionPriorityMeta,
   getActionStatusMeta,
+  groupActionItemsByMonth,
+  inferActionPriorityFromTriage,
+  parseAndValidateAnalysisJson,
   sortActionItems,
+  type SchedulableTaskDraft,
 } from '../lib/workflow';
-import { formatBRL, formatDate, formatKm } from '../lib/utils';
+import { formatBRL, formatDate, formatKm, sumCents, uid } from '../lib/utils';
+import { generateActionPlanViaApi } from '../services/actionPlanAi';
 import { useApp, useCollection, useMediaQuery } from '../state/hooks';
 import type {
   ActionItem,
+  ActionPlanConfig,
+  ActionPlanMode,
   ActionPriority,
   ActionStatus,
+  AnalysisSession,
   Cents,
+  InspectionCategory,
   InspectionItem,
 } from '../types';
 
@@ -55,33 +75,90 @@ function normalizeExternalUrl(raw?: string): string | null {
   return null;
 }
 
+interface ReviewableTaskDraft extends SchedulableTaskDraft {
+  selected: boolean;
+  legalNote?: string;
+}
+
 export function ActionPlanPage() {
   const { vehicle } = useApp();
   const isMobile = useMediaQuery('(max-width: 820px)');
 
   const rawActions = useCollection<ActionItem>('actionItems', vehicle.id);
+  const planConfigs = useCollection<ActionPlanConfig>('actionPlanConfigs', vehicle.id);
+  const categories = useCollection<InspectionCategory>('inspectionCategories', vehicle.id);
   const inspectionItems = useCollection<InspectionItem>('inspectionItems', vehicle.id);
+  const analysisSessions = useCollection<AnalysisSession>('analysisSessions', vehicle.id);
 
+  const planConfig = planConfigs[0] ?? null;
   const actions = useMemo(() => sortActionItems(rawActions), [rawActions]);
   const totals = useMemo(() => computeActionPlanTotals(actions), [actions]);
+  const monthlyBudget = useMemo(
+    () => computeMonthlyBudgetIndicator(actions, planConfig),
+    [actions, planConfig],
+  );
+  const triage = useMemo(
+    () => buildTriageSummary(categories, inspectionItems),
+    [categories, inspectionItems],
+  );
   const inspNameMap = useMemo(
     () => new Map(inspectionItems.map((i) => [i.id, i.name])),
     [inspectionItems],
   );
+  const validItemIds = useMemo(
+    () => new Set(inspectionItems.map((i) => i.id)),
+    [inspectionItems],
+  );
 
-  // View & filters
-  const [desktopView, setDesktopView] = useState<'list' | 'columns'>('list');
+  // Latest unpromoted analysis recommendations
+  const latestUnpromotedRecs = useMemo(() => {
+    if (analysisSessions.length === 0) return [];
+    const latest = [...analysisSessions].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];
+    return latest.recommendations
+      .filter((r) => !r.promotedToActionId)
+      .map((r) => ({ sessionId: latest.id, rec: r }));
+  }, [analysisSessions]);
+
+  // Views & filters
+  const [desktopView, setDesktopView] = useState<'list' | 'columns' | 'month'>('list');
+  const [mobileGroupByMonth, setMobileGroupByMonth] = useState(false);
   const [statusFilter, setStatusFilter] = useState<ActionStatus | 'all'>('all');
   const [priorityFilter, setPriorityFilter] = useState<ActionPriority | 'all'>('all');
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'info' | 'danger'; text: string } | null>(null);
 
-  // Create / Edit modal state
+  // Plan Setup / Generator Modal state
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [setupMode, setSetupMode] = useState<ActionPlanMode>('manual');
+  const [cfgMonthlyBudget, setCfgMonthlyBudget] = useState<Cents | null>(null);
+  const [cfgTasksPerMonth, setCfgTasksPerMonth] = useState<number | null>(null);
+  const [cfgTargetEndDate, setCfgTargetEndDate] = useState('');
+  const [manualDrafts, setManualDrafts] = useState<ReviewableTaskDraft[]>([]);
+  const [customTitle, setCustomTitle] = useState('');
+  const [customCategory, setCustomCategory] = useState('Manutenção');
+  const [customPriority, setCustomPriority] = useState<ActionPriority>('preventive');
+  const [customPartsCost, setCustomPartsCost] = useState<Cents | null>(0);
+  const [customLaborCost, setCustomLaborCost] = useState<Cents | null>(0);
+
+  // AI Autopilot state inside Setup Modal
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiWarning, setAiWarning] = useState<string | null>(null);
+  const [aiSummary, setAiSummary] = useState('');
+  const [aiPromptVisible, setAiPromptVisible] = useState(false);
+  const [aiPasteText, setAiPasteText] = useState('');
+  const [aiValidationErrors, setAiValidationErrors] = useState<string[]>([]);
+  const [aiDrafts, setAiDrafts] = useState<ReviewableTaskDraft[]>([]);
+  const [savingPlan, setSavingPlan] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
+
+  // Create / Edit single task modal state
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<ActionItem | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftCategory, setDraftCategory] = useState('');
   const [draftPriority, setDraftPriority] = useState<ActionPriority>('preventive');
   const [draftStatus, setDraftStatus] = useState<ActionStatus>('pending');
+  const [draftScheduledMonth, setDraftScheduledMonth] = useState('');
+  const [draftTargetDate, setDraftTargetDate] = useState('');
   const [draftPartName, setDraftPartName] = useState('');
   const [draftPartsCost, setDraftPartsCost] = useState<Cents | null>(0);
   const [draftLaborCost, setDraftLaborCost] = useState<Cents | null>(0);
@@ -104,11 +181,15 @@ export function ActionPlanPage() {
   const [deleteTarget, setDeleteTarget] = useState<ActionItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const effectiveView = isMobile ? 'list' : desktopView;
+  const effectiveView: 'list' | 'columns' | 'month' = isMobile
+    ? mobileGroupByMonth
+      ? 'month'
+      : 'list'
+    : desktopView;
 
   const filteredActions = useMemo(() => {
     return actions.filter((item) => {
-      if (effectiveView === 'list' && statusFilter !== 'all' && item.status !== statusFilter) {
+      if (effectiveView !== 'columns' && statusFilter !== 'all' && item.status !== statusFilter) {
         return false;
       }
       if (priorityFilter !== 'all' && item.priority !== priorityFilter) {
@@ -118,12 +199,288 @@ export function ActionPlanPage() {
     });
   }, [actions, effectiveView, statusFilter, priorityFilter]);
 
+  const monthlyGroups = useMemo(
+    () => groupActionItemsByMonth(filteredActions),
+    [filteredActions],
+  );
+
+  // Prompt for AI Autopilot mode
+  const aiPlanPrompt = useMemo(
+    () =>
+      buildActionPlanPrompt({
+        vehicle,
+        flaggedItems: [...triage.critical, ...triage.attention],
+        existingRecommendations: latestUnpromotedRecs.map((x) => x.rec),
+        existingOpenActions: actions.filter((a) => a.status !== 'done'),
+        constraints: {
+          monthlyBudgetLimit: cfgMonthlyBudget,
+          tasksPerMonth: cfgTasksPerMonth,
+          targetEndDate: cfgTargetEndDate,
+        },
+      }),
+    [vehicle, triage, latestUnpromotedRecs, actions, cfgMonthlyBudget, cfgTasksPerMonth, cfgTargetEndDate],
+  );
+
+  function buildInitialManualCandidates(): ReviewableTaskDraft[] {
+    const out: ReviewableTaskDraft[] = [];
+    const coveredInspIds = new Set<string>();
+
+    // 1. Unpromoted recommendations from Central de Análise
+    for (const { sessionId, rec } of latestUnpromotedRecs) {
+      rec.linkedInspectionItemIds.forEach((id) => coveredInspIds.add(id));
+      out.push({
+        id: uid(),
+        selected: true,
+        title: rec.title,
+        category: rec.category,
+        priority: rec.priority,
+        linkedInspectionItemIds: [...rec.linkedInspectionItemIds],
+        partsCost: rec.estimatedPartsCost,
+        laborCost: rec.estimatedLaborCost,
+        notes: rec.diagnosis,
+        legalNote: rec.legalNote,
+        scheduledMonth: rec.scheduledMonth || '',
+        targetDate: rec.targetDate || '',
+        source: 'analysis',
+        analysisSessionId: sessionId,
+        recommendationId: rec.id,
+      });
+    }
+
+    // 2. Flagged inspection items not yet in Action Plan or covered by a recommendation
+    for (const entry of [...triage.critical, ...triage.attention]) {
+      if (coveredInspIds.has(entry.item.id)) continue;
+      if (findActiveActionForInspectionItem(actions, entry.item.id)) continue;
+      out.push({
+        id: uid(),
+        selected: entry.severity === 'critical',
+        title: entry.item.name,
+        category: entry.category?.name || 'Vistoria',
+        priority: inferActionPriorityFromTriage(entry),
+        linkedInspectionItemIds: [entry.item.id],
+        partsCost: entry.item.estimatedCost ?? 0,
+        laborCost: 0,
+        notes: [entry.diagnosisSummary, entry.item.notes.trim()].filter(Boolean).join(' — '),
+        scheduledMonth: '',
+        targetDate: '',
+        source: 'report_shortcut',
+      });
+    }
+
+    return out.sort((a, b) => ACTION_PRIORITY_RANK[a.priority] - ACTION_PRIORITY_RANK[b.priority]);
+  }
+
+  function openSetupModal(initialMode: ActionPlanMode = planConfig?.mode || 'manual') {
+    setSetupMode(initialMode);
+    setCfgMonthlyBudget(planConfig?.monthlyBudgetLimit ?? null);
+    setCfgTasksPerMonth(planConfig?.tasksPerMonth ?? null);
+    setCfgTargetEndDate(planConfig?.targetEndDate ?? '');
+    setManualDrafts(
+      autoScheduleDraftTasks(buildInitialManualCandidates(), {
+        monthlyBudgetLimit: planConfig?.monthlyBudgetLimit ?? null,
+        tasksPerMonth: planConfig?.tasksPerMonth ?? null,
+        targetEndDate: planConfig?.targetEndDate ?? '',
+      }),
+    );
+    setCustomTitle('');
+    setCustomCategory('Manutenção');
+    setCustomPriority('preventive');
+    setCustomPartsCost(0);
+    setCustomLaborCost(0);
+    setAiWarning(null);
+    setAiSummary('');
+    setAiPromptVisible(false);
+    setAiPasteText('');
+    setAiValidationErrors([]);
+    setAiDrafts([]);
+    setSetupError(null);
+    setSetupOpen(true);
+  }
+
+  function handleAutoDistributeManual() {
+    setManualDrafts((prev) => {
+      const cleared = prev.map((t) => ({ ...t, scheduledMonth: '' }));
+      const selectedOnly = cleared.filter((t) => t.selected);
+      const unselected = cleared.filter((t) => !t.selected);
+      const scheduled = autoScheduleDraftTasks(selectedOnly, {
+        monthlyBudgetLimit: cfgMonthlyBudget,
+        tasksPerMonth: cfgTasksPerMonth,
+        targetEndDate: cfgTargetEndDate,
+      });
+      return [...scheduled, ...unselected].sort(
+        (a, b) => ACTION_PRIORITY_RANK[a.priority] - ACTION_PRIORITY_RANK[b.priority],
+      );
+    });
+  }
+
+  function handleAddCustomManualDraft() {
+    if (!customTitle.trim()) return;
+    const created: ReviewableTaskDraft = {
+      id: uid(),
+      selected: true,
+      title: customTitle.trim(),
+      category: customCategory.trim() || 'Geral',
+      priority: customPriority,
+      linkedInspectionItemIds: [],
+      partsCost: customPartsCost ?? 0,
+      laborCost: customLaborCost ?? 0,
+      scheduledMonth: currentYearMonth(),
+      targetDate: '',
+      source: 'manual',
+    };
+    setManualDrafts((prev) =>
+      [...prev, created].sort(
+        (a, b) => ACTION_PRIORITY_RANK[a.priority] - ACTION_PRIORITY_RANK[b.priority],
+      ),
+    );
+    setCustomTitle('');
+    setCustomPartsCost(0);
+    setCustomLaborCost(0);
+  }
+
+  async function handleCopyAiPlanPrompt() {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(aiPlanPrompt);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = aiPlanPrompt;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setFeedback({
+        tone: 'success',
+        text: 'Prompt do Plano de Ação copiado! Cole no ChatGPT, Gemini ou Claude e importe o JSON abaixo.',
+      });
+    } catch {
+      setAiPromptVisible(true);
+    }
+  }
+
+  function loadRecsIntoAiDrafts(
+    summary: string,
+    recs: ReturnType<typeof parseAndValidateAnalysisJson> extends infer R
+      ? R extends { ok: true; recommendations: infer L }
+        ? L
+        : never
+      : never,
+  ) {
+    setAiSummary(summary);
+    const rawDrafts: ReviewableTaskDraft[] = recs.map((r) => ({
+      id: uid(),
+      selected: true,
+      title: r.title,
+      category: r.category,
+      priority: r.priority,
+      linkedInspectionItemIds: [...r.linkedInspectionItemIds],
+      partsCost: r.estimatedPartsCost,
+      laborCost: r.estimatedLaborCost,
+      notes: [r.diagnosis, r.legalNote ? `Atenção CTB/CONTRAN: ${r.legalNote}` : '']
+        .filter(Boolean)
+        .join('\n'),
+      legalNote: r.legalNote,
+      scheduledMonth: r.scheduledMonth || '',
+      targetDate: r.targetDate || '',
+      source: 'ai_plan',
+    }));
+    setAiDrafts(
+      autoScheduleDraftTasks(rawDrafts, {
+        monthlyBudgetLimit: cfgMonthlyBudget,
+        tasksPerMonth: cfgTasksPerMonth,
+        targetEndDate: cfgTargetEndDate,
+      }),
+    );
+  }
+
+  async function handleGenerateAiPlanViaApi() {
+    setAiBusy(true);
+    setAiWarning(null);
+    setAiValidationErrors([]);
+    try {
+      const res = await generateActionPlanViaApi(aiPlanPrompt, validItemIds);
+      if (!res.ok) {
+        setAiWarning(res.reason);
+        return;
+      }
+      loadRecsIntoAiDrafts(res.summary, res.recommendations);
+    } catch (err) {
+      setAiWarning(
+        (err as Error).message || 'Falha ao gerar o plano via API. Use o Modo Manual (prompt/JSON) abaixo.',
+      );
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  function handleImportAiPlanJson() {
+    setAiValidationErrors([]);
+    if (!aiPasteText.trim()) {
+      setAiValidationErrors(['Cole a resposta da IA contendo o bloco JSON antes de carregar o cronograma.']);
+      return;
+    }
+    const parsed = parseAndValidateAnalysisJson(aiPasteText, validItemIds);
+    if (!parsed.ok) {
+      setAiValidationErrors(parsed.errors);
+      return;
+    }
+    loadRecsIntoAiDrafts(parsed.summary, parsed.recommendations);
+    setAiPasteText('');
+  }
+
+  async function handleSaveSetupPlan() {
+    const activeList = setupMode === 'manual' ? manualDrafts : aiDrafts;
+    const chosen = activeList.filter((t) => t.selected);
+    setSetupError(null);
+    setSavingPlan(true);
+    try {
+      const res = await saveGeneratedActionPlan(
+        vehicle.id,
+        {
+          mode: setupMode,
+          monthlyBudgetLimit: cfgMonthlyBudget,
+          tasksPerMonth: cfgTasksPerMonth,
+          targetEndDate: cfgTargetEndDate,
+        },
+        chosen.map((t) => ({
+          title: t.title,
+          category: t.category,
+          priority: t.priority,
+          source: setupMode === 'ai_autopilot' ? 'ai_plan' : t.source,
+          analysisSessionId: t.analysisSessionId,
+          recommendationId: t.recommendationId,
+          linkedInspectionItemIds: t.linkedInspectionItemIds,
+          scheduledMonth: t.scheduledMonth || undefined,
+          targetDate: t.targetDate || undefined,
+          partsCost: t.partsCost,
+          laborCost: t.laborCost,
+          notes: t.notes,
+        })),
+      );
+      setSetupOpen(false);
+      const modeLabel = setupMode === 'ai_autopilot' ? 'Recomendar com IA' : 'Montar Manualmente';
+      setFeedback({
+        tone: 'success',
+        text: `Plano de Ação salvo (${modeLabel}): ${res.created.length} tarefa(s) adicionada(s)${
+          res.skipped > 0 ? `, ${res.skipped} já existente(s) ignorada(s)` : ''
+        }.`,
+      });
+    } catch (err) {
+      setSetupError((err as Error).message || 'Não foi possível salvar o Plano de Ação.');
+    } finally {
+      setSavingPlan(false);
+    }
+  }
+
   function openCreateModal() {
     setEditingItem(null);
     setDraftTitle('');
     setDraftCategory('Manutenção');
     setDraftPriority('preventive');
     setDraftStatus('pending');
+    setDraftScheduledMonth(currentYearMonth());
+    setDraftTargetDate('');
     setDraftPartName('');
     setDraftPartsCost(0);
     setDraftLaborCost(0);
@@ -140,6 +497,8 @@ export function ActionPlanPage() {
     setDraftCategory(item.category);
     setDraftPriority(item.priority);
     setDraftStatus(item.status);
+    setDraftScheduledMonth(item.scheduledMonth || '');
+    setDraftTargetDate(item.targetDate || '');
     setDraftPartName(item.partName || '');
     setDraftPartsCost(item.partsCost);
     setDraftLaborCost(item.laborCost);
@@ -193,12 +552,18 @@ export function ActionPlanPage() {
         : newActionItem(vehicle.id, { source: 'manual' });
 
       const wantsDoneNow = draftStatus === 'done' && editingItem?.status !== 'done';
+      const normalizedMonth =
+        draftScheduledMonth.trim() ||
+        (draftTargetDate.trim() ? draftTargetDate.trim().slice(0, 7) : '');
+
       const saved = await saveActionItem({
         ...base,
         title: draftTitle.trim(),
         category: draftCategory.trim() || 'Geral',
         priority: draftPriority,
         status: wantsDoneNow ? (editingItem?.status ?? 'pending') : draftStatus,
+        scheduledMonth: normalizedMonth || undefined,
+        targetDate: draftTargetDate.trim() || undefined,
         partName: draftPartName.trim() || undefined,
         partsCost: draftPartsCost ?? 0,
         laborCost: draftLaborCost ?? 0,
@@ -213,7 +578,9 @@ export function ActionPlanPage() {
       } else {
         setFeedback({
           tone: 'success',
-          text: editingItem ? `Tarefa "${saved.title}" atualizada.` : `Tarefa "${saved.title}" adicionada ao Plano de Ação.`,
+          text: editingItem
+            ? `Tarefa "${saved.title}" atualizada.`
+            : `Tarefa "${saved.title}" adicionada ao Plano de Ação.`,
         });
       }
     } catch (err) {
@@ -267,6 +634,133 @@ export function ActionPlanPage() {
     }
   }
 
+  function renderDraftReviewList(
+    drafts: ReviewableTaskDraft[],
+    setDrafts: (updater: (prev: ReviewableTaskDraft[]) => ReviewableTaskDraft[]) => void,
+  ) {
+    // Live monthly spend preview
+    const byMonth = new Map<string, Cents>();
+    for (const t of drafts) {
+      if (!t.selected) continue;
+      const key = t.scheduledMonth || 'sem-mes';
+      byMonth.set(key, (byMonth.get(key) ?? 0) + sumCents([t.partsCost, t.laborCost]));
+    }
+    const sortedMonthKeys = Array.from(byMonth.keys()).sort((a, b) =>
+      a === 'sem-mes' ? 1 : b === 'sem-mes' ? -1 : a.localeCompare(b),
+    );
+
+    return (
+      <div class="stack">
+        {sortedMonthKeys.length > 0 && (
+          <div class="plan-month-summary-bar" aria-label="Resumo de gastos por mês previsto">
+            {sortedMonthKeys.map((mk) => {
+              const spend = byMonth.get(mk) ?? 0;
+              const over =
+                cfgMonthlyBudget !== null && cfgMonthlyBudget > 0 && spend > cfgMonthlyBudget;
+              return (
+                <span key={mk} class={`plan-month-chip ${over ? 'is-over' : ''}`}>
+                  <strong>{mk === 'sem-mes' ? 'Sem mês' : formatMonthPT(mk)}:</strong>{' '}
+                  <span class="tabular">{formatBRL(spend)}</span>
+                  {over && ' (acima do teto)'}
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        <div class="plan-review-list">
+          {drafts.map((task) => {
+            const prio = getActionPriorityMeta(task.priority);
+            return (
+              <div
+                key={task.id}
+                class={`plan-review-row priority-${task.priority} ${task.selected ? '' : 'is-unselected'}`}
+              >
+                <div class="plan-review-top">
+                  <label class="plan-review-check">
+                    <input
+                      type="checkbox"
+                      checked={task.selected}
+                      onChange={() =>
+                        setDrafts((prev) =>
+                          prev.map((x) => (x.id === task.id ? { ...x, selected: !x.selected } : x)),
+                        )
+                      }
+                    />
+                    <strong>{task.title}</strong>
+                  </label>
+                  <div class="row-wrap">
+                    <Badge tone={prio.tone}>{prio.label}</Badge>
+                    <Badge tone="muted">{task.category}</Badge>
+                    {task.legalNote && <Badge tone="danger">CTB/CONTRAN</Badge>}
+                  </div>
+                </div>
+
+                <div class="plan-review-fields">
+                  <Field label="Mês previsto" htmlFor={`rev-month-${task.id}`}>
+                    <input
+                      id={`rev-month-${task.id}`}
+                      type="month"
+                      class="input"
+                      value={task.scheduledMonth || ''}
+                      onInput={(e) => {
+                        const val = (e.currentTarget as HTMLInputElement).value;
+                        setDrafts((prev) =>
+                          prev.map((x) => (x.id === task.id ? { ...x, scheduledMonth: val } : x)),
+                        );
+                      }}
+                    />
+                  </Field>
+                  <Field label="Prazo" htmlFor={`rev-date-${task.id}`}>
+                    <DateInput
+                      id={`rev-date-${task.id}`}
+                      value={task.targetDate || ''}
+                      onChange={(val) =>
+                        setDrafts((prev) =>
+                          prev.map((x) =>
+                            x.id === task.id
+                              ? {
+                                  ...x,
+                                  targetDate: val,
+                                  scheduledMonth: x.scheduledMonth || (val ? val.slice(0, 7) : ''),
+                                }
+                              : x,
+                          ),
+                        )
+                      }
+                    />
+                  </Field>
+                  <Field label="Valor da peça" htmlFor={`rev-parts-${task.id}`}>
+                    <MoneyInput
+                      id={`rev-parts-${task.id}`}
+                      value={task.partsCost}
+                      onChange={(val) =>
+                        setDrafts((prev) =>
+                          prev.map((x) => (x.id === task.id ? { ...x, partsCost: val ?? 0 } : x)),
+                        )
+                      }
+                    />
+                  </Field>
+                  <Field label="Mão de obra" htmlFor={`rev-labor-${task.id}`}>
+                    <MoneyInput
+                      id={`rev-labor-${task.id}`}
+                      value={task.laborCost}
+                      onChange={(val) =>
+                        setDrafts((prev) =>
+                          prev.map((x) => (x.id === task.id ? { ...x, laborCost: val ?? 0 } : x)),
+                        )
+                      }
+                    />
+                  </Field>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   function renderActionCard(item: ActionItem, compact = false) {
     const prio = getActionPriorityMeta(item.priority);
     const stat = getActionStatusMeta(item.status);
@@ -285,6 +779,12 @@ export function ActionPlanPage() {
             <Badge tone={prio.tone}>{prio.label}</Badge>
             <Badge tone="muted">{item.category}</Badge>
             <Badge tone={stat.tone}>{stat.label}</Badge>
+            {item.scheduledMonth && (
+              <Badge tone="info">{formatMonthPT(item.scheduledMonth)}</Badge>
+            )}
+            {item.targetDate && (
+              <Badge tone="muted">Prazo: {formatDate(item.targetDate)}</Badge>
+            )}
           </div>
           <span class="action-source-tag">{ACTION_SOURCE_LABELS[item.source]}</span>
         </div>
@@ -399,21 +899,36 @@ export function ActionPlanPage() {
     );
   }
 
+  const activeDraftCount =
+    setupMode === 'manual'
+      ? manualDrafts.filter((t) => t.selected).length
+      : aiDrafts.filter((t) => t.selected).length;
+
   return (
     <>
       <WorkflowHeader
         activeStep="action"
         actions={
-          <Button variant="primary" size="sm" icon="plus" onClick={openCreateModal}>
-            Nova tarefa
-          </Button>
+          <div class="row-wrap">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="sparkle"
+              onClick={() => openSetupModal(planConfig?.mode || 'manual')}
+            >
+              Criar Plano de Ação
+            </Button>
+            <Button variant="primary" size="sm" icon="plus" onClick={openCreateModal}>
+              Nova tarefa
+            </Button>
+          </div>
         }
       />
 
       <PageHeader
         icon="roadmap"
         title="Plano de Ação"
-        subtitle="Organize orçamentos, peças e oficinas. Ao concluir uma tarefa, a manutenção é registrada e a vistoria é atualizada automaticamente."
+        subtitle="Monte manualmente ou com IA, acompanhe gastos por mês e conclua serviços atualizando a vistoria e o histórico de manutenção."
       />
 
       {feedback && (
@@ -431,8 +946,11 @@ export function ActionPlanPage() {
         </div>
       )}
 
-      {/* Top financial bar */}
-      <section class="action-fin-strip mb" aria-label="Resumo financeiro do Plano de Ação">
+      {/* Top financial bar (+ optional monthly budget indicator) */}
+      <section
+        class={`action-fin-strip mb ${monthlyBudget ? 'has-budget' : ''}`}
+        aria-label="Resumo financeiro do Plano de Ação"
+      >
         <div class="action-fin-card tone-warning">
           <span class="action-fin-label">Falta gastar</span>
           <strong class="action-fin-value tabular">{formatBRL(totals.toSpend)}</strong>
@@ -448,12 +966,32 @@ export function ActionPlanPage() {
           <strong class="action-fin-value tabular">{formatBRL(totals.totalPaid)}</strong>
           <span class="action-fin-hint">{totals.doneCount} serviço(s) concluído(s)</span>
         </div>
+
+        {monthlyBudget && (
+          <div
+            class={`action-fin-card ${monthlyBudget.exceeded ? 'tone-danger' : 'tone-accent'}`}
+          >
+            <span class="action-fin-label">Orçamento mensal ({monthlyBudget.monthLabel})</span>
+            <strong class="action-fin-value tabular">{formatBRL(monthlyBudget.plannedCents)}</strong>
+            <ProgressBar
+              value={monthlyBudget.percent}
+              tone={monthlyBudget.exceeded ? 'danger' : 'accent'}
+              ariaLabel="Uso do orçamento mensal"
+            />
+            <span class="action-fin-hint">
+              Limite: {formatBRL(monthlyBudget.limitCents)} ·{' '}
+              {monthlyBudget.exceeded
+                ? `Excedido em ${formatBRL(Math.abs(monthlyBudget.remainingCents))}`
+                : `Disponível: ${formatBRL(monthlyBudget.remainingCents)}`}
+            </span>
+          </div>
+        )}
       </section>
 
-      {/* Toolbar: view toggle (desktop) + filter chips */}
+      {/* Toolbar: view toggle (desktop Lista / Colunas / Mês) + filter chips */}
       <div class="action-toolbar mb">
         <div class="action-filters">
-          {effectiveView === 'list' && (
+          {effectiveView !== 'columns' && (
             <div class="chips" role="group" aria-label="Filtrar por status">
               <button
                 type="button"
@@ -496,6 +1034,17 @@ export function ActionPlanPage() {
                 {opt.label}
               </button>
             ))}
+            {isMobile && (
+              <button
+                type="button"
+                class={`chip ${mobileGroupByMonth ? 'active' : ''}`}
+                aria-pressed={mobileGroupByMonth}
+                onClick={() => setMobileGroupByMonth((v) => !v)}
+              >
+                <Icon name="calendar" size={12} />
+                <span>Agrupar por mês</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -519,6 +1068,15 @@ export function ActionPlanPage() {
               <Icon name="kanban" size={14} />
               <span>Colunas</span>
             </button>
+            <button
+              type="button"
+              class={`view-toggle-btn ${desktopView === 'month' ? 'is-active' : ''}`}
+              aria-pressed={desktopView === 'month'}
+              onClick={() => setDesktopView('month')}
+            >
+              <Icon name="calendar" size={14} />
+              <span>Mês</span>
+            </button>
           </div>
         )}
       </div>
@@ -528,12 +1086,17 @@ export function ActionPlanPage() {
         <Card>
           <EmptyState
             icon="roadmap"
-            title="Seu Plano de Ação está vazio"
-            text="Envie pendências diretamente do Relatório, importe recomendações pela Central de Análise ou crie uma tarefa manual."
+            title="Seu Plano de Ação ainda não foi montado"
+            text="Escolha entre montar manualmente (selecionando pendências e metas opcionais) ou deixar a IA recomendar um cronograma priorizado."
             action={
-              <Button variant="primary" size="sm" icon="plus" onClick={openCreateModal}>
-                Criar primeira tarefa
-              </Button>
+              <div class="row-wrap" style={{ justifyContent: 'center' }}>
+                <Button variant="primary" size="sm" icon="roadmap" onClick={() => openSetupModal('manual')}>
+                  Montar Manualmente
+                </Button>
+                <Button variant="secondary" size="sm" icon="sparkle" onClick={() => openSetupModal('ai_autopilot')}>
+                  Recomendar com IA
+                </Button>
+              </div>
             }
           />
         </Card>
@@ -558,6 +1121,61 @@ export function ActionPlanPage() {
             );
           })}
         </div>
+      ) : effectiveView === 'month' ? (
+        filteredActions.length === 0 ? (
+          <Card>
+            <EmptyState
+              icon="search"
+              title="Nenhuma tarefa com esses filtros"
+              text="Limpe os filtros para visualizar o cronograma mensal completo."
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setPriorityFilter('all');
+                  }}
+                >
+                  Limpar filtros
+                </Button>
+              }
+            />
+          </Card>
+        ) : (
+          <div class="stack">
+            {monthlyGroups.map((group) => {
+              const overBudget =
+                group.monthKey !== 'unscheduled' &&
+                planConfig?.monthlyBudgetLimit !== null &&
+                planConfig?.monthlyBudgetLimit !== undefined &&
+                planConfig.monthlyBudgetLimit > 0 &&
+                group.totalCents > planConfig.monthlyBudgetLimit;
+              return (
+                <Card
+                  key={group.monthKey}
+                  title={group.label}
+                  subtitle={`${group.items.length} tarefa(s) · Total previsto: ${formatBRL(group.totalCents)}`}
+                  icon="calendar"
+                  actions={
+                    <div class="row-wrap">
+                      {overBudget && (
+                        <Badge tone="danger">
+                          Acima do teto ({formatBRL(planConfig!.monthlyBudgetLimit!)})
+                        </Badge>
+                      )}
+                      <Badge tone="muted">{formatBRL(group.totalCents)}</Badge>
+                    </div>
+                  }
+                >
+                  <div class="action-list">
+                    {group.items.map((item) => renderActionCard(item, false))}
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )
       ) : filteredActions.length === 0 ? (
         <Card>
           <EmptyState
@@ -582,12 +1200,279 @@ export function ActionPlanPage() {
         <div class="action-list">{filteredActions.map((item) => renderActionCard(item, false))}</div>
       )}
 
-      {/* Create / Edit Modal */}
+      {/* Setup / Plan Generator Modal ("Criar Plano de Ação": Manual + AI Autopilot) */}
+      <Modal
+        open={setupOpen}
+        onClose={() => setSetupOpen(false)}
+        title="Criar Plano de Ação"
+        subtitle="Todas as restrições são opcionais. Revise datas e custos antes de salvar."
+        size="lg"
+        footer={
+          <div class="wizard-footer-row">
+            <div class="wizard-footer-left">
+              <span class="muted" style={{ fontSize: '12.5px' }}>
+                {activeDraftCount} tarefa(s) selecionada(s) para entrar no plano
+              </span>
+            </div>
+            <div class="wizard-footer-right">
+              <Button variant="secondary" onClick={() => setSetupOpen(false)} disabled={savingPlan}>
+                Cancelar
+              </Button>
+              <Button
+                variant="primary"
+                icon="checkCircle"
+                loading={savingPlan}
+                onClick={() => void handleSaveSetupPlan()}
+              >
+                Salvar Plano de Ação
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        <div class="stack">
+          {setupError && <Alert tone="danger">{setupError}</Alert>}
+
+          {/* Mode Selector: Manual vs AI Autopilot */}
+          <div class="plan-mode-switch" role="tablist" aria-label="Modo de criação do Plano de Ação">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={setupMode === 'manual'}
+              class={`plan-mode-tab ${setupMode === 'manual' ? 'is-active' : ''}`}
+              onClick={() => setSetupMode('manual')}
+            >
+              <Icon name="roadmap" size={16} />
+              <div>
+                <strong>Montar Manualmente</strong>
+                <span>Selecione pendências, adicione tarefas e ajuste os meses.</span>
+              </div>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={setupMode === 'ai_autopilot'}
+              class={`plan-mode-tab ${setupMode === 'ai_autopilot' ? 'is-active' : ''}`}
+              onClick={() => setSetupMode('ai_autopilot')}
+            >
+              <Icon name="sparkle" size={16} />
+              <div>
+                <strong>Recomendar com IA</strong>
+                <span>Gere um cronograma completo via API ou prompt/JSON manual.</span>
+              </div>
+            </button>
+          </div>
+
+          {/* Optional Constraints (shared by both modes) */}
+          <div class="plan-constraints-box">
+            <div class="plan-constraints-head">
+              <strong>Restrições opcionais do cronograma</strong>
+              <span class="muted">Deixe em branco se quiser liberdade total</span>
+            </div>
+            <div class="form-grid plan-constraints-grid">
+              <Field label="Orçamento mensal (R$)" htmlFor="plan-monthly-budget">
+                <MoneyInput
+                  id="plan-monthly-budget"
+                  value={cfgMonthlyBudget}
+                  onChange={setCfgMonthlyBudget}
+                  placeholder="Ex.: 600,00"
+                />
+              </Field>
+              <Field label="Tarefas por mês" htmlFor="plan-tasks-month">
+                <NumberInput
+                  id="plan-tasks-month"
+                  value={cfgTasksPerMonth}
+                  onChange={setCfgTasksPerMonth}
+                  min={1}
+                  max={20}
+                  step={1}
+                  placeholder="Ex.: 2"
+                />
+              </Field>
+              <Field label="Prazo desejado" htmlFor="plan-target-end">
+                <DateInput
+                  id="plan-target-end"
+                  value={cfgTargetEndDate}
+                  onChange={setCfgTargetEndDate}
+                />
+              </Field>
+            </div>
+          </div>
+
+          {setupMode === 'manual' ? (
+            <div class="stack">
+              <div class="plan-sub-bar">
+                <div>
+                  <h3 class="analysis-sub-title">Tarefas selecionadas ({manualDrafts.length})</h3>
+                  <p class="muted" style={{ margin: '2px 0 0', fontSize: '12.5px' }}>
+                    Ordenadas automaticamente com Segurança no topo. Você pode ajustar cada mês e prazo.
+                  </p>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="calendar"
+                  disabled={manualDrafts.length === 0}
+                  onClick={handleAutoDistributeManual}
+                >
+                  Distribuir meses automaticamente
+                </Button>
+              </div>
+
+              {/* Quick custom task adder */}
+              <div class="plan-custom-adder">
+                <TextInput
+                  value={customTitle}
+                  onInput={setCustomTitle}
+                  placeholder="Adicionar tarefa personalizada (ex.: Troca de óleo e filtro)…"
+                />
+                <Select<ActionPriority>
+                  value={customPriority}
+                  onChange={(v) => setCustomPriority(v || 'preventive')}
+                  options={ACTION_PRIORITY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                  aria-label="Prioridade da tarefa personalizada"
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="plus"
+                  disabled={!customTitle.trim()}
+                  onClick={handleAddCustomManualDraft}
+                >
+                  Incluir
+                </Button>
+              </div>
+
+              {manualDrafts.length === 0 ? (
+                <Alert tone="info">
+                  Nenhuma pendência pendente encontrada na vistoria ou na Central de Análise. Adicione tarefas personalizadas acima ou salve apenas as metas mensais.
+                </Alert>
+              ) : (
+                renderDraftReviewList(manualDrafts, setManualDrafts)
+              )}
+            </div>
+          ) : (
+            <div class="stack">
+              {/* Direct API Autopilot */}
+              <div class="analysis-direct-row">
+                <div>
+                  <h3 class="analysis-sub-title">Piloto Automático via API Vercel</h3>
+                  <p class="muted" style={{ margin: '2px 0 0', fontSize: '12.5px' }}>
+                    A IA organiza pendências da vistoria e recomendações em um cronograma mensal respeitando suas metas (ou decidindo tudo se deixadas em branco).
+                  </p>
+                </div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon="sparkle"
+                  loading={aiBusy}
+                  onClick={() => void handleGenerateAiPlanViaApi()}
+                >
+                  {aiBusy ? 'Gerando cronograma…' : 'Gerar cronograma com IA'}
+                </Button>
+              </div>
+
+              {aiWarning && (
+                <Alert tone="warning" title="API indisponível — use o Modo Manual abaixo">
+                  {aiWarning}
+                </Alert>
+              )}
+
+              <hr class="analysis-divider" />
+
+              {/* Manual Prompt / JSON Fallback */}
+              <div class="stack">
+                <div class="analysis-manual-head">
+                  <div>
+                    <h3 class="analysis-sub-title">Fallback Manual (Prompt + JSON em pt-BR)</h3>
+                    <p class="muted" style={{ margin: '2px 0 0', fontSize: '12.5px' }}>
+                      Copie o prompt pronto, envie na sua IA preferida e cole o JSON com os meses sugeridos para revisar antes de salvar.
+                    </p>
+                  </div>
+                  <div class="row-wrap">
+                    <Button variant="secondary" size="sm" icon="copy" onClick={() => void handleCopyAiPlanPrompt()}>
+                      Copiar prompt do cronograma
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={aiPromptVisible ? 'up' : 'eye'}
+                      onClick={() => setAiPromptVisible((v) => !v)}
+                    >
+                      {aiPromptVisible ? 'Ocultar prompt' : 'Visualizar prompt'}
+                    </Button>
+                  </div>
+                </div>
+
+                {aiPromptVisible && (
+                  <pre class="analysis-prompt-pre" aria-label="Prompt do cronograma de Plano de Ação">
+                    {aiPlanPrompt}
+                  </pre>
+                )}
+
+                <Field
+                  label="Colar resposta JSON da IA (aceita markdown/texto completo)"
+                  htmlFor="ai-plan-json-paste"
+                >
+                  <TextArea
+                    id="ai-plan-json-paste"
+                    rows={4}
+                    value={aiPasteText}
+                    onInput={(v) => {
+                      setAiPasteText(v);
+                      if (aiValidationErrors.length > 0) setAiValidationErrors([]);
+                    }}
+                    placeholder='Cole aqui a resposta contendo { "summary": "...", "recommendations": [{ ..., "scheduledMonth": "2027-01" }] }'
+                  />
+                </Field>
+
+                {aiValidationErrors.length > 0 && (
+                  <Alert tone="danger" title="Erro ao validar o JSON do cronograma">
+                    <ul class="validation-error-list">
+                      {aiValidationErrors.map((err, i) => (
+                        <li key={i}>{err}</li>
+                      ))}
+                    </ul>
+                  </Alert>
+                )}
+
+                <div class="row-end">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon="upload"
+                    disabled={!aiPasteText.trim()}
+                    onClick={handleImportAiPlanJson}
+                  >
+                    Carregar cronograma para revisão
+                  </Button>
+                </div>
+              </div>
+
+              {/* Review & Edit AI Schedule before saving */}
+              {aiDrafts.length > 0 && (
+                <div class="stack">
+                  <hr class="analysis-divider" />
+                  <h3 class="analysis-sub-title">Revisar e editar antes de salvar ({aiDrafts.length})</h3>
+                  {aiSummary && (
+                    <div class="analysis-summary-box">
+                      <strong>Estratégia sugerida:</strong> {aiSummary}
+                    </div>
+                  )}
+                  {renderDraftReviewList(aiDrafts, setAiDrafts)}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Create / Edit Single Task Modal */}
       <Modal
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
         title={editingItem ? 'Editar tarefa do Plano de Ação' : 'Nova tarefa no Plano de Ação'}
-        subtitle="Preencha os dados práticos de oficina, peça e orçamento."
+        subtitle="Preencha os dados práticos de oficina, peça, orçamento e cronograma."
         size="md"
         footer={
           <>
@@ -638,6 +1523,27 @@ export function ActionPlanPage() {
                 value={draftStatus}
                 onChange={(v) => setDraftStatus(v || 'pending')}
                 options={ACTION_STATUS_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+              />
+            </Field>
+
+            <Field label="Mês previsto" htmlFor="act-month">
+              <input
+                id="act-month"
+                type="month"
+                class="input"
+                value={draftScheduledMonth}
+                onInput={(e) => setDraftScheduledMonth((e.currentTarget as HTMLInputElement).value)}
+              />
+            </Field>
+
+            <Field label="Prazo" htmlFor="act-target-date">
+              <DateInput
+                id="act-target-date"
+                value={draftTargetDate}
+                onChange={(val) => {
+                  setDraftTargetDate(val);
+                  if (!draftScheduledMonth && val) setDraftScheduledMonth(val.slice(0, 7));
+                }}
               />
             </Field>
 

@@ -1,26 +1,34 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import analyzeHandler, { resetAnalyzeRateLimit } from '../api/analyze-vehicle';
-import { DB_NAME, DB_VERSION, closeDB, getByVehicle, getOne, openDB, putOne } from '../src/db/idb';
+import planHandler, { resetActionPlanRateLimit } from '../api/generate-action-plan';
+import { DB_NAME, DB_VERSION, closeDB, getByVehicle, getOne, openDB } from '../src/db/idb';
 import {
   completeActionItem,
   createActionFromReportItem,
   createVehicle,
+  getActionPlanConfig,
   newActionItem,
   promoteAllRecommendationsToActions,
   promoteRecommendationToAction,
   saveActionItem,
   saveAnalysisSession,
+  saveGeneratedActionPlan,
   saveInspectionItem,
   saveInspectionSnapshot,
 } from '../src/db/repo';
 import {
+  autoScheduleDraftTasks,
+  buildActionPlanPrompt,
   buildAnalysisPrompt,
   buildTriageSummary,
   classifyForTriage,
   computeActionPlanTotals,
+  computeMonthlyBudgetIndicator,
   createInspectionSnapshotPayload,
   filterTriageItemsForAnalysis,
+  formatMonthPT,
+  groupActionItemsByMonth,
   parseAndValidateAnalysisJson,
   sortActionItems,
 } from '../src/lib/workflow';
@@ -45,17 +53,19 @@ function deleteDatabase(): Promise<void> {
 
 beforeEach(async () => {
   resetAnalyzeRateLimit();
+  resetActionPlanRateLimit();
   await closeDB();
   await deleteDatabase();
 });
 
 describe('Closed-loop workflow: Report -> Analysis Center -> Action Plan -> Maintenance History', () => {
-  it('opens IndexedDB at v7 with all 4 additive workflow stores without breaking existing stores', async () => {
+  it('opens IndexedDB at v8 with all 5 additive workflow stores without breaking existing stores', async () => {
     const db = await openDB();
     expect(db.version).toBe(DB_VERSION);
-    expect(DB_VERSION).toBe(7);
+    expect(DB_VERSION).toBe(8);
     expect(db.objectStoreNames.contains('inspectionSnapshots')).toBe(true);
     expect(db.objectStoreNames.contains('analysisSessions')).toBe(true);
+    expect(db.objectStoreNames.contains('actionPlanConfigs')).toBe(true);
     expect(db.objectStoreNames.contains('actionItems')).toBe(true);
     expect(db.objectStoreNames.contains('maintenanceLogs')).toBe(true);
   });
@@ -319,6 +329,160 @@ Espero ter ajudado!
           method: 'POST',
           body: JSON.stringify({ prompt: 'Contexto técnico completo do Chevrolet Classic LS 2013 com itens sinalizados.' }),
           headers: { 'x-real-ip': '2.2.2.2' },
+        },
+        res,
+      );
+      expect(statusCode).toBe(200);
+      expect(payload.ok).toBe(false);
+      expect(String(payload.reason)).toContain('GEMINI_API_KEY');
+    } finally {
+      if (prevKey !== undefined && env) env.GEMINI_API_KEY = prevKey;
+    }
+  });
+
+  it('schedules tasks respecting optional monthlyBudgetLimit/tasksPerMonth, parses scheduledMonth/targetDate, persists ActionPlanConfig, and handles /api/generate-action-plan fallback', async () => {
+    const v = await createVehicle({ make: 'Chevrolet', model: 'Classic', version: 'LS', year: 2013, mileage: 108000 });
+    const cats = await getByVehicle<InspectionCategory>('inspectionCategories', v.id);
+    const items = await getByVehicle<InspectionItem>('inspectionItems', v.id);
+    const brakeItem = items[0];
+    await saveInspectionItem({ ...brakeItem, status: 'substituir', priority: 'critica', notes: 'Trocar urgente' });
+    const triage = buildTriageSummary(cats, await getByVehicle<InspectionItem>('inspectionItems', v.id));
+
+    // 1. Auto-scheduler pins safety first and splits across months when monthly budget cap is exceeded
+    const scheduled = autoScheduleDraftTasks(
+      [
+        {
+          id: 't1',
+          title: 'Polimento estético',
+          category: 'Estética',
+          priority: 'upgrade',
+          linkedInspectionItemIds: [],
+          partsCost: 25000,
+          laborCost: 15000,
+          source: 'manual',
+        },
+        {
+          id: 't2',
+          title: 'Troca de pastilhas e discos',
+          category: 'Freios',
+          priority: 'safety',
+          linkedInspectionItemIds: [brakeItem.id],
+          partsCost: 28000,
+          laborCost: 15000,
+          source: 'manual',
+        },
+      ],
+      { monthlyBudgetLimit: 50000, tasksPerMonth: 2, startMonth: '2027-01' },
+    );
+
+    expect(scheduled[0].priority).toBe('safety');
+    expect(scheduled[0].scheduledMonth).toBe('2027-01');
+    // 430 + 400 = 830 > 500 -> upgrade moves to next month
+    expect(scheduled[1].scheduledMonth).toBe('2027-02');
+    expect(formatMonthPT('2027-01')).toBe('Jan/2027');
+
+    // 2. AI Autopilot prompt & JSON parsing with scheduledMonth + targetDate
+    const prompt = buildActionPlanPrompt({
+      vehicle: v,
+      flaggedItems: [...triage.critical, ...triage.attention],
+      existingRecommendations: [],
+      existingOpenActions: [],
+      constraints: { monthlyBudgetLimit: 50000, tasksPerMonth: 2, targetEndDate: '2027-06-30', startMonth: '2027-01' },
+    });
+    expect(prompt).toContain('scheduledMonth');
+    expect(prompt).toContain('500,00');
+
+    const parsedAiPlan = parseAndValidateAnalysisJson(
+      `\`\`\`json
+      {
+        "summary": "Cronograma em 2 meses respeitando R$ 500/mês.",
+        "recommendations": [
+          {
+            "title": "Troca de pastilhas e discos",
+            "category": "Freios",
+            "priority": "safety",
+            "linkedInspectionItemIds": ["${brakeItem.id}"],
+            "diagnosis": "Item crítico de segurança.",
+            "estimatedPartsCost": 280,
+            "estimatedLaborCost": 150,
+            "scheduledMonth": "2027-01",
+            "targetDate": "2027-01-20"
+          },
+          {
+            "title": "Revisão de filtros",
+            "category": "Motor",
+            "priority": "preventive",
+            "linkedInspectionItemIds": [],
+            "diagnosis": "Preventiva programada.",
+            "estimatedPartsCost": 180,
+            "estimatedLaborCost": 100,
+            "scheduledMonth": "2027-02"
+          }
+        ]
+      }
+      \`\`\``,
+      new Set(items.map((i) => i.id)),
+    );
+    expect(parsedAiPlan.ok).toBe(true);
+    if (!parsedAiPlan.ok) return;
+    expect(parsedAiPlan.recommendations[0].scheduledMonth).toBe('2027-01');
+    expect(parsedAiPlan.recommendations[0].targetDate).toBe('2027-01-20');
+
+    // 3. Persist ActionPlanConfig + AI items atomically & compute monthly grouping + budget indicator
+    const savedPlan = await saveGeneratedActionPlan(
+      v.id,
+      { mode: 'ai_autopilot', monthlyBudgetLimit: 50000, tasksPerMonth: 2, targetEndDate: '2027-06-30' },
+      parsedAiPlan.recommendations.map((r) => ({
+        title: r.title,
+        category: r.category,
+        priority: r.priority,
+        source: 'ai_plan',
+        linkedInspectionItemIds: r.linkedInspectionItemIds,
+        scheduledMonth: r.scheduledMonth,
+        targetDate: r.targetDate,
+        partsCost: r.estimatedPartsCost,
+        laborCost: r.estimatedLaborCost,
+        notes: r.diagnosis,
+      })),
+    );
+    expect(savedPlan.created.length).toBe(2);
+    expect(savedPlan.created[0].source).toBe('ai_plan');
+
+    const storedCfg = await getActionPlanConfig(v.id);
+    expect(storedCfg?.mode).toBe('ai_autopilot');
+    expect(storedCfg?.monthlyBudgetLimit).toBe(50000);
+
+    const allActions = await getByVehicle<ActionItem>('actionItems', v.id);
+    const groups = groupActionItemsByMonth(allActions);
+    expect(groups.map((g) => g.monthKey)).toEqual(['2027-01', '2027-02']);
+
+    const indicator = computeMonthlyBudgetIndicator(allActions, storedCfg, '2027-01');
+    expect(indicator?.plannedCents).toBe(43000);
+    expect(indicator?.exceeded).toBe(false);
+    expect(indicator?.remainingCents).toBe(7000);
+
+    // 4. /api/generate-action-plan graceful fallback when GEMINI_API_KEY is absent
+    const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
+    const prevKey = env?.GEMINI_API_KEY;
+    if (env) delete env.GEMINI_API_KEY;
+    let statusCode = 0;
+    let payload: Record<string, unknown> = {};
+    const res = {
+      status(code: number) {
+        statusCode = code;
+        return res;
+      },
+      setHeader() {},
+      json(data: unknown) {
+        payload = data as Record<string, unknown>;
+      },
+    };
+    try {
+      await planHandler(
+        {
+          method: 'POST',
+          body: JSON.stringify({ prompt: 'Monte o cronograma de manutenção do Chevrolet Classic LS 2013.' }),
+          headers: { 'x-real-ip': '3.3.3.3' },
         },
         res,
       );

@@ -33,6 +33,8 @@ import { wouldCreateCycle } from '../lib/project-maintenance';
 import { INSPECTION_STATUS, PROJECT_STATUS, labelOf } from '../data/options';
 import type {
   ActionItem,
+  ActionPlanConfig,
+  ActionPlanMode,
   Activity,
   AnalysisRecommendation,
   AnalysisSession,
@@ -2117,6 +2119,118 @@ export async function saveActionItem(item: ActionItem): Promise<ActionItem> {
 
 export async function deleteActionItem(id: ID): Promise<void> {
   await deleteOne('actionItems', id);
+}
+
+export async function getActionPlanConfig(vehicleId: ID): Promise<ActionPlanConfig | undefined> {
+  return getOne<ActionPlanConfig>('actionPlanConfigs', vehicleId);
+}
+
+export async function saveActionPlanConfig(
+  vehicleId: ID,
+  patch: {
+    mode: ActionPlanMode;
+    monthlyBudgetLimit?: Cents | null;
+    tasksPerMonth?: number | null;
+    targetEndDate?: string;
+  },
+): Promise<ActionPlanConfig> {
+  const next: ActionPlanConfig = {
+    id: vehicleId,
+    vehicleId,
+    mode: patch.mode,
+    monthlyBudgetLimit:
+      patch.monthlyBudgetLimit !== undefined && patch.monthlyBudgetLimit !== null
+        ? assertCents(patch.monthlyBudgetLimit, 'Orçamento mensal')
+        : null,
+    tasksPerMonth:
+      patch.tasksPerMonth !== undefined && patch.tasksPerMonth !== null && patch.tasksPerMonth > 0
+        ? Math.floor(patch.tasksPerMonth)
+        : null,
+    targetEndDate: patch.targetEndDate?.trim() || '',
+    updatedAt: nowISO(),
+  };
+  await putOne('actionPlanConfigs', next);
+  return next;
+}
+
+/**
+ * Atomically saves the ActionPlanConfig and a batch of reviewed ActionItems
+ * (skipping exact active duplicates by recommendationId or title + category).
+ */
+export async function saveGeneratedActionPlan(
+  vehicleId: ID,
+  configInput: {
+    mode: ActionPlanMode;
+    monthlyBudgetLimit?: Cents | null;
+    tasksPerMonth?: number | null;
+    targetEndDate?: string;
+  },
+  draftItems: Partial<ActionItem>[],
+): Promise<{ config: ActionPlanConfig; created: ActionItem[]; skipped: number }> {
+  const existing = await getByVehicle<ActionItem>('actionItems', vehicleId);
+  const config: ActionPlanConfig = {
+    id: vehicleId,
+    vehicleId,
+    mode: configInput.mode,
+    monthlyBudgetLimit:
+      configInput.monthlyBudgetLimit !== undefined && configInput.monthlyBudgetLimit !== null
+        ? assertCents(configInput.monthlyBudgetLimit, 'Orçamento mensal')
+        : null,
+    tasksPerMonth:
+      configInput.tasksPerMonth !== undefined &&
+      configInput.tasksPerMonth !== null &&
+      configInput.tasksPerMonth > 0
+        ? Math.floor(configInput.tasksPerMonth)
+        : null,
+    targetEndDate: configInput.targetEndDate?.trim() || '',
+    updatedAt: nowISO(),
+  };
+
+  const created: ActionItem[] = [];
+  let skipped = 0;
+
+  for (const draft of draftItems) {
+    const cleanTitle = (draft.title || '').trim();
+    if (!cleanTitle) continue;
+    const normTitle = normalize(cleanTitle);
+
+    const isDup = existing.some(
+      (ex) =>
+        ex.status !== 'done' &&
+        ((draft.recommendationId && ex.recommendationId === draft.recommendationId) ||
+          normalize(ex.title) === normTitle),
+    );
+    if (isDup) {
+      skipped++;
+      continue;
+    }
+
+    const item = newActionItem(vehicleId, {
+      ...draft,
+      title: cleanTitle,
+      category: (draft.category || 'Geral').trim() || 'Geral',
+      partsCost: assertCents(draft.partsCost ?? 0, 'Valor da peça') ?? 0,
+      laborCost: assertCents(draft.laborCost ?? 0, 'Mão de obra') ?? 0,
+      source: draft.source || (config.mode === 'ai_autopilot' ? 'ai_plan' : 'manual'),
+      status: 'pending',
+    });
+    created.push(item);
+    existing.push(item);
+  }
+
+  await atomic(['actionPlanConfigs', 'actionItems'], (os) => {
+    os('actionPlanConfigs').put(config);
+    created.forEach((item) => os('actionItems').put(item));
+  });
+
+  await logActivity(
+    vehicleId,
+    `Plano de Ação configurado (${config.mode === 'ai_autopilot' ? 'IA' : 'Manual'} · ${created.length} tarefa(s) adicionada(s))`,
+    'roadmap',
+    '#/plano-de-acao',
+  );
+
+  return { config, created, skipped };
 }
 
 /**

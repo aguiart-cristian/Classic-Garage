@@ -857,7 +857,21 @@ export type ActionPriority = 'safety' | 'mechanical' | 'preventive' | 'upgrade';
 
 export type ActionStatus = 'pending' | 'quoting' | 'purchased' | 'done';
 
-export type ActionSource = 'manual' | 'report_shortcut' | 'analysis';
+export type ActionSource = 'manual' | 'report_shortcut' | 'analysis' | 'ai_plan';
+
+export type ActionPlanMode = 'manual' | 'ai_autopilot';
+
+export interface ActionPlanConfig {
+  /** Equal to vehicleId for single-config-per-vehicle lookup while preserving keyPath: 'id'. */
+  id: ID;
+  vehicleId: ID;
+  mode: ActionPlanMode;
+  /** Optional monthly budget limit in integer BRL cents. */
+  monthlyBudgetLimit?: Cents | null;
+  tasksPerMonth?: number | null;
+  targetEndDate?: ISODate | '';
+  updatedAt: ISODateTime;
+}
 
 export interface InspectionSnapshot {
   id: ID;
@@ -886,6 +900,10 @@ export interface AnalysisRecommendation {
   estimatedPartsCost: Cents;
   /** Stored as integer BRL cents. */
   estimatedLaborCost: Cents;
+  /** Optional planned month ('YYYY-MM') used by Action Plan generator. */
+  scheduledMonth?: string;
+  /** Optional target date ('YYYY-MM-DD') used by Action Plan generator. */
+  targetDate?: ISODate | '';
   promotedToActionId?: ID;
 }
 
@@ -917,6 +935,10 @@ export interface ActionItem {
   analysisSessionId?: ID;
   recommendationId?: ID;
   linkedInspectionItemIds: ID[];
+  /** Optional planned execution month in 'YYYY-MM' format. */
+  scheduledMonth?: string;
+  /** Optional target completion date in 'YYYY-MM-DD' format. */
+  targetDate?: ISODate | '';
   partName?: string;
   partUrl?: string;
   workshopName?: string;
@@ -945,7 +967,7 @@ export interface MaintenanceLogEntry {
   notes?: string;
 }
 
-/** Unified JSON contract returned by /api/analyze-vehicle and manual AI paste (costs in BRL Reais). */
+/** Unified JSON contract returned by /api/analyze-vehicle, /api/generate-action-plan, and manual AI paste (costs in BRL Reais). */
 export interface AnalysisJsonContract {
   summary: string;
   recommendations: {
@@ -957,5 +979,7 @@ export interface AnalysisJsonContract {
     legalNote?: string;
     estimatedPartsCost: number;
     estimatedLaborCost: number;
+    scheduledMonth?: string;
+    targetDate?: string;
   }[];
 }

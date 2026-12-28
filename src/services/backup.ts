@@ -340,6 +340,8 @@ function validateCentsFields(
         }
       });
     }
+  } else if (storeName === 'actionPlanConfigs') {
+    check(record.monthlyBudgetLimit, 'monthlyBudgetLimit');
   } else if (storeName === 'actionItems') {
     check(record.partsCost, 'partsCost', true);
     check(record.laborCost, 'laborCost', true);

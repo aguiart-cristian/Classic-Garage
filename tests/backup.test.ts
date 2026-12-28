@@ -124,7 +124,7 @@ describe('Backup completo, validação e restauração atômica', () => {
 
     const exp = await exportBackup();
     expect(exp.manifest.formatVersion).toBe(BACKUP_FORMAT_VERSION);
-    expect(exp.manifest.schemaVersion).toBe(7);
+    expect(exp.manifest.schemaVersion).toBe(8);
     expect(exp.manifest.moneyUnit).toBe('cents');
     expect(exp.manifest.mediaCount).toBe(1);
     expect(exp.manifest.thumbCount).toBe(1);

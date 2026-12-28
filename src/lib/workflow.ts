@@ -20,6 +20,7 @@ import {
 } from './utils';
 import type {
   ActionItem,
+  ActionPlanConfig,
   ActionPriority,
   ActionSource,
   ActionStatus,
@@ -28,6 +29,7 @@ import type {
   AnalysisSeverityFilter,
   Cents,
   ID,
+  ISODate,
   InspectionCategory,
   InspectionItem,
   InspectionSnapshot,
@@ -79,6 +81,7 @@ export const ACTION_SOURCE_LABELS: Record<ActionSource, string> = {
   manual: 'Cadastro manual',
   report_shortcut: 'Atalho do Relatório',
   analysis: 'Central de Análise',
+  ai_plan: 'Plano IA',
 };
 
 export const ACTION_PRIORITY_RANK: Record<ActionPriority, number> = {
@@ -709,6 +712,16 @@ export function parseAndValidateAnalysisJson(
     const legalNote =
       typeof r.legalNote === 'string' && r.legalNote.trim() ? r.legalNote.trim() : undefined;
 
+    const rawTargetDate = typeof r.targetDate === 'string' ? r.targetDate.trim() : '';
+    const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTargetDate) ? rawTargetDate : undefined;
+
+    const rawScheduledMonth = typeof r.scheduledMonth === 'string' ? r.scheduledMonth.trim() : '';
+    const scheduledMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(rawScheduledMonth)
+      ? rawScheduledMonth
+      : targetDate
+        ? targetDate.slice(0, 7)
+        : undefined;
+
     if (title && category && diagnosis && priority && partsCents !== null && laborCents !== null) {
       recommendations.push({
         id: uid(),
@@ -720,6 +733,8 @@ export function parseAndValidateAnalysisJson(
         legalNote,
         estimatedPartsCost: partsCents,
         estimatedLaborCost: laborCents,
+        ...(scheduledMonth ? { scheduledMonth } : {}),
+        ...(targetDate ? { targetDate } : {}),
       });
     }
   });
@@ -810,4 +825,361 @@ export function findActiveActionForInspectionItem(
   return actions.find(
     (a) => a.status !== 'done' && a.linkedInspectionItemIds.includes(inspectionItemId),
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* Action Plan Scheduling, Monthly Grouping & AI Autopilot Prompt      */
+/* ------------------------------------------------------------------ */
+
+const PT_MONTHS_SHORT = [
+  'Jan',
+  'Fev',
+  'Mar',
+  'Abr',
+  'Mai',
+  'Jun',
+  'Jul',
+  'Ago',
+  'Set',
+  'Out',
+  'Nov',
+  'Dez',
+];
+
+export function currentYearMonth(dateISO = todayISO()): string {
+  return dateISO.slice(0, 7);
+}
+
+export function addMonthsToYM(ym: string, offset: number): string {
+  const m = ym.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return currentYearMonth();
+  const baseYear = Number(m[1]);
+  const baseMonthIdx = Number(m[2]) - 1;
+  const total = baseYear * 12 + baseMonthIdx + offset;
+  const y = Math.floor(total / 12);
+  const mo = ((total % 12) + 12) % 12;
+  return `${y}-${String(mo + 1).padStart(2, '0')}`;
+}
+
+export function formatMonthPT(ym?: string | null): string {
+  if (!ym) return 'Sem mês definido';
+  const m = ym.match(/^(\d{4})-(0[1-9]|1[0-2])$/);
+  if (!m) return ym;
+  const idx = Number(m[2]) - 1;
+  return `${PT_MONTHS_SHORT[idx]}/${m[1]}`;
+}
+
+export interface SchedulableTaskDraft {
+  id: ID;
+  title: string;
+  category: string;
+  priority: ActionPriority;
+  linkedInspectionItemIds: ID[];
+  partsCost: Cents;
+  laborCost: Cents;
+  notes?: string;
+  partName?: string;
+  scheduledMonth?: string;
+  targetDate?: ISODate | '';
+  source: ActionSource;
+  analysisSessionId?: ID;
+  recommendationId?: ID;
+}
+
+export interface PlanConstraints {
+  monthlyBudgetLimit?: Cents | null;
+  tasksPerMonth?: number | null;
+  targetEndDate?: ISODate | '';
+  startMonth?: string;
+}
+
+/**
+ * Deterministic safety-first monthly scheduler for Manual Setup and local fallback.
+ * Respects optional monthlyBudgetLimit, tasksPerMonth, and targetEndDate without dropping tasks.
+ */
+export function autoScheduleDraftTasks<T extends SchedulableTaskDraft>(
+  drafts: T[],
+  constraints: PlanConstraints = {},
+): (T & { scheduledMonth: string })[] {
+  const sorted = [...drafts].sort(
+    (a, b) => ACTION_PRIORITY_RANK[a.priority] - ACTION_PRIORITY_RANK[b.priority],
+  );
+  const startYM = constraints.startMonth || currentYearMonth();
+  const budgetCap =
+    constraints.monthlyBudgetLimit && constraints.monthlyBudgetLimit > 0
+      ? constraints.monthlyBudgetLimit
+      : null;
+  const maxPerMonth =
+    constraints.tasksPerMonth && constraints.tasksPerMonth > 0
+      ? Math.floor(constraints.tasksPerMonth)
+      : null;
+
+  // If targetEndDate is set, calculate max span of months
+  let maxMonthsSpan = 24;
+  if (constraints.targetEndDate && /^\d{4}-\d{2}-\d{2}$/.test(constraints.targetEndDate)) {
+    const endYM = constraints.targetEndDate.slice(0, 7);
+    const [sy, sm] = startYM.split('-').map(Number);
+    const [ey, em] = endYM.split('-').map(Number);
+    const diff = (ey - sy) * 12 + (em - sm) + 1;
+    if (diff >= 1) maxMonthsSpan = Math.min(diff, 36);
+  }
+
+  const monthSpend = new Map<number, Cents>();
+  const monthCount = new Map<number, number>();
+
+  return sorted.map((task) => {
+    // Keep explicit scheduledMonth if already assigned
+    if (task.scheduledMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(task.scheduledMonth)) {
+      return { ...task, scheduledMonth: task.scheduledMonth };
+    }
+
+    const cost = sumCents([task.partsCost, task.laborCost]);
+    let chosenOffset = 0;
+
+    // Default staggered bucket when no constraints are specified
+    const minOffset =
+      !budgetCap && !maxPerMonth
+        ? task.priority === 'safety'
+          ? 0
+          : task.priority === 'mechanical'
+            ? 0
+            : task.priority === 'preventive'
+              ? 1
+              : 2
+        : 0;
+
+    for (let offset = minOffset; offset < maxMonthsSpan; offset++) {
+      const currentSpend = monthSpend.get(offset) ?? 0;
+      const currentTasks = monthCount.get(offset) ?? 0;
+      const fitsCount = maxPerMonth === null || currentTasks < maxPerMonth;
+      const fitsBudget =
+        budgetCap === null || currentTasks === 0 || currentSpend + cost <= budgetCap;
+      if (fitsCount && fitsBudget) {
+        chosenOffset = offset;
+        break;
+      }
+      chosenOffset = offset;
+    }
+
+    monthSpend.set(chosenOffset, (monthSpend.get(chosenOffset) ?? 0) + cost);
+    monthCount.set(chosenOffset, (monthCount.get(chosenOffset) ?? 0) + 1);
+
+    const scheduledMonth = addMonthsToYM(startYM, chosenOffset);
+    return {
+      ...task,
+      scheduledMonth,
+    };
+  });
+}
+
+export interface ActionPlanPromptInput {
+  vehicle: Vehicle;
+  flaggedItems: TriageItemView[];
+  existingRecommendations: AnalysisRecommendation[];
+  existingOpenActions: ActionItem[];
+  constraints: PlanConstraints;
+}
+
+/**
+ * Generates a strict pt-BR prompt for the Action Plan AI Autopilot ("Recomendar com IA"),
+ * used by both /api/generate-action-plan and Manual Prompt/JSON import fallback.
+ */
+export function buildActionPlanPrompt(input: ActionPlanPromptInput): string {
+  const { vehicle, flaggedItems, existingRecommendations, existingOpenActions, constraints } = input;
+  const title = formatVehicleTitle(vehicle);
+  const startYM = constraints.startMonth || currentYearMonth();
+
+  const lines: string[] = [];
+  lines.push('Você é um gestor de manutenção automotiva especialista no mercado brasileiro.');
+  lines.push(
+    'Monte um cronograma completo e realista de Plano de Ação EXCLUSIVAMENTE em português do Brasil (pt-BR), com custos em Reais (R$) e notas de CTB/CONTRAN quando aplicável.',
+  );
+  lines.push('');
+  lines.push('## VEÍCULO');
+  lines.push(`- Modelo: ${title}`);
+  if (vehicle.engine) lines.push(`- Motor: ${vehicle.engine}`);
+  if (vehicle.fuel) lines.push(`- Combustível: ${vehicle.fuel}`);
+  lines.push(`- Quilometragem atual: ${vehicle.mileage !== null ? formatKm(vehicle.mileage) : 'Não informada'}`);
+  lines.push(`- Mês inicial de referência: ${startYM}`);
+  lines.push('');
+  lines.push('## RESTRIÇÕES DO PROPRIETÁRIO (TODAS OPCIONAIS)');
+  const hasAnyConstraint = Boolean(
+    (constraints.monthlyBudgetLimit && constraints.monthlyBudgetLimit > 0) ||
+      (constraints.tasksPerMonth && constraints.tasksPerMonth > 0) ||
+      constraints.targetEndDate,
+  );
+  if (!hasAnyConstraint) {
+    lines.push(
+      '- Nenhuma restrição fixa informada. Decida o ritmo mensal mais seguro e econômico, priorizando sempre itens de Segurança no primeiro mês.',
+    );
+  } else {
+    if (constraints.monthlyBudgetLimit && constraints.monthlyBudgetLimit > 0) {
+      lines.push(`- Orçamento mensal alvo: ${formatBRL(constraints.monthlyBudgetLimit)}`);
+    }
+    if (constraints.tasksPerMonth && constraints.tasksPerMonth > 0) {
+      lines.push(`- Limite desejado de tarefas por mês: ${constraints.tasksPerMonth}`);
+    }
+    if (constraints.targetEndDate) {
+      lines.push(`- Prazo desejado de conclusão geral: ${formatDate(constraints.targetEndDate)}`);
+    }
+  }
+  lines.push('');
+  lines.push('## PENDÊNCIAS DA VISTORIA (USE OS IDs EXATOS EM linkedInspectionItemIds)');
+  if (flaggedItems.length === 0) {
+    lines.push('Nenhuma pendência aberta na vistoria; sugira revisões preventivas adequadas ao modelo/km.');
+  } else {
+    for (const entry of flaggedItems) {
+      const sev = entry.severity === 'critical' ? 'CRÍTICO' : 'ATENÇÃO';
+      lines.push(
+        `- [ID: ${entry.item.id}] (${sev} | ${entry.category?.name || 'Geral'}) ${entry.item.name}: ${entry.diagnosisSummary}`,
+      );
+    }
+  }
+
+  if (existingRecommendations.length > 0) {
+    lines.push('');
+    lines.push('## RECOMENDAÇÕES JÁ GERADAS NA CENTRAL DE ANÁLISE');
+    for (const rec of existingRecommendations) {
+      lines.push(
+        `- (${getActionPriorityMeta(rec.priority).label} | ${rec.category}) ${rec.title} — Peças ~${formatBRL(
+          rec.estimatedPartsCost,
+        )} + Mão de obra ~${formatBRL(rec.estimatedLaborCost)} | IDs: [${rec.linkedInspectionItemIds.join(', ')}]`,
+      );
+    }
+  }
+
+  if (existingOpenActions.length > 0) {
+    lines.push('');
+    lines.push('## TAREFAS JÁ EXISTENTES NO PLANO (EVITE DUPLICAR)');
+    for (const act of existingOpenActions) {
+      lines.push(`- ${act.title} (${act.category}, status: ${getActionStatusMeta(act.status).label})`);
+    }
+  }
+
+  lines.push('');
+  lines.push('## CONTRATO DE SAÍDA OBRIGATÓRIO (JSON)');
+  lines.push(
+    'Retorne UM bloco ```json ... ``` válido seguindo EXATAMENTE o formato abaixo, incluindo "scheduledMonth" ("AAAA-MM") e opcionalmente "targetDate" ("AAAA-MM-DD") para cada tarefa:',
+  );
+  lines.push('```json');
+  lines.push(
+    JSON.stringify(
+      {
+        summary: 'Cronograma priorizando segurança no primeiro mês e diluindo custos preventivos nos meses seguintes.',
+        recommendations: [
+          {
+            title: 'Troca de pastilhas e discos dianteiros',
+            category: 'Freios',
+            priority: 'safety',
+            linkedInspectionItemIds: [flaggedItems[0]?.item.id || 'item_id_1'],
+            diagnosis: 'Explicação objetiva do risco e urgência em português do Brasil',
+            legalNote: 'Opcional: observação de CTB/CONTRAN quando aplicável',
+            estimatedPartsCost: 280,
+            estimatedLaborCost: 150,
+            scheduledMonth: startYM,
+            targetDate: `${startYM}-15`,
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+  );
+  lines.push('```');
+  lines.push('');
+  lines.push('Regras:');
+  lines.push('1. Ordene sempre "safety" primeiro, depois "mechanical", "preventive" e "upgrade".');
+  lines.push('2. Distribua "scheduledMonth" respeitando o orçamento mensal e limite de tarefas quando informados.');
+  lines.push('3. Todos os textos devem estar em português do Brasil (pt-BR) e valores em Reais (números >= 0).');
+
+  return lines.join('\n');
+}
+
+export interface MonthlyActionGroup {
+  monthKey: string; // 'YYYY-MM' or 'unscheduled'
+  label: string;
+  items: ActionItem[];
+  totalCents: Cents;
+  openCents: Cents;
+  doneCents: Cents;
+}
+
+export function groupActionItemsByMonth(items: ActionItem[]): MonthlyActionGroup[] {
+  const map = new Map<string, ActionItem[]>();
+  for (const item of items) {
+    const key =
+      item.scheduledMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(item.scheduledMonth)
+        ? item.scheduledMonth
+        : item.targetDate && /^\d{4}-\d{2}-\d{2}$/.test(item.targetDate)
+          ? item.targetDate.slice(0, 7)
+          : 'unscheduled';
+    const list = map.get(key) ?? [];
+    list.push(item);
+    map.set(key, list);
+  }
+
+  const keys = Array.from(map.keys()).sort((a, b) => {
+    if (a === 'unscheduled') return 1;
+    if (b === 'unscheduled') return -1;
+    return a.localeCompare(b);
+  });
+
+  return keys.map((key) => {
+    const sortedItems = sortActionItems(map.get(key) ?? []);
+    const totalCents = sumCents(sortedItems.map(actionTotalCents));
+    const openCents = sumCents(
+      sortedItems.filter((i) => i.status !== 'done').map(actionTotalCents),
+    );
+    const doneCents = sumCents(
+      sortedItems.filter((i) => i.status === 'done').map(actionTotalCents),
+    );
+    return {
+      monthKey: key,
+      label: key === 'unscheduled' ? 'Sem mês definido' : formatMonthPT(key),
+      items: sortedItems,
+      totalCents,
+      openCents,
+      doneCents,
+    };
+  });
+}
+
+export interface MonthlyBudgetIndicator {
+  monthKey: string;
+  monthLabel: string;
+  limitCents: Cents;
+  plannedCents: Cents;
+  remainingCents: Cents;
+  exceeded: boolean;
+  percent: number;
+}
+
+export function computeMonthlyBudgetIndicator(
+  items: ActionItem[],
+  config: ActionPlanConfig | undefined | null,
+  monthKey = currentYearMonth(),
+): MonthlyBudgetIndicator | null {
+  if (!config?.monthlyBudgetLimit || config.monthlyBudgetLimit <= 0) return null;
+  const monthItems = items.filter((item) => {
+    const key =
+      item.scheduledMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(item.scheduledMonth)
+        ? item.scheduledMonth
+        : item.targetDate && /^\d{4}-\d{2}-\d{2}$/.test(item.targetDate)
+          ? item.targetDate.slice(0, 7)
+          : '';
+    return key === monthKey;
+  });
+  const plannedCents = sumCents(monthItems.map(actionTotalCents));
+  const limitCents = config.monthlyBudgetLimit;
+  const remainingCents = limitCents - plannedCents;
+  const percent = Math.min(100, Math.round((plannedCents / limitCents) * 100));
+  return {
+    monthKey,
+    monthLabel: formatMonthPT(monthKey),
+    limitCents,
+    plannedCents,
+    remainingCents,
+    exceeded: plannedCents > limitCents,
+    percent,
+  };
 }
