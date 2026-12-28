@@ -3,6 +3,7 @@ import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { PlaceholderPage, type PlaceholderSpec } from './components/PlaceholderPage';
+import { ToastProvider } from './components/ToastProvider';
 import { FirstVehicleWelcome } from './components/VehicleWizardModal';
 import { Alert, Button, EmptyState, ErrorState, LoadingState } from './components/ui';
 import { findNavByPath } from './data/nav';
@@ -354,15 +355,19 @@ export function App() {
   if (!data.vehicle) {
     const emptyVehicle = newVehicle({ make: '', model: '', year: null });
     return (
-      <AppContext.Provider value={{ settings: data.settings, vehicle: emptyVehicle, vehicles: [], online }}>
-        <EmptyGarageView />
-      </AppContext.Provider>
+      <ToastProvider>
+        <AppContext.Provider value={{ settings: data.settings, vehicle: emptyVehicle, vehicles: [], online }}>
+          <EmptyGarageView />
+        </AppContext.Provider>
+      </ToastProvider>
     );
   }
 
   return (
-    <AppContext.Provider value={{ settings: data.settings, vehicle: data.vehicle, vehicles: data.vehicles, online }}>
-      <Workspace />
-    </AppContext.Provider>
+    <ToastProvider>
+      <AppContext.Provider value={{ settings: data.settings, vehicle: data.vehicle, vehicles: data.vehicles, online }}>
+        <Workspace />
+      </AppContext.Provider>
+    </ToastProvider>
   );
 }

@@ -7,6 +7,11 @@
  */
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { Icon } from '../components/Icon';
+import {
+  GenerationFeedbackModal,
+  type GenerationFeedbackData,
+} from '../components/GenerationFeedbackModal';
+import { useToast } from '../components/ToastProvider';
 import { WorkflowHeader } from '../components/WorkflowHeader';
 import {
   Alert,
@@ -56,6 +61,7 @@ import type {
 
 export function AnalysisCenterPage() {
   const { vehicle } = useApp();
+  const { showToast } = useToast();
 
   const categories = useCollection<InspectionCategory>('inspectionCategories', vehicle.id);
   const inspectionItems = useCollection<InspectionItem>('inspectionItems', vehicle.id);
@@ -84,6 +90,8 @@ export function AnalysisCenterPage() {
   const [promotingAll, setPromotingAll] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<AnalysisSession | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [genFeedback, setGenFeedback] = useState<GenerationFeedbackData | null>(null);
+  const [lastErrorOrigin, setLastErrorOrigin] = useState<'api' | 'manual_json'>('api');
 
   const sortedSessions = useMemo(
     () => [...sessions].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)),
@@ -198,18 +206,37 @@ export function AnalysisCenterPage() {
       const res = await runDirectVehicleAnalysis(generatedPrompt, validItemIds);
       if (!res.ok) {
         setApiWarning(res.reason);
+        setLastErrorOrigin('api');
+        setGenFeedback({
+          variant: 'error',
+          context: 'analysis',
+          errorReason: res.reason,
+        });
         return;
       }
       const saved = await createAndSelectSession('vercel_api', res.summary, res.recommendations);
       setValidationWarnings(res.warnings);
-      setFeedback({
-        tone: 'success',
-        text: `Análise direta concluída! ${saved.recommendations.length} recomendação(ões) pronta(s) para o Plano de Ação.`,
+      const totalCents = sumCents(
+        saved.recommendations.map((r) => sumCents([r.estimatedPartsCost, r.estimatedLaborCost])),
+      );
+      setGenFeedback({
+        variant: 'success',
+        context: 'analysis',
+        title: 'Análise concluída!',
+        summary: saved.summary,
+        itemCount: saved.recommendations.length,
+        totalEstimatedCents: totalCents,
       });
     } catch (err) {
-      setApiWarning(
-        (err as Error).message || 'Falha ao executar análise direta. Você pode continuar pelo Modo Manual.',
-      );
+      const msg =
+        (err as Error).message || 'Falha ao executar análise direta. Você pode continuar pelo Modo Manual.';
+      setApiWarning(msg);
+      setLastErrorOrigin('api');
+      setGenFeedback({
+        variant: 'error',
+        context: 'analysis',
+        errorReason: msg,
+      });
     } finally {
       setRunningApi(false);
     }
@@ -221,13 +248,22 @@ export function AnalysisCenterPage() {
     setFeedback(null);
 
     if (!pasteText.trim()) {
-      setValidationErrors(['Cole a resposta da IA (texto completo ou bloco JSON) antes de importar.']);
+      const msg = 'Cole a resposta da IA (texto completo ou bloco JSON) antes de importar.';
+      setValidationErrors([msg]);
+      setLastErrorOrigin('manual_json');
+      setGenFeedback({ variant: 'error', context: 'analysis', errorReason: msg });
       return;
     }
 
     const parsed = parseAndValidateAnalysisJson(pasteText, validItemIds);
     if (!parsed.ok) {
       setValidationErrors(parsed.errors);
+      setLastErrorOrigin('manual_json');
+      setGenFeedback({
+        variant: 'error',
+        context: 'analysis',
+        errorReason: parsed.errors[0],
+      });
       return;
     }
 
@@ -236,14 +272,24 @@ export function AnalysisCenterPage() {
       const saved = await createAndSelectSession('manual_json', parsed.summary, parsed.recommendations);
       setPasteText('');
       setValidationWarnings(parsed.warnings);
-      setFeedback({
-        tone: 'success',
-        text: `Importação concluída! ${saved.recommendations.length} recomendação(ões) carregada(s) na rodada atual.`,
+      const totalCents = sumCents(
+        saved.recommendations.map((r) => sumCents([r.estimatedPartsCost, r.estimatedLaborCost])),
+      );
+      setGenFeedback({
+        variant: 'success',
+        context: 'analysis',
+        title: 'Análise concluída!',
+        summary: saved.summary,
+        itemCount: saved.recommendations.length,
+        totalEstimatedCents: totalCents,
       });
     } catch (err) {
-      setValidationErrors([
-        (err as Error).message || 'Erro ao salvar a sessão de análise no armazenamento local.',
-      ]);
+      const msg =
+        (err as Error).message || 'Erro ao salvar a sessão de análise no armazenamento local.';
+      setValidationErrors([msg]);
+      showToast('Erro ao salvar no navegador', 'error');
+      setLastErrorOrigin('manual_json');
+      setGenFeedback({ variant: 'error', context: 'analysis', errorReason: msg });
     } finally {
       setImportingJson(false);
     }
@@ -256,14 +302,12 @@ export function AnalysisCenterPage() {
     try {
       const res = await promoteRecommendationToAction(activeSession.id, rec.id);
       if (res.alreadyPromoted) {
-        setFeedback({ tone: 'info', text: `"${rec.title}" já está no Plano de Ação.` });
+        showToast('Tarefa já está no Plano de Ação', 'info');
       } else {
-        setFeedback({
-          tone: 'success',
-          text: `"${rec.title}" adicionada ao Plano de Ação.`,
-        });
+        showToast('Tarefa adicionada ao Plano de Ação', 'success');
       }
     } catch (err) {
+      showToast('Erro ao salvar no navegador', 'error');
       setFeedback({
         tone: 'danger',
         text: (err as Error).message || 'Não foi possível adicionar a recomendação ao Plano de Ação.',
@@ -280,17 +324,12 @@ export function AnalysisCenterPage() {
     try {
       const res = await promoteAllRecommendationsToActions(activeSession.id);
       if (res.createdCount === 0) {
-        setFeedback({
-          tone: 'info',
-          text: 'Todas as recomendações desta rodada já foram enviadas ao Plano de Ação.',
-        });
+        showToast('Todas as recomendações já estão no Plano', 'info');
       } else {
-        setFeedback({
-          tone: 'success',
-          text: `${res.createdCount} recomendação(ões) enviadas para o Plano de Ação.`,
-        });
+        showToast('Tarefa adicionada ao Plano de Ação', 'success');
       }
     } catch (err) {
+      showToast('Erro ao salvar no navegador', 'error');
       setFeedback({
         tone: 'danger',
         text: (err as Error).message || 'Falha ao enviar recomendações em lote.',
@@ -493,6 +532,13 @@ export function AnalysisCenterPage() {
             icon="ai"
           >
             <div class="stack">
+              {(runningApi || importingJson) && (
+                <div class="gen-loading-bar" role="status" aria-live="polite">
+                  <span class="spinner" aria-hidden="true" />
+                  <span>Analisando veículo...</span>
+                </div>
+              )}
+
               {/* Direct Mode (Vercel API) */}
               <div class="analysis-direct-row">
                 <div>
@@ -505,9 +551,10 @@ export function AnalysisCenterPage() {
                   variant="primary"
                   icon="sparkle"
                   loading={runningApi}
+                  disabled={importingJson}
                   onClick={() => void handleRunDirectApi()}
                 >
-                  {runningApi ? 'Analisando com IA…' : 'Analisar com IA agora'}
+                  {runningApi ? 'Analisando veículo...' : 'Analisar com IA agora'}
                 </Button>
               </div>
 
@@ -590,10 +637,10 @@ export function AnalysisCenterPage() {
                     variant="primary"
                     icon="upload"
                     loading={importingJson}
-                    disabled={!pasteText.trim()}
+                    disabled={runningApi || !pasteText.trim()}
                     onClick={() => void handleImportManualJson()}
                   >
-                    Importar recomendações
+                    {importingJson ? 'Analisando veículo...' : 'Importar recomendações'}
                   </Button>
                 </div>
               </div>
@@ -601,6 +648,7 @@ export function AnalysisCenterPage() {
           </Card>
 
           {/* Active Session Recommendations */}
+          <div id="analysis-recommendations-list">
           {activeSession ? (
             <Card
               title="Recomendações da rodada"
@@ -718,6 +766,7 @@ export function AnalysisCenterPage() {
               />
             </Card>
           )}
+          </div>
         </div>
       </div>
 
@@ -729,6 +778,33 @@ export function AnalysisCenterPage() {
         loading={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void handleDeleteSession()}
+      />
+
+      <GenerationFeedbackModal
+        feedback={genFeedback}
+        onClose={() => setGenFeedback(null)}
+        onPrimarySuccess={() => {
+          setGenFeedback(null);
+          const el = document.getElementById('analysis-recommendations-list');
+          el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }}
+        onRetry={() => {
+          setGenFeedback(null);
+          if (lastErrorOrigin === 'api') {
+            void handleRunDirectApi();
+          } else {
+            const ta = document.getElementById('manual-json-input');
+            ta?.focus();
+          }
+        }}
+        onSwitchToManual={() => {
+          setGenFeedback(null);
+          setTimeout(() => {
+            const ta = document.getElementById('manual-json-input');
+            ta?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            ta?.focus();
+          }, 60);
+        }}
       />
     </>
   );

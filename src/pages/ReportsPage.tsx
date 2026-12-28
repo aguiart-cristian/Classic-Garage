@@ -4,6 +4,7 @@
  */
 import { useMemo, useState } from 'preact/hooks';
 import { Icon } from '../components/Icon';
+import { useToast } from '../components/ToastProvider';
 import { WorkflowHeader } from '../components/WorkflowHeader';
 import {
   Alert,
@@ -44,6 +45,7 @@ import type {
 
 export function ReportsPage() {
   const { vehicle, settings } = useApp();
+  const { showToast } = useToast();
 
   const categories = useCollection<InspectionCategory>('inspectionCategories', vehicle.id);
   const items = useCollection<InspectionItem>('inspectionItems', vehicle.id);
@@ -97,17 +99,12 @@ export function ReportsPage() {
     try {
       const res = await createActionFromReportItem(vehicle.id, entry);
       if (res.alreadyExisted) {
-        setFeedback({
-          tone: 'info',
-          text: `"${entry.item.name}" já possui uma tarefa em aberto no Plano de Ação.`,
-        });
+        showToast('Item já está no Plano de Ação', 'info');
       } else {
-        setFeedback({
-          tone: 'success',
-          text: `"${entry.item.name}" enviado para o Plano de Ação.`,
-        });
+        showToast('Tarefa adicionada ao Plano de Ação', 'success');
       }
     } catch (err) {
+      showToast('Erro ao salvar no navegador', 'error');
       setFeedback({
         tone: 'danger',
         text: (err as Error).message || 'Não foi possível enviar o item para o Plano de Ação.',

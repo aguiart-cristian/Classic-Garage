@@ -4,6 +4,11 @@
  */
 import { useMemo, useState } from 'preact/hooks';
 import { Icon } from '../components/Icon';
+import {
+  GenerationFeedbackModal,
+  type GenerationFeedbackData,
+} from '../components/GenerationFeedbackModal';
+import { useToast } from '../components/ToastProvider';
 import { WorkflowHeader } from '../components/WorkflowHeader';
 import {
   Alert,
@@ -82,6 +87,7 @@ interface ReviewableTaskDraft extends SchedulableTaskDraft {
 
 export function ActionPlanPage() {
   const { vehicle } = useApp();
+  const { showToast } = useToast();
   const isMobile = useMediaQuery('(max-width: 820px)');
 
   const rawActions = useCollection<ActionItem>('actionItems', vehicle.id);
@@ -180,6 +186,10 @@ export function ActionPlanPage() {
   // Delete confirmation state
   const [deleteTarget, setDeleteTarget] = useState<ActionItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  // Generation feedback pop-up modal state
+  const [genFeedback, setGenFeedback] = useState<GenerationFeedbackData | null>(null);
+  const [lastErrorOrigin, setLastErrorOrigin] = useState<'ai_api' | 'ai_json' | 'save_plan'>('ai_api');
 
   const effectiveView: 'list' | 'columns' | 'month' = isMobile
     ? mobileGroupByMonth
@@ -402,13 +412,36 @@ export function ActionPlanPage() {
       const res = await generateActionPlanViaApi(aiPlanPrompt, validItemIds);
       if (!res.ok) {
         setAiWarning(res.reason);
+        setLastErrorOrigin('ai_api');
+        setGenFeedback({
+          variant: 'error',
+          context: 'action_plan',
+          errorReason: res.reason,
+        });
         return;
       }
       loadRecsIntoAiDrafts(res.summary, res.recommendations);
-    } catch (err) {
-      setAiWarning(
-        (err as Error).message || 'Falha ao gerar o plano via API. Use o Modo Manual (prompt/JSON) abaixo.',
+      const totalCents = sumCents(
+        res.recommendations.map((r) => sumCents([r.estimatedPartsCost, r.estimatedLaborCost])),
       );
+      setGenFeedback({
+        variant: 'success',
+        context: 'action_plan',
+        title: 'Cronograma sugerido pronto!',
+        summary: `${res.summary} Revise os meses abaixo e clique em "Salvar Plano de Ação".`,
+        itemCount: res.recommendations.length,
+        totalEstimatedCents: totalCents,
+      });
+    } catch (err) {
+      const msg =
+        (err as Error).message || 'Falha ao gerar o plano via API. Use o Modo Manual (prompt/JSON) abaixo.';
+      setAiWarning(msg);
+      setLastErrorOrigin('ai_api');
+      setGenFeedback({
+        variant: 'error',
+        context: 'action_plan',
+        errorReason: msg,
+      });
     } finally {
       setAiBusy(false);
     }
@@ -417,16 +450,36 @@ export function ActionPlanPage() {
   function handleImportAiPlanJson() {
     setAiValidationErrors([]);
     if (!aiPasteText.trim()) {
-      setAiValidationErrors(['Cole a resposta da IA contendo o bloco JSON antes de carregar o cronograma.']);
+      const msg = 'Cole a resposta da IA contendo o bloco JSON antes de carregar o cronograma.';
+      setAiValidationErrors([msg]);
+      setLastErrorOrigin('ai_json');
+      setGenFeedback({ variant: 'error', context: 'action_plan', errorReason: msg });
       return;
     }
     const parsed = parseAndValidateAnalysisJson(aiPasteText, validItemIds);
     if (!parsed.ok) {
       setAiValidationErrors(parsed.errors);
+      setLastErrorOrigin('ai_json');
+      setGenFeedback({
+        variant: 'error',
+        context: 'action_plan',
+        errorReason: parsed.errors[0],
+      });
       return;
     }
     loadRecsIntoAiDrafts(parsed.summary, parsed.recommendations);
     setAiPasteText('');
+    const totalCents = sumCents(
+      parsed.recommendations.map((r) => sumCents([r.estimatedPartsCost, r.estimatedLaborCost])),
+    );
+    setGenFeedback({
+      variant: 'success',
+      context: 'action_plan',
+      title: 'Cronograma carregado!',
+      summary: `${parsed.summary} Revise as datas abaixo e salve no Plano de Ação.`,
+      itemCount: parsed.recommendations.length,
+      totalEstimatedCents: totalCents,
+    });
   }
 
   async function handleSaveSetupPlan() {
@@ -459,15 +512,34 @@ export function ActionPlanPage() {
         })),
       );
       setSetupOpen(false);
+      const totalCents = sumCents(res.created.map(actionTotalCents));
       const modeLabel = setupMode === 'ai_autopilot' ? 'Recomendar com IA' : 'Montar Manualmente';
-      setFeedback({
-        tone: 'success',
-        text: `Plano de Ação salvo (${modeLabel}): ${res.created.length} tarefa(s) adicionada(s)${
-          res.skipped > 0 ? `, ${res.skipped} já existente(s) ignorada(s)` : ''
+      if (res.created.length > 0) {
+        showToast('Tarefa adicionada ao Plano de Ação', 'success');
+      } else {
+        showToast('Alterações salvas', 'success');
+      }
+      setGenFeedback({
+        variant: 'success',
+        context: 'action_plan',
+        title: 'Plano de Ação gerado!',
+        summary: `Plano salvo pelo modo ${modeLabel}${
+          res.skipped > 0 ? ` (${res.skipped} tarefa(s) já existente(s) preservada(s))` : ''
         }.`,
+        itemCount: res.created.length > 0 ? res.created.length : actions.length,
+        totalEstimatedCents:
+          res.created.length > 0 ? totalCents : sumCents(actions.map(actionTotalCents)),
       });
     } catch (err) {
-      setSetupError((err as Error).message || 'Não foi possível salvar o Plano de Ação.');
+      const msg = (err as Error).message || 'Não foi possível salvar o Plano de Ação.';
+      setSetupError(msg);
+      showToast('Erro ao salvar no navegador', 'error');
+      setLastErrorOrigin('save_plan');
+      setGenFeedback({
+        variant: 'error',
+        context: 'action_plan',
+        errorReason: msg,
+      });
     } finally {
       setSavingPlan(false);
     }
@@ -531,7 +603,9 @@ export function ActionPlanPage() {
         completedAt: undefined,
         completedMileageKm: undefined,
       });
+      showToast('Status atualizado', 'info');
     } catch (err) {
+      showToast('Erro ao salvar no navegador', 'error');
       setFeedback({
         tone: 'danger',
         text: (err as Error).message || 'Não foi possível atualizar o status da tarefa.',
@@ -576,14 +650,13 @@ export function ActionPlanPage() {
       if (wantsDoneNow) {
         openCompleteModal(saved);
       } else {
-        setFeedback({
-          tone: 'success',
-          text: editingItem
-            ? `Tarefa "${saved.title}" atualizada.`
-            : `Tarefa "${saved.title}" adicionada ao Plano de Ação.`,
-        });
+        showToast(
+          editingItem ? 'Alterações salvas' : 'Tarefa adicionada ao Plano de Ação',
+          'success',
+        );
       }
     } catch (err) {
+      showToast('Erro ao salvar no navegador', 'error');
       setEditorError((err as Error).message || 'Falha ao salvar tarefa.');
     } finally {
       setSavingEditor(false);
@@ -606,6 +679,7 @@ export function ActionPlanPage() {
         notes: completeNotes,
       });
       setCompleteTarget(null);
+      showToast('Tarefa concluída e registrada no histórico', 'success');
       const parts: string[] = [
         `"${res.action.title}" concluída e salva no Histórico de Manutenção (${formatBRL(res.logEntry.totalPaid)}).`,
       ];
@@ -617,6 +691,7 @@ export function ActionPlanPage() {
       }
       setFeedback({ tone: 'success', text: parts.join(' ') });
     } catch (err) {
+      showToast('Erro ao salvar no navegador', 'error');
       setCompleteError((err as Error).message || 'Não foi possível concluir a tarefa.');
     } finally {
       setCompleting(false);
@@ -629,6 +704,9 @@ export function ActionPlanPage() {
     try {
       await deleteActionItem(deleteTarget.id);
       setDeleteTarget(null);
+      showToast('Tarefa removida', 'info');
+    } catch {
+      showToast('Erro ao salvar no navegador', 'error');
     } finally {
       setDeleting(false);
     }
@@ -1082,6 +1160,7 @@ export function ActionPlanPage() {
       </div>
 
       {/* Main Content */}
+      <div id="action-plan-list">
       {actions.length === 0 ? (
         <Card>
           <EmptyState
@@ -1199,6 +1278,7 @@ export function ActionPlanPage() {
       ) : (
         <div class="action-list">{filteredActions.map((item) => renderActionCard(item, false))}</div>
       )}
+      </div>
 
       {/* Setup / Plan Generator Modal ("Criar Plano de Ação": Manual + AI Autopilot) */}
       <Modal
@@ -1215,16 +1295,17 @@ export function ActionPlanPage() {
               </span>
             </div>
             <div class="wizard-footer-right">
-              <Button variant="secondary" onClick={() => setSetupOpen(false)} disabled={savingPlan}>
+              <Button variant="secondary" onClick={() => setSetupOpen(false)} disabled={savingPlan || aiBusy}>
                 Cancelar
               </Button>
               <Button
                 variant="primary"
                 icon="checkCircle"
                 loading={savingPlan}
+                disabled={aiBusy}
                 onClick={() => void handleSaveSetupPlan()}
               >
-                Salvar Plano de Ação
+                {savingPlan ? 'Gerando plano de ação...' : 'Salvar Plano de Ação'}
               </Button>
             </div>
           </div>
@@ -1232,6 +1313,13 @@ export function ActionPlanPage() {
       >
         <div class="stack">
           {setupError && <Alert tone="danger">{setupError}</Alert>}
+
+          {(aiBusy || savingPlan) && (
+            <div class="gen-loading-bar" role="status" aria-live="polite">
+              <span class="spinner" aria-hidden="true" />
+              <span>Gerando plano de ação...</span>
+            </div>
+          )}
 
           {/* Mode Selector: Manual vs AI Autopilot */}
           <div class="plan-mode-switch" role="tablist" aria-label="Modo de criação do Plano de Ação">
@@ -1324,7 +1412,7 @@ export function ActionPlanPage() {
                 <TextInput
                   value={customTitle}
                   onInput={setCustomTitle}
-                  placeholder="Adicionar tarefa personalizada (ex.: Troca de óleo e filtro)…"
+                  placeholder="Nova tarefa (ex.: Troca de óleo)…"
                 />
                 <Select<ActionPriority>
                   value={customPriority}
@@ -1366,9 +1454,10 @@ export function ActionPlanPage() {
                   size="sm"
                   icon="sparkle"
                   loading={aiBusy}
+                  disabled={savingPlan}
                   onClick={() => void handleGenerateAiPlanViaApi()}
                 >
-                  {aiBusy ? 'Gerando cronograma…' : 'Gerar cronograma com IA'}
+                  {aiBusy ? 'Gerando plano de ação...' : 'Gerar cronograma com IA'}
                 </Button>
               </div>
 
@@ -1683,6 +1772,42 @@ export function ActionPlanPage() {
         loading={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <GenerationFeedbackModal
+        feedback={genFeedback}
+        onClose={() => setGenFeedback(null)}
+        onPrimarySuccess={() => {
+          setGenFeedback(null);
+          if (!setupOpen) {
+            const el = document.getElementById('action-plan-list');
+            el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }}
+        onRetry={() => {
+          setGenFeedback(null);
+          if (lastErrorOrigin === 'ai_api') {
+            void handleGenerateAiPlanViaApi();
+          } else if (lastErrorOrigin === 'save_plan') {
+            void handleSaveSetupPlan();
+          } else {
+            const ta = document.getElementById('ai-plan-json-paste');
+            ta?.focus();
+          }
+        }}
+        onSwitchToManual={() => {
+          setGenFeedback(null);
+          setSetupOpen(true);
+          if (lastErrorOrigin === 'ai_api') {
+            setTimeout(() => {
+              const ta = document.getElementById('ai-plan-json-paste');
+              ta?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              ta?.focus();
+            }, 60);
+          } else {
+            setSetupMode('manual');
+          }
+        }}
       />
     </>
   );

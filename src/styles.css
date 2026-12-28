@@ -5463,3 +5463,318 @@ a.btn:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* ===================================================================== */
+/* Generation Feedback Modal & Subtle Toast Notifications (Theme-Aligned)*/
+/* ===================================================================== */
+
+.gen-loading-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: var(--radius);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.gen-fb-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 6px 2px;
+}
+
+.gen-fb-icon-wrap {
+  width: 52px;
+  height: 52px;
+  border-radius: var(--radius-lg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-strong);
+}
+
+.gen-fb-icon-wrap.is-success {
+  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
+  color: var(--success);
+}
+
+.gen-fb-icon-wrap.is-error {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  color: var(--danger);
+}
+
+.gen-fb-content {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gen-fb-summary,
+.gen-fb-error-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.gen-fb-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gen-fb-stat-box {
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+}
+
+.gen-fb-stat-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.gen-fb-stat-value {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.gen-fb-err-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gen-fb-err-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Toast notifications ------------------------------------------------- */
+
+@keyframes cg-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.toast-region {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 260;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 24px));
+}
+
+.toast-card {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  border-left-width: 3px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  font-weight: 500;
+  animation: cg-toast-in 180ms ease-out;
+}
+
+.toast-card.toast-success {
+  border-left-color: var(--success);
+}
+.toast-card.toast-success .toast-icon {
+  color: var(--success);
+}
+
+.toast-card.toast-info {
+  border-left-color: var(--info);
+}
+.toast-card.toast-info .toast-icon {
+  color: var(--info);
+}
+
+.toast-card.toast-error {
+  border-left-color: var(--danger);
+}
+.toast-card.toast-error .toast-icon {
+  color: var(--danger);
+}
+
+.toast-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.toast-message {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.toast-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.toast-dismiss:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+@media (max-width: 680px) {
+  .toast-region {
+    left: 12px;
+    right: 12px;
+    top: calc(12px + env(safe-area-inset-top, 0px));
+    bottom: auto;
+    align-items: stretch;
+    max-width: none;
+  }
+
+  .toast-card {
+    width: 100%;
+  }
+
+  .gen-fb-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .gen-fb-err-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .gen-fb-err-actions {
+    justify-content: flex-end;
+  }
+}
+
+/* ===================================================================== */
+/* Mobile, Tablet & Safari/iPad Polish (Desktop Layout Untouched)        */
+/* ===================================================================== */
+
+/* Fix double native dropdown chevron across Chromium, Safari and Firefox */
+select.select,
+select.input.select {
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  background-image: none !important;
+}
+
+select.select::-ms-expand {
+  display: none;
+}
+
+select.select::picker-icon {
+  display: none;
+}
+
+/* Touch targets, Safari 16px anti-zoom, and modal safe-area breathing room (mobile/tablet/touch only) */
+@media (max-width: 920px), (hover: none) and (pointer: coarse) {
+  .input,
+  .textarea,
+  .select,
+  input.input,
+  select.input,
+  textarea.input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .btn-sm {
+    min-height: 42px;
+    padding: 8px 13px;
+  }
+
+  .icon-btn {
+    min-width: 42px;
+    min-height: 42px;
+  }
+
+  .chip,
+  .scope-pill {
+    min-height: 40px;
+    padding: 8px 13px;
+  }
+
+  .workflow-tab {
+    min-height: 44px;
+    padding: 10px 12px;
+  }
+
+  .toast-dismiss {
+    width: 36px;
+    height: 36px;
+  }
+
+  .modal-backdrop {
+    padding:
+      calc(16px + env(safe-area-inset-top, 0px))
+      calc(12px + env(safe-area-inset-right, 0px))
+      calc(16px + env(safe-area-inset-bottom, 0px))
+      calc(12px + env(safe-area-inset-left, 0px));
+  }
+
+  .modal {
+    max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+
+  .modal-body {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  .modal-foot {
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+}
