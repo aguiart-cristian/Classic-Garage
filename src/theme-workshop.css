@@ -678,13 +678,17 @@ body {
 
 .blueprint-card {
   display: grid;
-  grid-template-columns: minmax(250px, 1.08fr) minmax(230px, 1fr);
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
   gap: 18px;
   align-items: start;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .blueprint-stage {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -699,17 +703,20 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   margin-bottom: 6px;
   font-family: var(--font-mono);
   font-size: 9.5px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-muted);
+  min-width: 0;
 }
 
 .blueprint-svg {
   width: 100%;
+  max-width: 100%;
   height: auto;
   display: block;
 }
@@ -727,7 +734,8 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px dashed var(--border);
@@ -736,6 +744,7 @@ body {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-secondary);
+  min-width: 0;
 }
 
 .blueprint-legend {
@@ -764,7 +773,9 @@ body {
   flex-direction: column;
   gap: 5px;
   padding: 7px 9px;
-  margin: 0 -9px;
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   color: inherit;
@@ -1050,11 +1061,27 @@ body {
  * ===================================================================== */
 
 @media (max-width: 1120px) {
+  .dossier-cat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
   .blueprint-card {
     grid-template-columns: 1fr;
   }
-  .dossier-cat-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Gently narrow desktop sidebar only in intermediate desktop windows (961px–1366px); >= 1440px stays 258px */
+@media (min-width: 961px) and (max-width: 1366px) {
+  :root {
+    --sidebar-w: 234px;
+  }
+}
+
+@media (min-width: 961px) and (max-width: 1180px) {
+  :root {
+    --sidebar-w: 214px;
   }
 }
 
