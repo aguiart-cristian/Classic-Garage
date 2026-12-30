@@ -25,6 +25,7 @@ import {
   labelOf,
 } from '../data/options';
 import { computeDashboardMetrics } from './dashboard';
+import { resolveEquipmentDisplayLists } from './equipment';
 import { computeConsolidatedBalance, computeFinancialSummary, kindOfOp } from './finance';
 import { classifyInspectionItem, formatItemDiagnosisSummary } from './inspection';
 import { totalEstimatedProductCents } from './products';
@@ -155,8 +156,7 @@ export function buildAIContext(input: AIContextInput, scope: AIContextScope): Bu
     if (!v.engine) missingInfo.push('Motorização não informada.');
     if (v.mileage === null) missingInfo.push('Quilometragem atual não informada.');
 
-    const presentEq = v.equipment.map((id) => labelOf(EQUIPMENT, id)).filter((l) => l !== '—');
-    const missingEq = v.missingEquipment.map((id) => labelOf(EQUIPMENT, id)).filter((l) => l !== '—');
+    const { presentLabels: presentEq, missingLabels: missingEq } = resolveEquipmentDisplayLists(v);
     if (presentEq.length) lines.push(`Equipamentos confirmados: ${presentEq.join(', ')}`);
     if (missingEq.length) lines.push(`Confirmados como ausentes: ${missingEq.join(', ')}`);
 

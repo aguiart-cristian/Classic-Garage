@@ -37,6 +37,13 @@ import {
   Select,
 } from '../components/ui';
 
+const ACCENT_SWATCHES: { value: AppSettings['accent']; label: string; color: string }[] = [
+  { value: 'ambar', label: 'Âmbar de painel', color: '#f59e0b' },
+  { value: 'ciano', label: 'Ciano telemetria', color: '#22d3ee' },
+  { value: 'azul', label: 'Azul cobalto', color: '#60a5fa' },
+  { value: 'verde', label: 'Verde osciloscópio', color: '#22c55e' },
+];
+
 export function SettingsPage() {
   const { settings } = useApp();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -611,16 +618,27 @@ export function SettingsPage() {
               />
             </Field>
             <Field label="Cor de destaque">
-              <Select<AppSettings['accent']>
-                value={settings.accent}
-                onChange={(accent) => saveSettings({ accent })}
-                options={[
-                  { value: 'ambar', label: 'Âmbar de painel' },
-                  { value: 'ciano', label: 'Ciano telemetria' },
-                  { value: 'azul', label: 'Azul cobalto' },
-                  { value: 'verde', label: 'Verde osciloscópio' },
-                ]}
-              />
+              <div class="accent-swatch-grid" role="group" aria-label="Cor de destaque">
+                {ACCENT_SWATCHES.map((sw) => {
+                  const active = settings.accent === sw.value;
+                  return (
+                    <button
+                      key={sw.value}
+                      type="button"
+                      class={`accent-swatch-btn ${active ? 'active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => saveSettings({ accent: sw.value })}
+                    >
+                      <span
+                        class="accent-swatch-dot"
+                        style={{ background: sw.color }}
+                        aria-hidden="true"
+                      />
+                      <span>{sw.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </Field>
           </div>
           <p class="field-hint mt-sm">

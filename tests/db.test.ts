@@ -203,9 +203,9 @@ beforeEach(async () => {
 describe('IndexedDB v2: migração monetária e integridade', () => {
   it('cria banco novo já na versão 2 com metadados de centavos', async () => {
     const db = await openDB();
-    expect(db.version).toBe(8);
+    expect(db.version).toBe(9);
     const meta = await getSchemaMeta();
-    expect(meta?.version).toBe(8);
+    expect(meta?.version).toBe(9);
     expect(meta?.moneyUnit).toBe('cents');
     expect(meta?.migratedFrom).toBe(0);
     expect(meta?.convertedRecords).toBe(0);
@@ -215,7 +215,7 @@ describe('IndexedDB v2: migração monetária e integridade', () => {
     await seedLegacyV1Database();
 
     const db = await openDB();
-    expect(db.version).toBe(8);
+    expect(db.version).toBe(9);
 
     const v = await getOne<Vehicle>('vehicles', 'v1');
     expect(v?.purchaseValue).toBe(1850050);

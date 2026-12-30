@@ -4,15 +4,17 @@
  * para que as telas se atualizem automaticamente (inclusive em outras abas).
  */
 
+import { resolveVehicleEquipmentFlags } from '../lib/equipment';
 import { MONEY_STORES, convertRecordMoneyToCents } from './migrations';
-import type { SchemaMeta } from '../types';
+import type { SchemaMeta, Vehicle, VehicleEquipmentRecord } from '../types';
 
 export const DB_NAME = 'classic-garage';
-export const DB_VERSION = 8;
+export const DB_VERSION = 9;
 
 export const STORES = [
   'meta',
   'vehicles',
+  'vehicleEquipment',
   'settings',
   'inspectionCategories',
   'inspectionItems',
@@ -48,6 +50,7 @@ export type StoreName = (typeof STORES)[number];
 
 /** Stores que pertencem a um veículo (possuem índice vehicleId). */
 export const VEHICLE_STORES: StoreName[] = [
+  'vehicleEquipment',
   'inspectionCategories',
   'inspectionItems',
   'inspectionSnapshots',
@@ -249,6 +252,55 @@ function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
       const s = db.createObjectStore('actionPlanConfigs', { keyPath: 'id' });
       s.createIndex('vehicleId', 'vehicleId', { unique: false });
     }
+    const metaStore = tx.objectStore('meta');
+    const getMeta = metaStore.get('schema');
+    getMeta.onsuccess = () => {
+      const prev = getMeta.result as SchemaMeta | undefined;
+      metaStore.put({
+        key: 'schema',
+        version: DB_VERSION,
+        moneyUnit: 'cents',
+        migratedFrom: prev ? prev.migratedFrom : oldVersion,
+        migratedAt: new Date().toISOString(),
+        convertedRecords: prev?.convertedRecords ?? 0,
+        warnings: prev?.warnings ?? [],
+      } satisfies SchemaMeta);
+    };
+  }
+
+  if (oldVersion < 9) {
+    // v9: unified equipment registry store (single source of truth per vehicle).
+    const equipStore = db.objectStoreNames.contains('vehicleEquipment')
+      ? tx.objectStore('vehicleEquipment')
+      : (() => {
+          const s = db.createObjectStore('vehicleEquipment', { keyPath: 'id' });
+          s.createIndex('vehicleId', 'vehicleId', { unique: false });
+          return s;
+        })();
+
+    if (db.objectStoreNames.contains('vehicles')) {
+      const vehReq = tx.objectStore('vehicles').openCursor();
+      const now = new Date().toISOString();
+      vehReq.onsuccess = () => {
+        const cursor = vehReq.result;
+        if (!cursor) return;
+        const v = cursor.value as Vehicle;
+        const checkReq = equipStore.get(v.id);
+        checkReq.onsuccess = () => {
+          if (!checkReq.result) {
+            const record: VehicleEquipmentRecord = {
+              id: v.id,
+              vehicleId: v.id,
+              flags: resolveVehicleEquipmentFlags(v),
+              updatedAt: now,
+            };
+            equipStore.put(record);
+          }
+        };
+        cursor.continue();
+      };
+    }
+
     const metaStore = tx.objectStore('meta');
     const getMeta = metaStore.get('schema');
     getMeta.onsuccess = () => {

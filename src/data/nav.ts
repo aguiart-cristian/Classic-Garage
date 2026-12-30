@@ -136,6 +136,56 @@ export const NAV_SECTIONS: { key: NavItem['section']; label: string }[] = [
   { key: 'sistema', label: 'Sistema' },
 ];
 
+export interface SidebarNavGroup {
+  type: 'group';
+  id: string;
+  section: NavItem['section'];
+  label: string;
+  icon: string;
+  defaultPath: string;
+  children: NavItem[];
+}
+
+export interface SidebarNavLink {
+  type: 'link';
+  section: NavItem['section'];
+  item: NavItem;
+}
+
+export type SidebarNavEntry = SidebarNavLink | SidebarNavGroup;
+
+const GROUPED_WORKFLOW_IDS = new Set(['relatorios', 'analises', 'plano-de-acao']);
+
+/**
+ * Grouped sidebar navigation tree (11 top-level items instead of 13) so all primary
+ * destinations fit comfortably above the fold on landscape iPad/tablet viewports.
+ * `NAV_ITEMS` remains flat for route matching (`findNavByPath`).
+ */
+export const SIDEBAR_NAV_ENTRIES: SidebarNavEntry[] = (() => {
+  const entries: SidebarNavEntry[] = [];
+  let workflowInserted = false;
+
+  for (const item of NAV_ITEMS) {
+    if (GROUPED_WORKFLOW_IDS.has(item.id)) {
+      if (!workflowInserted) {
+        workflowInserted = true;
+        entries.push({
+          type: 'group',
+          id: 'diagnostico-plano',
+          section: 'sistema',
+          label: 'Diagnóstico e Plano',
+          icon: 'doc',
+          defaultPath: '/relatorios',
+          children: NAV_ITEMS.filter((n) => GROUPED_WORKFLOW_IDS.has(n.id)),
+        });
+      }
+      continue;
+    }
+    entries.push({ type: 'link', section: item.section, item });
+  }
+  return entries;
+})();
+
 /** Atalhos exibidos na barra inferior do celular. */
 export const MOBILE_BAR_IDS = ['dashboard', 'veiculo', 'inspecao', 'projeto'] as const;
 

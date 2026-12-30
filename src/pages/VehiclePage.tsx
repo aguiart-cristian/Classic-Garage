@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
-import { CONDITION, EQUIPMENT, PROJECT_PHASE } from '../data/options';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { CONDITION, PROJECT_PHASE } from '../data/options';
 import {
   createVehicle,
   deleteVehicle,
   logActivity,
   saveSettings,
   saveVehicle,
+  saveVehicleEquipment,
 } from '../db/repo';
+import { UNIFIED_EQUIPMENT_REGISTRY, resolveVehicleEquipmentFlags } from '../lib/equipment';
 import { computeSimpleExpensesSummary } from '../lib/finance';
-import { validateVehicle, type VehicleValidationErrors } from '../lib/inspection';
+import { computeInspectionProgress, validateVehicle, type VehicleValidationErrors } from '../lib/inspection';
 import { formatBRL, formatDate, formatKm, formatNumber } from '../lib/utils';
 import {
   addMediaFiles,
@@ -16,7 +18,16 @@ import {
   setVehicleMainPhoto,
 } from '../services/media';
 import { useApp, useCollection } from '../state/hooks';
-import type { Expense, InspectionItem, MediaRecord, ProjectItem, Vehicle } from '../types';
+import type {
+  Expense,
+  InspectionCategory,
+  InspectionItem,
+  MediaRecord,
+  ProjectItem,
+  Vehicle,
+  VehicleEquipmentFlags,
+  VehicleEquipmentRecord,
+} from '../types';
 import { Icon } from '../components/Icon';
 import { MediaAttachments } from '../components/MediaAttachments';
 import { VehiclePhoto } from '../components/VehiclePhoto';
@@ -39,12 +50,17 @@ import {
   TextInput,
 } from '../components/ui';
 
-type EquipmentState = 'nao-informado' | 'sim' | 'nao';
-
-function getEquipState(v: Vehicle, key: string): EquipmentState {
-  if (v.equipment.includes(key)) return 'sim';
-  if (v.missingEquipment.includes(key)) return 'nao';
-  return 'nao-informado';
+function describeWindowSetup(eq: VehicleEquipmentFlags): string {
+  if (eq.hasFrontPowerWindows && eq.hasRearPowerWindows) {
+    return 'Vidros elétricos nas 4 portas (oculta manivelas manuais na inspeção).';
+  }
+  if (eq.hasFrontPowerWindows && !eq.hasRearPowerWindows) {
+    return 'Vidros elétricos na dianteira e manuais na traseira.';
+  }
+  if (!eq.hasFrontPowerWindows && eq.hasRearPowerWindows) {
+    return 'Vidros elétricos na traseira e manuais na dianteira.';
+  }
+  return 'Vidros manuais nas 4 portas (oculta botões e motores elétricos na inspeção).';
 }
 
 export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) {
@@ -70,10 +86,25 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const categories = useCollection<InspectionCategory>('inspectionCategories', emptyGarage ? null : vehicle.id);
   const items = useCollection<InspectionItem>('inspectionItems', emptyGarage ? null : vehicle.id);
   const projects = useCollection<ProjectItem>('projectItems', emptyGarage ? null : vehicle.id);
   const expenses = useCollection<Expense>('expenses', emptyGarage ? null : vehicle.id);
   const media = useCollection<MediaRecord>('media', emptyGarage ? null : vehicle.id);
+  const equipmentRecords = useCollection<VehicleEquipmentRecord>('vehicleEquipment', emptyGarage ? null : vehicle.id);
+
+  const equipmentFlags = useMemo(
+    () => resolveVehicleEquipmentFlags(vehicle, equipmentRecords[0]),
+    [vehicle, equipmentRecords],
+  );
+  const inspectionProgress = useMemo(
+    () => computeInspectionProgress(items, categories),
+    [items, categories],
+  );
+  const activeEquipmentCount = useMemo(
+    () => UNIFIED_EQUIPMENT_REGISTRY.filter((entry) => equipmentFlags[entry.flagKey]).length,
+    [equipmentFlags],
+  );
 
   // Sincroniza rascunho quando o veículo ativo muda
   useEffect(() => {
@@ -161,29 +192,24 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
   const paidTotalCents = computeSimpleExpensesSummary(expenses).paidCents;
   const completedTasks = projects.filter((p) => p.status === 'concluido').length;
   const pendingTasks = projects.filter((p) => p.status !== 'concluido' && p.status !== 'desisti').length;
-  const plannedUpgrades = projects.filter(
-    (p) =>
-      p.status !== 'concluido' &&
-      p.status !== 'desisti' &&
-      ['acessorio', 'personalizacao', 'mecanica', 'interior', 'exterior', 'tecnologia', 'compra-futura'].includes(p.type),
-  ).length;
-  const evaluatedItems = items.filter((i) => i.status !== 'nao-avaliado' && i.status !== 'nao-aplicavel').length;
 
   function patch<K extends keyof Vehicle>(key: K, value: Vehicle[K]) {
     setDraft((d) => ({ ...d, [key]: value }));
     setFeedback(null);
   }
 
-  async function setEquipmentChoice(key: string, choice: EquipmentState) {
-    const equip = draft.equipment.filter((k) => k !== key);
-    const missing = draft.missingEquipment.filter((k) => k !== key);
-    if (choice === 'sim') equip.push(key);
-    if (choice === 'nao') missing.push(key);
-
-    setDraft((d) => ({ ...d, equipment: equip, missingEquipment: missing }));
+  async function setEquipmentFlag(flagKey: keyof VehicleEquipmentFlags, present: boolean) {
+    if (equipmentFlags[flagKey] === present) return;
+    const nextFlags: VehicleEquipmentFlags = { ...equipmentFlags, [flagKey]: present };
     setEquipSaveState('saving');
     try {
-      await saveVehicle({ ...vehicle, equipment: equip, missingEquipment: missing });
+      const res = await saveVehicleEquipment(vehicle.id, nextFlags, { syncChecklist: true });
+      setDraft((d) => ({
+        ...d,
+        equipmentProfile: res.record.flags,
+        equipment: res.vehicle.equipment,
+        missingEquipment: res.vehicle.missingEquipment,
+      }));
       setEquipSaveState('saved');
     } catch {
       setEquipSaveState('idle');
@@ -210,7 +236,11 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
         transmission: !!draft.transmission.trim(),
       };
       const saved = await saveVehicle({
+        ...vehicle,
         ...draft,
+        equipment: vehicle.equipment,
+        missingEquipment: vehicle.missingEquipment,
+        equipmentProfile: vehicle.equipmentProfile,
         make: draft.make.trim(),
         model: draft.model.trim(),
         version: draft.version.trim(),
@@ -330,8 +360,6 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
     condition: draft.condition,
     projectPhase: draft.projectPhase,
     notes: draft.notes,
-    equipment: draft.equipment,
-    missingEquipment: draft.missingEquipment,
   }) !== JSON.stringify({
     make: vehicle.make,
     model: vehicle.model,
@@ -351,8 +379,6 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
     condition: vehicle.condition,
     projectPhase: vehicle.projectPhase,
     notes: vehicle.notes,
-    equipment: vehicle.equipment,
-    missingEquipment: vehicle.missingEquipment,
   });
 
   return (
@@ -456,9 +482,10 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
                 </span>
               </div>
               <div class="finance-box">
-                <span class="finance-box-label">Upgrades / itens avaliados</span>
-                <span class="finance-box-val">
-                  {plannedUpgrades} / {evaluatedItems}
+                <span class="finance-box-label">Progresso da inspeção</span>
+                <span class="finance-box-val tabular">
+                  {inspectionProgress.evaluated} / {inspectionProgress.applicable}
+                  <span class="muted"> · {inspectionProgress.completionPct}%</span>
                 </span>
               </div>
             </div>
@@ -565,22 +592,27 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
         </Card>
 
         <Card
-          title="Equipamentos confirmados"
-          subtitle="Marque o que você já conferiu — cada alteração é salva automaticamente. Itens ausentes de fábrica não contam como defeito."
+          title="Equipamentos do veículo"
+          subtitle={`Registro único sincronizado automaticamente com o checklist de inspeção. ${describeWindowSetup(equipmentFlags)}`}
           icon="layers"
           actions={
-            equipSaveState === 'saving' ? (
-              <Badge tone="info">Salvando…</Badge>
-            ) : equipSaveState === 'saved' ? (
-              <Badge tone="success">Salvo automaticamente</Badge>
-            ) : undefined
+            <div class="row-wrap">
+              <Badge tone="accent">
+                {activeEquipmentCount} de {UNIFIED_EQUIPMENT_REGISTRY.length} ativos
+              </Badge>
+              {equipSaveState === 'saving' ? (
+                <Badge tone="info">Salvando…</Badge>
+              ) : equipSaveState === 'saved' ? (
+                <Badge tone="success">Sincronizado</Badge>
+              ) : undefined}
+            </div>
           }
         >
-          <div class="equipment-grid">
-            {EQUIPMENT.map((eq) => {
-              const state = getEquipState(draft, eq.value);
+          <div class="equipment-grid" role="group" aria-label="Equipamentos unificados do veículo">
+            {UNIFIED_EQUIPMENT_REGISTRY.map((eq) => {
+              const present = equipmentFlags[eq.flagKey];
               return (
-                <div class="equipment-row" key={eq.value}>
+                <div class="equipment-row" key={eq.id}>
                   <div class="equipment-name">
                     <span>{eq.label}</span>
                     {eq.hint && <small class="muted">{eq.hint}</small>}
@@ -588,34 +620,25 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
                   <div class="segmented" role="group" aria-label={eq.label}>
                     <button
                       type="button"
-                      class={state === 'sim' ? 'active-yes' : ''}
-                      aria-pressed={state === 'sim'}
-                      onClick={() => setEquipmentChoice(eq.value, 'sim')}
+                      class={present ? 'active-yes' : ''}
+                      aria-pressed={present}
+                      onClick={() => void setEquipmentFlag(eq.flagKey, true)}
                     >
                       Tem
                     </button>
                     <button
                       type="button"
-                      class={state === 'nao' ? 'active-no' : ''}
-                      aria-pressed={state === 'nao'}
-                      onClick={() => setEquipmentChoice(eq.value, 'nao')}
+                      class={!present ? 'active-no' : ''}
+                      aria-pressed={!present}
+                      onClick={() => void setEquipmentFlag(eq.flagKey, false)}
                     >
                       Não tem
-                    </button>
-                    <button
-                      type="button"
-                      class={state === 'nao-informado' ? 'active-neutral' : ''}
-                      aria-pressed={state === 'nao-informado'}
-                      onClick={() => setEquipmentChoice(eq.value, 'nao-informado')}
-                    >
-                      ?
                     </button>
                   </div>
                 </div>
               );
             })}
           </div>
-
         </Card>
       </form>
 

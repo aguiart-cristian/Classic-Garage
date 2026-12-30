@@ -14,15 +14,18 @@ import {
   deleteVehicle,
   ensureInitialData,
   getSettings,
+  getVehicleEquipment,
   listVehicles,
   newCategory,
   newExpense,
   newInspectionItem,
   saveExpense,
   saveInspectionItem,
+  saveVehicleEquipment,
   selectActiveVehicle,
   updateVehicleProfile,
 } from '../src/db/repo';
+import { UNIFIED_EQUIPMENT_REGISTRY, resolveVehicleEquipmentFlags } from '../src/lib/equipment';
 import {
   CLASSIC_LS_2013_EQUIPMENT,
   countCatalogItems,
@@ -450,7 +453,8 @@ describe('Primeiro acesso vazio, migração legada e exclusão segura de veícul
 
     // Avalia ABS e depois desmarca ABS e Alarme: ABS avaliado permanece; Alarme não avaliado sai
     const absItem = corollaItems.find((i) => i.name === 'ABS')!;
-    await saveInspectionItem({ ...absItem, status: 'bom', diagnostics: ['funcionando sem luz de alerta'] });
+    const absDef = getDiagnosticOptionsForItem('ABS').definition;
+    await saveInspectionItem({ ...absItem, status: 'bom', diagnostics: [absDef.normal] });
 
     const editRes = await updateVehicleProfile(corolla.id, {
       nickname: 'Corolla da família',
@@ -497,5 +501,71 @@ describe('Primeiro acesso vazio, migração legada e exclusão segura de veícul
     expect((await getSettings()).activeVehicleId).toBeNull();
     expect((await listVehicles()).length).toBe(0);
     expect((await getAll<InspItem>('inspectionItems')).length).toBe(0);
+  });
+});
+
+describe('Registro unificado de equipamentos no IndexedDB (vehicleEquipment)', () => {
+  it('mantém Meu veículo e o modal de inspeção sincronizados pela mesma fonte de verdade', async () => {
+    expect(UNIFIED_EQUIPMENT_REGISTRY.length).toBe(11);
+    expect(Object.isFrozen(UNIFIED_EQUIPMENT_REGISTRY)).toBe(true);
+
+    const vehicle = await createVehicleFromProfile({
+      brand: 'Chevrolet',
+      model: 'Classic',
+      version: 'LS',
+      year: 2013,
+      engine: '1.0 VHC-E',
+      fuel: 'Flex',
+      transmission: 'manual',
+      timingSystem: 'belt',
+      equipment: { ...CLASSIC_LS_2013_EQUIPMENT },
+    });
+
+    const initialRecord = await getVehicleEquipment(vehicle.id);
+    expect(initialRecord).toBeDefined();
+    expect(initialRecord?.flags.hasAC).toBe(true);
+
+    // Disable A/C via saveVehicleEquipment (same path used by Meu veículo)
+    const disabled = await saveVehicleEquipment(vehicle.id, {
+      ...initialRecord!.flags,
+      hasAC: false,
+    });
+    expect(disabled.record.flags.hasAC).toBe(false);
+    expect(disabled.removed).toBe(1);
+    expect(disabled.vehicle.missingEquipment).toContain('ar-condicionado');
+    expect(disabled.vehicle.equipment).not.toContain('ar-condicionado');
+
+    const afterDisable = await getByVehicle<InspItem>('inspectionItems', vehicle.id);
+    expect(afterDisable.some((i) => i.name === 'Ar-condicionado')).toBe(false);
+
+    // Re-enable A/C via updateVehicleProfile (same path used by Inspection modal)
+    const modalUpdated = await updateVehicleProfile(vehicle.id, {
+      brand: 'Chevrolet',
+      model: 'Classic',
+      version: 'LS',
+      year: 2013,
+      engine: '1.0 VHC-E',
+      fuel: 'Flex',
+      transmission: 'manual',
+      timingSystem: 'belt',
+      equipment: {
+        ...disabled.record.flags,
+        hasAC: true,
+      },
+    });
+    expect(modalUpdated.added).toBe(1);
+
+    const syncedRecord = await getVehicleEquipment(vehicle.id);
+    expect(syncedRecord?.flags.hasAC).toBe(true);
+    expect(resolveVehicleEquipmentFlags(modalUpdated.vehicle, syncedRecord).hasAC).toBe(true);
+    expect(modalUpdated.vehicle.equipment).toContain('ar-condicionado');
+    expect(modalUpdated.vehicle.missingEquipment).not.toContain('ar-condicionado');
+
+    const afterEnable = await getByVehicle<InspItem>('inspectionItems', vehicle.id);
+    expect(afterEnable.some((i) => i.name === 'Ar-condicionado')).toBe(true);
+
+    // Deleting the vehicle also removes its vehicleEquipment record
+    await deleteVehicle(vehicle.id);
+    expect(await getVehicleEquipment(vehicle.id)).toBeUndefined();
   });
 });

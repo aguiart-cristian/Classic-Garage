@@ -27,6 +27,7 @@ import {
 } from '../data/options';
 import { PRODUCT_CATEGORIES } from '../data/productTemplates';
 import { computeDashboardMetrics } from './dashboard';
+import { resolveEquipmentDisplayLists } from './equipment';
 import { classifyInspectionItem, formatItemDiagnosisSummary } from './inspection';
 import { computePriceHistoryStats, totalEstimatedProductCents } from './products';
 import { evaluateReminder, sortEvaluatedReminders } from './project-maintenance';
@@ -409,8 +410,7 @@ export function buildAnalysisDossier(
     confirmedLines.push(`- **RENAVAM (incluído por opção explícita):** ${v.renavam || 'Não informado'}`);
   }
 
-  const presentEq = v.equipment.map((id) => labelOf(EQUIPMENT, id)).filter((l) => l !== '—');
-  const missingEq = v.missingEquipment.map((id) => labelOf(EQUIPMENT, id)).filter((l) => l !== '—');
+  const { presentLabels: presentEq, missingLabels: missingEq } = resolveEquipmentDisplayLists(v);
 
   const profileBlock = [
     '# PARTE A — DADOS DO VEÍCULO (Contexto Local Registrado)',

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { getDiagnosticOptionsForItem } from '../data/inspectionDiagnostics';
 import { AREA_GROUPS, PRIORITY, PROJECT_STATUS, labelOf } from '../data/options';
+import { getOne } from '../db/idb';
 import {
   appendInspectionMediaHistory,
   deleteCategory,
@@ -20,10 +21,12 @@ import {
 import {
   classifyInspectionItem,
   computeCategoryProgress,
+  computeInspectionProgress,
   deriveStatusFromDiagnostics,
   filterInspectionItems,
   formatItemDiagnosisSummary,
   readItemDiagnostics,
+  sanitizeDiagnostics,
   toggleDiagnosticOption,
   type InspectionHealthFilter,
 } from '../lib/inspection';
@@ -37,6 +40,7 @@ import type {
   MediaRecord,
   Priority,
   ProjectItem,
+  VehicleEquipmentRecord,
 } from '../types';
 import { Icon } from '../components/Icon';
 import { MediaAttachments } from '../components/MediaAttachments';
@@ -114,7 +118,11 @@ function DiagnosticChipGroup({
     () => getDiagnosticOptionsForItem(itemName, categoryKey),
     [itemName, categoryKey],
   );
-  const selectedSet = useMemo(() => new Set(selected.map((s) => normalize(s))), [selected]);
+  const sanitizedSelected = useMemo(
+    () => sanitizeDiagnostics(selected, definition),
+    [selected, definition],
+  );
+  const selectedSet = useMemo(() => new Set(sanitizedSelected.map((s) => normalize(s))), [sanitizedSelected]);
   const normalSelected = selectedSet.has(normalize(definition.normal));
 
   return (
@@ -149,7 +157,7 @@ function DiagnosticChipGroup({
         );
       })}
 
-      {selected.length > 0 && onClear && (
+      {sanitizedSelected.length > 0 && onClear && (
         <button
           type="button"
           class="diag-clear-btn"
@@ -284,6 +292,7 @@ function InspectionOverview({
   initialGroup?: AreaGroup | '';
 }) {
   const { vehicle, vehicles } = useApp();
+  const equipmentRecords = useCollection<VehicleEquipmentRecord>('vehicleEquipment', vehicle.id);
   const [query, setQuery] = useState('');
   const [healthFilter, setHealthFilter] = useState<InspectionHealthFilter>('');
   const [priorityFilter, setPriorityFilter] = useState<Priority | ''>('');
@@ -299,8 +308,8 @@ function InspectionOverview({
   const activeVehicleTitle = useMemo(() => formatVehicleTitle(vehicle), [vehicle]);
 
   const activeProfileTags = useMemo(
-    () => summarizeVehicleProfileTags(vehicleToProfile(vehicle)),
-    [vehicle],
+    () => summarizeVehicleProfileTags(vehicleToProfile(vehicle, equipmentRecords[0])),
+    [vehicle, equipmentRecords],
   );
 
   async function handleSelectVehicle(id: string) {
@@ -357,7 +366,7 @@ function InspectionOverview({
   const [savingCat, setSavingCat] = useState(false);
   const [catError, setCatError] = useState<string | null>(null);
 
-  const overall = useMemo(() => computeCategoryProgress(items), [items]);
+  const overall = useMemo(() => computeInspectionProgress(items, categories), [items, categories]);
 
   const hasFilter = !!(query.trim() || healthFilter || priorityFilter);
   const filteredItems = useMemo(
@@ -651,7 +660,7 @@ function InspectionOverview({
         <div class="category-grid">
           {visibleCategories.map((cat) => {
             const catItems = items.filter((i) => i.categoryId === cat.id);
-            const prog = computeCategoryProgress(catItems);
+            const prog = computeCategoryProgress(catItems, cat.key);
             return (
               <a class="card card-link category-card" href={`#/inspecao/cat/${cat.id}`} key={cat.id}>
                 <div class="category-card-top">
@@ -780,10 +789,39 @@ function InspectionCategoryView({
   const [bulkOkOpen, setBulkOkOpen] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
 
-  const prog = useMemo(() => computeCategoryProgress(items), [items]);
+  const prog = useMemo(() => computeCategoryProgress(items, category.key), [items, category.key]);
   const uninspectedItems = useMemo(
     () => items.filter((i) => classifyInspectionItem(i, category.key).bucket === 'uninspected'),
     [items, category.key],
+  );
+  const [optimisticMap, setOptimisticMap] = useState<Record<string, InspectionItem>>({});
+  const latestItemRef = useRef<Map<string, InspectionItem>>(new Map());
+  const toggleChainRef = useRef<Map<string, Promise<void>>>(new Map());
+
+  // Clear optimistic overrides once persisted items refresh with equal or newer updatedAt
+  useEffect(() => {
+    setOptimisticMap((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next: Record<string, InspectionItem> = {};
+      for (const id of keys) {
+        const opt = prev[id];
+        const persisted = items.find((i) => i.id === id);
+        if (persisted && persisted.updatedAt >= opt.updatedAt) {
+          changed = true;
+          latestItemRef.current.delete(id);
+        } else {
+          next[id] = opt;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [items]);
+
+  const displayItems = useMemo(
+    () => items.map((it) => optimisticMap[it.id] ?? it),
+    [items, optimisticMap],
   );
 
   async function handleBulkMarkOk() {
@@ -809,29 +847,73 @@ function InspectionCategoryView({
   }
 
   const filtered = useMemo(
-    () => filterInspectionItems(items, { query, health: healthFilter, priority: priorityFilter }),
-    [items, query, healthFilter, priorityFilter],
+    () => filterInspectionItems(displayItems, { query, health: healthFilter, priority: priorityFilter }),
+    [displayItems, query, healthFilter, priorityFilter],
   );
 
   async function handleToggleDiagnostic(item: InspectionItem, option: string) {
     const { definition } = getDiagnosticOptionsForItem(item.name, category.key);
-    const current = readItemDiagnostics(item);
-    const nextDiagnostics = toggleDiagnosticOption(current, option, definition);
+    const currentItem = latestItemRef.current.get(item.id) ?? item;
+    const currentDiag = sanitizeDiagnostics(readItemDiagnostics(currentItem), definition);
+    const nextDiagnostics = toggleDiagnosticOption(currentDiag, option, definition);
     const nextStatus = deriveStatusFromDiagnostics(nextDiagnostics, definition, 'nao-avaliado');
-    await saveInspectionItem({
-      ...item,
+    const optimisticUpdatedAt = new Date().toISOString();
+    const optimisticNext: InspectionItem = {
+      ...currentItem,
       diagnostics: nextDiagnostics,
       status: nextStatus,
-      inspectedAt: nextDiagnostics.length > 0 ? item.inspectedAt || todayISO() : item.inspectedAt,
-    });
+      inspectedAt: nextDiagnostics.length > 0 ? currentItem.inspectedAt || todayISO() : currentItem.inspectedAt,
+      updatedAt: optimisticUpdatedAt,
+    };
+
+    latestItemRef.current.set(item.id, optimisticNext);
+    setOptimisticMap((prev) => ({ ...prev, [item.id]: optimisticNext }));
+
+    const prevChain = toggleChainRef.current.get(item.id) ?? Promise.resolve();
+    const nextChain = prevChain
+      .catch(() => {})
+      .then(async () => {
+        const persisted = (await getOne<InspectionItem>('inspectionItems', item.id)) ?? currentItem;
+        const baseDiag = sanitizeDiagnostics(readItemDiagnostics(persisted), definition);
+        const computedDiag = toggleDiagnosticOption(baseDiag, option, definition);
+        const computedStatus = deriveStatusFromDiagnostics(computedDiag, definition, 'nao-avaliado');
+        const saved = await saveInspectionItem({
+          ...persisted,
+          diagnostics: computedDiag,
+          status: computedStatus,
+          inspectedAt: computedDiag.length > 0 ? persisted.inspectedAt || todayISO() : persisted.inspectedAt,
+        });
+        latestItemRef.current.set(item.id, saved);
+        setOptimisticMap((prev) => ({ ...prev, [item.id]: saved }));
+      });
+    toggleChainRef.current.set(item.id, nextChain);
+    await nextChain;
   }
 
   async function handleClearDiagnostic(item: InspectionItem) {
-    await saveInspectionItem({
+    const prevChain = toggleChainRef.current.get(item.id) ?? Promise.resolve();
+    const optimisticNext: InspectionItem = {
       ...item,
       diagnostics: [],
       status: 'nao-avaliado',
-    });
+      updatedAt: new Date().toISOString(),
+    };
+    latestItemRef.current.set(item.id, optimisticNext);
+    setOptimisticMap((prev) => ({ ...prev, [item.id]: optimisticNext }));
+    const nextChain = prevChain
+      .catch(() => {})
+      .then(async () => {
+        const persisted = (await getOne<InspectionItem>('inspectionItems', item.id)) ?? item;
+        const saved = await saveInspectionItem({
+          ...persisted,
+          diagnostics: [],
+          status: 'nao-avaliado',
+        });
+        latestItemRef.current.set(item.id, saved);
+        setOptimisticMap((prev) => ({ ...prev, [item.id]: saved }));
+      });
+    toggleChainRef.current.set(item.id, nextChain);
+    await nextChain;
   }
 
   async function handleCreateItem() {
@@ -1088,7 +1170,10 @@ function InspectionItemDetail({
     () => getDiagnosticOptionsForItem(draft.name, category?.key),
     [draft.name, category?.key],
   );
-  const selectedDiagnostics = useMemo(() => readItemDiagnostics(draft), [draft.diagnostics]);
+  const selectedDiagnostics = useMemo(
+    () => sanitizeDiagnostics(readItemDiagnostics(draft), definition),
+    [draft.diagnostics, definition],
+  );
   const cls = useMemo(() => classifyInspectionItem(draft, category?.key), [draft, category?.key]);
 
   function patch<K extends keyof InspectionItem>(key: K, value: InspectionItem[K]) {
@@ -1097,14 +1182,17 @@ function InspectionItemDetail({
   }
 
   function handleToggleDetailDiagnostic(option: string) {
-    const nextDiag = toggleDiagnosticOption(selectedDiagnostics, option, definition);
-    const nextStatus = deriveStatusFromDiagnostics(nextDiag, definition, 'nao-avaliado');
-    setDraft((d) => ({
-      ...d,
-      diagnostics: nextDiag,
-      status: nextStatus,
-      inspectedAt: nextDiag.length > 0 ? d.inspectedAt || todayISO() : d.inspectedAt,
-    }));
+    setDraft((prev) => {
+      const cur = sanitizeDiagnostics(readItemDiagnostics(prev), definition);
+      const nextDiag = toggleDiagnosticOption(cur, option, definition);
+      const nextStatus = deriveStatusFromDiagnostics(nextDiag, definition, 'nao-avaliado');
+      return {
+        ...prev,
+        diagnostics: nextDiag,
+        status: nextStatus,
+        inspectedAt: nextDiag.length > 0 ? prev.inspectedAt || todayISO() : prev.inspectedAt,
+      };
+    });
     setFeedback(null);
   }
 
@@ -1119,12 +1207,20 @@ function InspectionItemDetail({
 
   function handleSpecialWorkflowChange(val: SpecialWorkflowStatus) {
     if (!val) {
-      const derived = deriveStatusFromDiagnostics(selectedDiagnostics, definition, 'nao-avaliado');
-      patch('status', derived);
+      setDraft((d) => {
+        const cur = sanitizeDiagnostics(readItemDiagnostics(d), definition);
+        return {
+          ...d,
+          diagnostics: cur,
+          status: deriveStatusFromDiagnostics(cur, definition, 'nao-avaliado'),
+        };
+      });
       return;
     }
     if (val === 'nao-aplicavel') {
       setDraft((d) => ({ ...d, diagnostics: [], status: 'nao-aplicavel' }));
+    } else if (val === 'concluido') {
+      setDraft((d) => ({ ...d, diagnostics: [definition.normal], status: 'concluido' }));
     } else {
       patch('status', val);
     }

@@ -19,14 +19,18 @@ import {
 import {
   classifyInspectionItem,
   computeCategoryProgress,
+  computeInspectionProgress,
   deriveStatusFromDiagnostics,
   diffInspectionHistory,
   filterInspectionItems,
   formatItemDiagnosisSummary,
   getComparablePhotos,
+  sanitizeDiagnostics,
   toggleDiagnosticOption,
   validateVehicle,
 } from '../src/lib/inspection';
+import { DEFAULT_SETTINGS } from '../src/db/repo';
+import { computeDashboardMetrics } from '../src/lib/dashboard';
 import { buildReportDocument, createDefaultReportConfig } from '../src/lib/reports';
 import { exportBackup, inspectBackupZip, restoreFromPreview } from '../src/services/backup';
 import { detachMediaFromRef, hasOtherMediaReferences, setVehicleMainPhoto } from '../src/services/media';
@@ -383,5 +387,87 @@ describe('Gerenciamento seguro de mídia e prevenção de órfãos', () => {
     expect((await getByVehicle<InspectionItem>('inspectionItems', v.id)).length).toBe(0);
     expect(await getOne('media', 'm-del-1')).toBeUndefined();
     expect(await getOne('mediaBlobs', 'm-del-1')).toBeUndefined();
+  });
+});
+
+describe('Contador centralizado e exclusividade mútua estrita', () => {
+  it('computeInspectionProgress retorna exatamente a mesma contagem usada no Dashboard', async () => {
+    const v = await createVehicle();
+    const cats = await getByVehicle<InspectionCategory>('inspectionCategories', v.id);
+    const items = await getByVehicle<InspectionItem>('inspectionItems', v.id);
+
+    // Evaluate 2 items as intact, 1 as defect, and 1 as not applicable
+    const { definition: d0 } = getDiagnosticOptionsForItem(items[0].name, cats.find((c) => c.id === items[0].categoryId)?.key);
+    const { definition: d1 } = getDiagnosticOptionsForItem(items[1].name, cats.find((c) => c.id === items[1].categoryId)?.key);
+    const { definition: d2 } = getDiagnosticOptionsForItem(items[2].name, cats.find((c) => c.id === items[2].categoryId)?.key);
+
+    await saveInspectionItem({ ...items[0], diagnostics: [d0.normal], status: 'bom' });
+    await saveInspectionItem({ ...items[1], diagnostics: [d1.normal], status: 'bom' });
+    await saveInspectionItem({ ...items[2], diagnostics: [d2.issues[0]], status: 'reparo' });
+    await saveInspectionItem({ ...items[3], diagnostics: [], status: 'nao-aplicavel' });
+
+    const reloadedItems = await getByVehicle<InspectionItem>('inspectionItems', v.id);
+    const shared = computeInspectionProgress(reloadedItems, cats);
+    const dash = computeDashboardMetrics({
+      vehicle: v,
+      categories: cats,
+      items: reloadedItems,
+      projectItems: [],
+      expenses: [],
+      reminders: [],
+      activities: [],
+      settings: { ...DEFAULT_SETTINGS },
+      today: '2026-12-30',
+    }).inspection;
+
+    expect(shared.evaluated).toBe(3);
+    expect(shared.applicable).toBe(reloadedItems.length - 1);
+    expect(dash.evaluated).toBe(shared.evaluated);
+    expect(dash.applicable).toBe(shared.applicable);
+    expect(dash.completionPct).toBe(shared.completionPct);
+    expect(dash.issues).toBe(shared.issues);
+    expect(dash.ok).toBe(shared.ok);
+  });
+
+  it('impõe exclusividade mútua estrita entre estado íntegro e defeitos ( inclusive autocura de dados corrompidos )', async () => {
+    const v = await createVehicle();
+    const cats = await getByVehicle<InspectionCategory>('inspectionCategories', v.id);
+    const items = await getByVehicle<InspectionItem>('inspectionItems', v.id);
+    const doorCat = cats.find((c) => c.key === 'carroceria')!;
+    const doorAlign = items.find((i) => i.categoryId === doorCat.id && i.name === 'Alinhamento das portas')!;
+    const { definition } = getDiagnosticOptionsForItem(doorAlign.name, doorCat.key);
+
+    // 1. Selecting intact then toggling two defects immediately removes intact
+    const step1 = toggleDiagnosticOption([], definition.normal, definition);
+    expect(step1).toEqual([definition.normal]);
+    const step2 = toggleDiagnosticOption(step1, definition.issues[0], definition);
+    const step3 = toggleDiagnosticOption(step2, definition.issues[1], definition);
+    expect(step3).not.toContain(definition.normal);
+    expect(step3).toEqual([definition.issues[0], definition.issues[1]]);
+
+    // 2. Selecting intact clears ALL active defects
+    const step4 = toggleDiagnosticOption(step3, definition.normal, definition);
+    expect(step4).toEqual([definition.normal]);
+
+    // 3. Corrupted persisted item containing BOTH intact and 2 defects self-heals on classify, sanitize, and save
+    const corrupted: InspectionItem = {
+      ...doorAlign,
+      diagnostics: [definition.normal, definition.issues[0], definition.issues[1]],
+      status: 'bom',
+    };
+    expect(sanitizeDiagnostics(corrupted.diagnostics!, definition)).toEqual([
+      definition.issues[0],
+      definition.issues[1],
+    ]);
+    const cls = classifyInspectionItem(corrupted, doorCat.key);
+    expect(cls.bucket).toBe('issue');
+    expect(cls.issueCount).toBe(2);
+    expect(cls.badgeLabel).toBe('2 condições registradas');
+
+    const saved = await saveInspectionItem(corrupted);
+    expect(saved.diagnostics).not.toContain(definition.normal);
+    expect(saved.diagnostics).toEqual([definition.issues[0], definition.issues[1]]);
+    expect(saved.status).not.toBe('bom');
+    expect(saved.status).not.toBe('nao-avaliado');
   });
 });

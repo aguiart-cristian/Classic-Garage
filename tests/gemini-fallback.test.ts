@@ -3,7 +3,9 @@ import {
   DEFAULT_FALLBACK_MODEL,
   DEFAULT_PRIMARY_MODEL,
   callGeminiJsonWithFallback,
+  resetGeminiModelHealthCache,
 } from '../api/_utils/geminiWithFallback';
+import { resetAllApiRateLimits } from '../api/_utils/requestGuard';
 import analyzeHandler, { resetAnalyzeRateLimit } from '../api/analyze-vehicle';
 import carLookupHandler, { resetServerLookupState } from '../api/car-lookup';
 import planHandler, { resetActionPlanRateLimit } from '../api/generate-action-plan';
@@ -30,17 +32,20 @@ function geminiSuccessResponse(jsonPayload: unknown): Response {
 function makeMockRes() {
   let statusCode = 0;
   let payload: Record<string, unknown> = {};
+  const headers: Record<string, string> = {};
   const res = {
     status(code: number) {
       statusCode = code;
       return res;
     },
-    setHeader() {},
+    setHeader(name: string, value: string) {
+      headers[name.toLowerCase()] = value;
+    },
     json(data: unknown) {
       payload = data as Record<string, unknown>;
     },
   };
-  return { res, getResult: () => ({ statusCode, payload }) };
+  return { res, getResult: () => ({ statusCode, payload, headers }) };
 }
 
 const nodeEnv = (globalThis as { process?: { env: Record<string, string | undefined> } }).process
@@ -50,6 +55,8 @@ beforeEach(() => {
   resetAnalyzeRateLimit();
   resetActionPlanRateLimit();
   resetServerLookupState();
+  resetAllApiRateLimits();
+  resetGeminiModelHealthCache();
 });
 
 afterEach(() => {
@@ -263,4 +270,186 @@ describe('API routes return HTTP 503 JSON with pt-BR "Modo Manual" guidance on p
       }
     }
   }, 15_000);
+});
+
+describe('Model 404 failover (e.g. gemini-3.0-flash -> stable gemini-2.5-flash)', () => {
+  it('immediately fails over with 0ms delay on HTTP 404 and caches the invalid model to skip on next call', async () => {
+    const calls: string[] = [];
+    const delays: number[] = [];
+
+    const mockFetch: typeof fetch = (async (url) => {
+      const u = String(url);
+      calls.push(u);
+      if (u.includes('gemini-3.0-flash')) {
+        return jsonResponse({ error: { message: 'models/gemini-3.0-flash is not found' } }, 404);
+      }
+      return geminiSuccessResponse({ summary: 'Estável', recommendations: [] });
+    }) as typeof fetch;
+
+    const first = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Teste',
+      primaryModel: 'gemini-3.0-flash',
+      fallbackModel: 'gemini-2.5-flash',
+      fetchImpl: mockFetch,
+      sleepImpl: async (ms) => {
+        delays.push(ms);
+      },
+    });
+
+    expect(first.ok).toBe(true);
+    if (first.ok) {
+      expect(first.model).toBe('gemini-2.5-flash');
+      expect(first.usedFallback).toBe(true);
+      expect(first.attempts).toBe(2);
+    }
+    expect(delays).toEqual([]);
+    expect(calls[0]).toContain('gemini-3.0-flash');
+    expect(calls[1]).toContain('gemini-2.5-flash');
+
+    // Second call skips cached 404 model completely
+    calls.length = 0;
+    const second = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Teste 2',
+      primaryModel: 'gemini-3.0-flash',
+      fallbackModel: 'gemini-2.5-flash',
+      fetchImpl: mockFetch,
+      sleepImpl: async (ms) => {
+        delays.push(ms);
+      },
+    });
+    expect(second.ok).toBe(true);
+    expect(calls.length).toBe(1);
+    expect(calls[0]).toContain('gemini-2.5-flash');
+  });
+});
+
+describe('API route payload size limits (413) and per-IP rate limiting (429)', () => {
+  it('rejects oversized payloads with HTTP 413 across all three routes', async () => {
+    const rLookup = makeMockRes();
+    await carLookupHandler(
+      {
+        method: 'POST',
+        body: JSON.stringify({ query: 'a'.repeat(5_000) }),
+        headers: { 'x-real-ip': '10.1.0.1' },
+      },
+      rLookup.res,
+    );
+    expect(rLookup.getResult().statusCode).toBe(413);
+    expect(rLookup.getResult().payload.fallbackManual).toBe(true);
+
+    const rAnalyze = makeMockRes();
+    await analyzeHandler(
+      {
+        method: 'POST',
+        body: { prompt: 'p'.repeat(52_000) },
+        headers: { 'x-real-ip': '10.1.0.2' },
+      },
+      rAnalyze.res,
+    );
+    expect(rAnalyze.getResult().statusCode).toBe(413);
+    expect(rAnalyze.getResult().payload.ok).toBe(false);
+
+    const rPlan = makeMockRes();
+    await planHandler(
+      {
+        method: 'POST',
+        body: { prompt: 'x'.repeat(60_000) },
+        headers: { 'x-real-ip': '10.1.0.3' },
+      },
+      rPlan.res,
+    );
+    expect(rPlan.getResult().statusCode).toBe(413);
+    expect(rPlan.getResult().payload.ok).toBe(false);
+  });
+
+  it('enforces per-IP rate limits with X-RateLimit-* and Retry-After headers', async () => {
+    const prevKey = nodeEnv?.GEMINI_API_KEY;
+    if (nodeEnv) delete nodeEnv.GEMINI_API_KEY;
+
+    try {
+      // analyze-vehicle allows 6/min per IP
+      for (let i = 0; i < 6; i++) {
+        const r = makeMockRes();
+        await analyzeHandler(
+          {
+            method: 'POST',
+            body: { prompt: 'Contexto válido suficiente para passar na validação de tamanho mínimo.' },
+            headers: { 'x-real-ip': '203.0.113.9' },
+          },
+          r.res,
+        );
+        expect(r.getResult().statusCode).toBe(200);
+        expect(r.getResult().headers['x-ratelimit-limit']).toBe('6');
+      }
+      const blockedAnalyze = makeMockRes();
+      await analyzeHandler(
+        {
+          method: 'POST',
+          body: { prompt: 'Contexto válido suficiente para passar na validação de tamanho mínimo.' },
+          headers: { 'x-real-ip': '203.0.113.9' },
+        },
+        blockedAnalyze.res,
+      );
+      expect(blockedAnalyze.getResult().statusCode).toBe(429);
+      expect(blockedAnalyze.getResult().headers['retry-after']).toBeDefined();
+      expect(blockedAnalyze.getResult().headers['x-ratelimit-remaining']).toBe('0');
+
+      // generate-action-plan allows 6/min per IP
+      for (let i = 0; i < 6; i++) {
+        const r = makeMockRes();
+        await planHandler(
+          {
+            method: 'POST',
+            body: { prompt: 'Contexto válido suficiente para gerar o plano de ação mensal do veículo.' },
+            headers: { 'x-real-ip': '203.0.113.10' },
+          },
+          r.res,
+        );
+        expect(r.getResult().statusCode).toBe(200);
+      }
+      const blockedPlan = makeMockRes();
+      await planHandler(
+        {
+          method: 'POST',
+          body: { prompt: 'Contexto válido suficiente para gerar o plano de ação mensal do veículo.' },
+          headers: { 'x-real-ip': '203.0.113.10' },
+        },
+        blockedPlan.res,
+      );
+      expect(blockedPlan.getResult().statusCode).toBe(429);
+      expect(blockedPlan.getResult().headers['retry-after']).toBeDefined();
+
+      // car-lookup allows 10/min per IP
+      for (let i = 0; i < 10; i++) {
+        const r = makeMockRes();
+        await carLookupHandler(
+          {
+            method: 'POST',
+            body: { query: `Chevrolet Classic LS 201${i % 4} ${i}` },
+            headers: { 'x-real-ip': '203.0.113.11' },
+          },
+          r.res,
+        );
+        expect(r.getResult().statusCode).toBe(200);
+      }
+      const blockedLookup = makeMockRes();
+      await carLookupHandler(
+        {
+          method: 'POST',
+          body: { query: 'Volkswagen Gol G5 1.6 2011' },
+          headers: { 'x-real-ip': '203.0.113.11' },
+        },
+        blockedLookup.res,
+      );
+      expect(blockedLookup.getResult().statusCode).toBe(429);
+      expect(blockedLookup.getResult().payload.fallbackManual).toBe(true);
+      expect(blockedLookup.getResult().headers['retry-after']).toBeDefined();
+    } finally {
+      if (nodeEnv && prevKey !== undefined) {
+        nodeEnv.GEMINI_API_KEY = prevKey;
+      }
+    }
+  });
 });

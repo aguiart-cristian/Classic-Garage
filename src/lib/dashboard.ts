@@ -14,7 +14,7 @@ import {
   WISH_STATUSES,
 } from '../data/options';
 import { computeFinancialSummary, type CategorySpend, type FinancialSummary } from './finance';
-import { classifyInspectionItem } from './inspection';
+import { classifyInspectionItem, computeInspectionProgress } from './inspection';
 import { evaluateReminder, sortEvaluatedReminders, type EvaluatedReminder, type ReminderDueStatus } from './project-maintenance';
 import { pct, sumCents, todayISO } from './utils';
 import type {
@@ -130,16 +130,13 @@ function computeVehicleCompleteness(v: Vehicle): VehicleCompleteness {
 }
 
 function computeInspection(categories: InspectionCategory[], items: InspectionItem[]): InspectionSummary {
+  const progress = computeInspectionProgress(items, categories);
   const catGroupMap = new Map<string, AreaGroup>();
-  for (const c of categories) catGroupMap.set(c.id, c.group);
-
-  let applicable = 0;
-  let evaluated = 0;
-  let ok = 0;
-  let issues = 0;
-  let wishes = 0;
-  let inProgress = 0;
-  let highPriorityIssues = 0;
+  const catKeyMap = new Map<string, string>();
+  for (const c of categories) {
+    catGroupMap.set(c.id, c.group);
+    catKeyMap.set(c.id, c.key);
+  }
 
   const groupStats = new Map<AreaGroup, { total: number; applicable: number; evaluated: number; ok: number; issues: number; wishes: number; inProgress: number }>();
   for (const g of AREA_GROUPS) {
@@ -153,30 +150,23 @@ function computeInspection(categories: InspectionCategory[], items: InspectionIt
     const gs = groupStats.get(group)!;
     gs.total += 1;
 
-    const cls = classifyInspectionItem(item);
+    const cls = classifyInspectionItem(item, catKeyMap.get(item.categoryId));
     if (cls.bucket === 'na') continue;
 
-    applicable += 1;
     gs.applicable += 1;
 
     if (cls.bucket !== 'uninspected') {
-      evaluated += 1;
       gs.evaluated += 1;
     }
 
     if (cls.bucket === 'ok') {
-      ok += 1;
       gs.ok += 1;
     } else if (cls.bucket === 'issue') {
-      issues += 1;
       gs.issues += 1;
-      if (item.priority === 'critica' || item.priority === 'alta') highPriorityIssues += 1;
       pendingItems.push(item);
     } else if (cls.bucket === 'wish') {
-      wishes += 1;
       gs.wishes += 1;
     } else if (cls.bucket === 'in-progress') {
-      inProgress += 1;
       gs.inProgress += 1;
     }
   }
@@ -200,16 +190,16 @@ function computeInspection(categories: InspectionCategory[], items: InspectionIt
   }).filter((g) => g.total > 0);
 
   return {
-    total: items.length,
-    applicable,
-    evaluated,
-    uninspected: Math.max(0, applicable - evaluated),
-    ok,
-    issues,
-    wishes,
-    inProgress,
-    highPriorityIssues,
-    completionPct: pct(evaluated, applicable),
+    total: progress.total,
+    applicable: progress.applicable,
+    evaluated: progress.evaluated,
+    uninspected: progress.uninspected,
+    ok: progress.ok,
+    issues: progress.issues,
+    wishes: progress.wishes,
+    inProgress: progress.inProgress,
+    highPriorityIssues: progress.criticalOrHigh,
+    completionPct: progress.completionPct,
     byGroup,
     pendingItems: pendingItems.slice(0, 6),
   };

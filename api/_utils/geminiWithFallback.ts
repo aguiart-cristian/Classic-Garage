@@ -9,6 +9,29 @@ declare const process: { env: Record<string, string | undefined> };
 
 export const DEFAULT_PRIMARY_MODEL = 'gemini-2.5-flash';
 export const DEFAULT_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
+/** Ordered list of confirmed stable Gemini Flash models used when a configured model returns HTTP 404. */
+export const STABLE_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
+
+const UNUSABLE_MODEL_TTL_MS = 15 * 60_000; // 15 minutes
+const unusableModelCache = new Map<string, number>();
+
+export function resetGeminiModelHealthCache(): void {
+  unusableModelCache.clear();
+}
+
+function isModelMarkedUnusable(model: string, now = Date.now()): boolean {
+  const expiresAt = unusableModelCache.get(model);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= now) {
+    unusableModelCache.delete(model);
+    return false;
+  }
+  return true;
+}
+
+function markModelUnusable(model: string, now = Date.now()): void {
+  unusableModelCache.set(model, now + UNUSABLE_MODEL_TTL_MS);
+}
 
 export interface GeminiJsonRequest {
   apiKey: string;
@@ -172,47 +195,67 @@ export async function callGeminiJsonWithFallback(
   const makeEndpoint = (model: string) =>
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
+  // Build deduplicated ordered candidate chain: primary -> configured fallback -> stable fallbacks
+  const candidateFallbacks = Array.from(
+    new Set(
+      [fallbackModel, ...STABLE_FALLBACK_MODELS].filter(
+        (m) => m && m !== primaryModel && !isModelMarkedUnusable(m, startedAt),
+      ),
+    ),
+  );
+
   let attempts = 0;
   let lastAttempt: SingleAttemptResult = { ok: false };
   let lastModel = primaryModel;
+  let primaryReturned404 = isModelMarkedUnusable(primaryModel, startedAt);
 
-  // Phase 1: Primary model — up to 2 attempts (only retrying transient 503/429/network errors)
-  for (let i = 0; i < 2; i++) {
-    const rem = remainingMs();
-    if (rem < 900) break;
+  // Phase 1: Primary model — up to 2 attempts on transient 503/429/network errors.
+  // If primary is already cached as 404 (e.g. invalid/retired `gemini-3.0-flash`), skip straight to stable fallback.
+  if (!primaryReturned404) {
+    for (let i = 0; i < 2; i++) {
+      const rem = remainingMs();
+      if (rem < 900) break;
 
-    if (i === 1) {
-      const delay = Math.min(firstDelayMs, Math.max(0, rem - 1_200));
-      if (delay > 0) await sleep(delay);
-    }
+      if (i === 1) {
+        const delay = Math.min(firstDelayMs, Math.max(0, rem - 1_200));
+        if (delay > 0) await sleep(delay);
+      }
 
-    const attemptTimeout = Math.min(perAttemptCapMs, remainingMs());
-    if (attemptTimeout < 600) break;
+      const attemptTimeout = Math.min(perAttemptCapMs, remainingMs());
+      if (attemptTimeout < 600) break;
 
-    attempts++;
-    lastModel = primaryModel;
-    const res = await runSingleGeminiAttempt({
-      endpoint: makeEndpoint(primaryModel),
-      apiKey: req.apiKey,
-      bodyString,
-      timeoutMs: attemptTimeout,
-      fetchImpl,
-    });
-    lastAttempt = res;
+      attempts++;
+      lastModel = primaryModel;
+      const res = await runSingleGeminiAttempt({
+        endpoint: makeEndpoint(primaryModel),
+        apiKey: req.apiKey,
+        bodyString,
+        timeoutMs: attemptTimeout,
+        fetchImpl,
+      });
+      lastAttempt = res;
 
-    if (res.ok && res.text) {
-      return {
-        ok: true,
-        text: res.text,
-        model: primaryModel,
-        usedFallback: false,
-        attempts,
-      };
-    }
+      if (res.ok && res.text) {
+        return {
+          ok: true,
+          text: res.text,
+          model: primaryModel,
+          usedFallback: false,
+          attempts,
+        };
+      }
 
-    // Never retry 400, 401, 403, or 404 on the same model
-    if (res.upstreamStatus !== undefined && !isRetryableHttpStatus(res.upstreamStatus)) {
-      break;
+      if (res.upstreamStatus === 404) {
+        // Cache the 404 model temporarily and fail over immediately with zero retry delay
+        markModelUnusable(primaryModel);
+        primaryReturned404 = true;
+        break;
+      }
+
+      // Never retry 400, 401, or 403 on the same model
+      if (res.upstreamStatus !== undefined && !isRetryableHttpStatus(res.upstreamStatus)) {
+        break;
+      }
     }
   }
 
@@ -239,57 +282,68 @@ export async function callGeminiJsonWithFallback(
     };
   }
 
-  // Phase 2: Automatic fallback to lighter secondary model if distinct & budget allows
-  if (
-    fallbackModel &&
-    fallbackModel !== primaryModel &&
-    shouldTryFallbackModel(lastAttempt.upstreamStatus)
-  ) {
-    const remBeforeWait = remainingMs();
-    if (remBeforeWait >= 1_500) {
-      const delay = Math.min(secondDelayMs, Math.max(0, remBeforeWait - 1_500));
-      if (delay > 0) await sleep(delay);
+  // Phase 2: Automatic fallback to confirmed stable models (zero delay when primary returned/cached 404)
+  if (primaryReturned404 || shouldTryFallbackModel(lastAttempt.upstreamStatus)) {
+    for (let idx = 0; idx < candidateFallbacks.length; idx++) {
+      const candidateModel = candidateFallbacks[idx];
+      const remBeforeWait = remainingMs();
+      if (remBeforeWait < 1_000) break;
+
+      const skipDelay = primaryReturned404 && idx === 0;
+      if (!skipDelay) {
+        const delay = Math.min(secondDelayMs, Math.max(0, remBeforeWait - 1_500));
+        if (delay > 0) await sleep(delay);
+      }
 
       const fallbackTimeout = Math.min(perAttemptCapMs, remainingMs());
-      if (fallbackTimeout >= 800) {
-        attempts++;
-        lastModel = fallbackModel;
-        const fallbackRes = await runSingleGeminiAttempt({
-          endpoint: makeEndpoint(fallbackModel),
-          apiKey: req.apiKey,
-          bodyString,
-          timeoutMs: fallbackTimeout,
-          fetchImpl,
-        });
-        lastAttempt = fallbackRes;
+      if (fallbackTimeout < 700) break;
 
-        if (fallbackRes.ok && fallbackRes.text) {
-          return {
-            ok: true,
-            text: fallbackRes.text,
-            model: fallbackModel,
-            usedFallback: true,
-            attempts,
-          };
-        }
+      attempts++;
+      lastModel = candidateModel;
+      const fallbackRes = await runSingleGeminiAttempt({
+        endpoint: makeEndpoint(candidateModel),
+        apiKey: req.apiKey,
+        bodyString,
+        timeoutMs: fallbackTimeout,
+        fetchImpl,
+      });
+      lastAttempt = fallbackRes;
 
-        // If fallback itself returned 400/401/403, surface that cleanly
-        if (
-          fallbackRes.upstreamStatus === 400 ||
-          fallbackRes.upstreamStatus === 401 ||
-          fallbackRes.upstreamStatus === 403
-        ) {
-          const detailSuffix = fallbackRes.detail ? ` (${fallbackRes.detail})` : '';
-          return {
-            ok: false,
-            status: fallbackRes.upstreamStatus,
-            upstreamStatus: fallbackRes.upstreamStatus,
-            retryable: false,
-            model: fallbackModel,
-            attempts,
-            reason: `Chave ou requisição recusada pela API Gemini (HTTP ${fallbackRes.upstreamStatus})${detailSuffix}. Utilize o "Modo Manual" para continuar.`,
-          };
-        }
+      if (fallbackRes.ok && fallbackRes.text) {
+        return {
+          ok: true,
+          text: fallbackRes.text,
+          model: candidateModel,
+          usedFallback: true,
+          attempts,
+        };
+      }
+
+      if (fallbackRes.upstreamStatus === 404) {
+        markModelUnusable(candidateModel);
+        continue;
+      }
+
+      // If fallback itself returned 400/401/403, surface that cleanly
+      if (
+        fallbackRes.upstreamStatus === 400 ||
+        fallbackRes.upstreamStatus === 401 ||
+        fallbackRes.upstreamStatus === 403
+      ) {
+        const detailSuffix = fallbackRes.detail ? ` (${fallbackRes.detail})` : '';
+        return {
+          ok: false,
+          status: fallbackRes.upstreamStatus,
+          upstreamStatus: fallbackRes.upstreamStatus,
+          retryable: false,
+          model: candidateModel,
+          attempts,
+          reason: `Chave ou requisição recusada pela API Gemini (HTTP ${fallbackRes.upstreamStatus})${detailSuffix}. Utilize o "Modo Manual" para continuar.`,
+        };
+      }
+      // On transient 503/429 we stop after exhausting the configured fallback unless 404 prompted another model
+      if (idx === 0 && !primaryReturned404) {
+        break;
       }
     }
   }

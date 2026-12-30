@@ -32,6 +32,7 @@ import {
 } from '../data/options';
 import { PRODUCT_CATEGORIES } from '../data/productTemplates';
 import { computeDashboardMetrics } from './dashboard';
+import { resolveEquipmentDisplayLists } from './equipment';
 import {
   computeAccountBalance,
   computeBudgetStatus,
@@ -548,8 +549,7 @@ function buildVehicleReport(config: ReportConfig, data: ReportDataBundle, todayS
   }
 
   if (config.sections.equipamentos) {
-    const present = v.equipment.map((id) => labelOf(EQUIPMENT, id)).filter((l) => l !== '—');
-    const missing = v.missingEquipment.map((id) => labelOf(EQUIPMENT, id)).filter((l) => l !== '—');
+    const { presentLabels: present, missingLabels: missing } = resolveEquipmentDisplayLists(v);
     const rows: [string, string][] = [
       ['Confirmados no veículo', present.length ? present.join(', ') : 'Nenhum equipamento confirmado'],
       ['Confirmados como ausentes', missing.length ? missing.join(', ') : 'Nenhum equipamento marcado como ausente'],

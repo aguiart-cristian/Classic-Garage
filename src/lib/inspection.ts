@@ -21,6 +21,7 @@ import {
 import { matches, normalize, nowISO, pct, uid } from './utils';
 import type {
   ID,
+  InspectionCategory,
   InspectionHistoryEntry,
   InspectionHistoryKind,
   InspectionItem,
@@ -50,7 +51,50 @@ export function readItemDiagnostics(item: Pick<InspectionItem, 'diagnostics'>): 
 }
 
 /**
- * Alterna uma opção técnica respeitando exclusividade entre o estado íntegro (opção 1)
+ * Remove duplicatas e impõe exclusividade mútua estrita:
+ * se houver qualquer defeito/desgaste ativo, o estado íntegro (opção 1) é descartado.
+ */
+export function sanitizeDiagnostics(
+  diagnostics: string[],
+  definition: DiagnosticDefinition,
+): string[] {
+  if (!Array.isArray(diagnostics) || diagnostics.length === 0) return [];
+  const normNormal = normalize(definition.normal);
+  const seen = new Set<string>();
+  let hasNormal = false;
+  const issueEntries: string[] = [];
+
+  for (const raw of diagnostics) {
+    if (typeof raw !== 'string') continue;
+    const clean = raw.trim();
+    if (!clean) continue;
+    const norm = normalize(clean);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+
+    if (norm === normNormal) {
+      hasNormal = true;
+    } else {
+      issueEntries.push(clean);
+    }
+  }
+
+  // Defeitos sempre prevalecem sobre o estado íntegro para eliminar dados contraditórios
+  if (issueEntries.length > 0) {
+    const orderMap = new Map(definition.issues.map((opt, idx) => [normalize(opt), idx]));
+    return issueEntries.sort((a, b) => {
+      const ia = orderMap.get(normalize(a)) ?? 999;
+      const ib = orderMap.get(normalize(b)) ?? 999;
+      return ia - ib;
+    });
+  }
+
+  if (hasNormal) return [definition.normal];
+  return [];
+}
+
+/**
+ * Alterna uma opção técnica respeitando exclusividade estrita entre o estado íntegro (opção 1)
  * e a seleção múltipla de defeitos/desgastes (opções seguintes).
  */
 export function toggleDiagnosticOption(
@@ -58,30 +102,24 @@ export function toggleDiagnosticOption(
   option: string,
   definition: DiagnosticDefinition,
 ): string[] {
-  const cleanCurrent = current.filter((c) => typeof c === 'string' && c.trim().length > 0);
+  const sanitized = sanitizeDiagnostics(current, definition);
   const normOption = normalize(option);
   const normNormal = normalize(definition.normal);
 
-  // Opção 1 (estado íntegro): limpa defeitos ou desmarca se já estiver selecionada
+  // Opção 1 (estado íntegro): limpa todos os defeitos ou desmarca se já estiver exclusivamente selecionada
   if (normOption === normNormal) {
-    const alreadyNormal = cleanCurrent.some((c) => normalize(c) === normNormal);
-    return alreadyNormal ? [] : [definition.normal];
+    const onlyNormal = sanitized.length === 1 && normalize(sanitized[0]) === normNormal;
+    return onlyNormal ? [] : [definition.normal];
   }
 
-  // Opção de defeito/desgaste: remove o estado íntegro e alterna apenas este defeito
-  const withoutNormal = cleanCurrent.filter((c) => normalize(c) !== normNormal);
+  // Opção de defeito/desgaste: remove o estado íntegro incondicionalmente e alterna apenas este defeito
+  const withoutNormal = sanitized.filter((c) => normalize(c) !== normNormal);
   const exists = withoutNormal.some((c) => normalize(c) === normOption);
   const next = exists
     ? withoutNormal.filter((c) => normalize(c) !== normOption)
     : [...withoutNormal, option];
 
-  // Mantém ordem canônica do catálogo
-  const orderMap = new Map(definition.issues.map((opt, idx) => [normalize(opt), idx]));
-  return next.sort((a, b) => {
-    const ia = orderMap.get(normalize(a)) ?? 999;
-    const ib = orderMap.get(normalize(b)) ?? 999;
-    return ia - ib;
-  });
+  return sanitizeDiagnostics(next, definition);
 }
 
 /** Deriva o status de pendência mais apropriado a partir dos defeitos técnicos selecionados. */
@@ -116,12 +154,13 @@ export function deriveStatusFromDiagnostics(
   definition: DiagnosticDefinition,
   fallbackWhenEmpty: InspectionStatus = 'nao-avaliado',
 ): InspectionStatus {
-  if (diagnostics.length === 0) return fallbackWhenEmpty;
+  const clean = sanitizeDiagnostics(diagnostics, definition);
+  if (clean.length === 0) return fallbackWhenEmpty;
   const normNormal = normalize(definition.normal);
-  if (diagnostics.some((d) => normalize(d) === normNormal)) {
+  if (clean.length === 1 && normalize(clean[0]) === normNormal) {
     return 'bom';
   }
-  return deriveIssueStatusFromLabels(diagnostics);
+  return deriveIssueStatusFromLabels(clean);
 }
 
 /** Classifica com segurança o estado de qualquer item (novo ou legado, inclusive strings desconhecidas como "ruim"/"regular"). */
@@ -133,12 +172,12 @@ export function classifyInspectionItem(item: Pick<InspectionItem, 'name' | 'stat
   badgeLabel: string;
   badgeTone: Tone;
 } {
-  const diagnostics = readItemDiagnostics(item);
   const { definition } = getDiagnosticOptionsForItem(item.name, categoryKey);
+  const diagnostics = sanitizeDiagnostics(readItemDiagnostics(item), definition);
   const normNormal = normalize(definition.normal);
 
   if (diagnostics.length > 0) {
-    const isNormal = diagnostics.some((d) => normalize(d) === normNormal);
+    const isNormal = diagnostics.length === 1 && normalize(diagnostics[0]) === normNormal;
     if (isNormal) {
       return {
         bucket: 'ok',
@@ -159,27 +198,29 @@ export function classifyInspectionItem(item: Pick<InspectionItem, 'name' | 'stat
         badgeTone: 'muted',
       };
     }
+    const derivedBucket = item.status === 'em-andamento' ? 'in-progress' : 'issue';
+    const derivedStatus = deriveIssueStatusFromLabels(diagnostics);
     return {
-      bucket: item.status === 'em-andamento' ? 'in-progress' : item.status === 'concluido' ? 'ok' : 'issue',
+      bucket: derivedBucket,
       isLegacy: false,
       diagnostics,
       issueCount: diagnostics.length,
       badgeLabel:
         item.status === 'em-andamento'
           ? `Em andamento · ${diagnostics.length} apontamento(s)`
-          : item.status === 'concluido'
-            ? 'Concluído'
-            : diagnostics.length === 1
-              ? '1 condição registrada'
-              : `${diagnostics.length} condições registradas`,
+          : diagnostics.length === 1
+            ? '1 condição registrada'
+            : `${diagnostics.length} condições registradas`,
       badgeTone:
         item.status === 'em-andamento'
           ? 'accent'
-          : item.status === 'concluido'
-            ? 'success'
-            : diagnostics.length >= 2 || item.status === 'substituir' || item.status === 'ausente'
-              ? 'danger'
-              : 'warning',
+          : diagnostics.length >= 2 ||
+              derivedStatus === 'substituir' ||
+              derivedStatus === 'ausente' ||
+              item.status === 'substituir' ||
+              item.status === 'ausente'
+            ? 'danger'
+            : 'warning',
     };
   }
 
@@ -234,7 +275,8 @@ export function formatItemDiagnosisSummary(
   item: Pick<InspectionItem, 'name' | 'status' | 'diagnostics'>,
   categoryKey?: string,
 ): string {
-  const diagnostics = readItemDiagnostics(item);
+  const { definition } = getDiagnosticOptionsForItem(item.name, categoryKey);
+  const diagnostics = sanitizeDiagnostics(readItemDiagnostics(item), definition);
   if (diagnostics.length > 0) {
     return diagnostics.join(' · ');
   }
@@ -244,10 +286,11 @@ export function formatItemDiagnosisSummary(
   return `Registro anterior (${raw})`;
 }
 
-export interface CategoryProgress {
+export interface InspectionProgress {
   total: number;
   applicable: number;
   evaluated: number;
+  uninspected: number;
   ok: number;
   issues: number;
   wishes: number;
@@ -256,8 +299,22 @@ export interface CategoryProgress {
   completionPct: number;
 }
 
-/** Calcula o progresso real excluindo itens marcados como "não se aplica". */
-export function computeCategoryProgress(items: InspectionItem[]): CategoryProgress {
+export type CategoryProgress = InspectionProgress;
+
+/**
+ * Fonte única e centralizada do cálculo de progresso de inspeção
+ * (usada por Dashboard, Meu veículo, Inspeções e relatórios).
+ * Itens marcados como "não se aplica" são excluídos do total aplicável.
+ */
+export function computeInspectionProgress(
+  items: InspectionItem[],
+  categories?: Pick<InspectionCategory, 'id' | 'key'>[],
+): InspectionProgress {
+  const catKeyMap = new Map<string, string>();
+  if (categories) {
+    for (const c of categories) catKeyMap.set(c.id, c.key);
+  }
+
   let applicable = 0;
   let evaluated = 0;
   let ok = 0;
@@ -267,7 +324,7 @@ export function computeCategoryProgress(items: InspectionItem[]): CategoryProgre
   let criticalOrHigh = 0;
 
   for (const item of items) {
-    const cls = classifyInspectionItem(item);
+    const cls = classifyInspectionItem(item, catKeyMap.get(item.categoryId));
     if (cls.bucket === 'na') continue;
     applicable += 1;
     if (cls.bucket !== 'uninspected') evaluated += 1;
@@ -283,6 +340,7 @@ export function computeCategoryProgress(items: InspectionItem[]): CategoryProgre
     total: items.length,
     applicable,
     evaluated,
+    uninspected: Math.max(0, applicable - evaluated),
     ok,
     issues,
     wishes,
@@ -290,6 +348,19 @@ export function computeCategoryProgress(items: InspectionItem[]): CategoryProgre
     criticalOrHigh,
     completionPct: pct(evaluated, applicable),
   };
+}
+
+/** Calcula o progresso real de uma categoria delegando para a função centralizada. */
+export function computeCategoryProgress(
+  items: InspectionItem[],
+  categoryKey?: string,
+): CategoryProgress {
+  if (!categoryKey || items.length === 0) {
+    return computeInspectionProgress(items);
+  }
+  const uniqueIds = Array.from(new Set(items.map((it) => it.categoryId)));
+  const syntheticCats = uniqueIds.map((id) => ({ id, key: categoryKey }));
+  return computeInspectionProgress(items, syntheticCats);
 }
 
 export type InspectionHealthFilter = '' | 'ok' | 'issue' | 'uninspected' | 'wish' | 'in-progress' | 'na';

@@ -49,6 +49,15 @@ export interface VehicleEquipmentFlags {
   hasSparkPlugWires: boolean;
 }
 
+/** Single source of truth record stored in the `vehicleEquipment` IndexedDB store (1:1 with vehicle). */
+export interface VehicleEquipmentRecord {
+  /** Matches vehicleId (1:1 per vehicle). */
+  id: ID;
+  vehicleId: ID;
+  flags: VehicleEquipmentFlags;
+  updatedAt: ISODateTime;
+}
+
 /** Perfil técnico e de equipamentos usado para adaptar o checklist de inspeção a cada carro. */
 export interface VehicleProfile {
   id: ID;

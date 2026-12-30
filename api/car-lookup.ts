@@ -12,21 +12,13 @@
 declare const process: { env: Record<string, string | undefined> };
 
 import { callGeminiJsonWithFallback } from './_utils/geminiWithFallback';
-
-interface IncomingRequest {
-  method?: string;
-  body?: unknown;
-  headers?: Record<string, string | string[] | undefined>;
-  socket?: { remoteAddress?: string };
-  [Symbol.asyncIterator]?: () => AsyncIterator<string | Uint8Array>;
-}
-
-interface OutgoingResponse {
-  status(code: number): OutgoingResponse;
-  setHeader(name: string, value: string): void;
-  json(payload: unknown): void;
-  end?: () => void;
-}
+import {
+  checkApiRateLimit,
+  readBoundedJsonBody,
+  resetApiRateLimitBucket,
+  type IncomingRequest,
+  type OutgoingResponse,
+} from './_utils/requestGuard';
 
 export interface CarLookupEquipment {
   hasAC: boolean;
@@ -57,8 +49,12 @@ export interface CarLookupData {
 
 const CACHE_TTL_MS = 1000 * 60 * 60 * 24; // 24 horas
 const MAX_CACHE_ENTRIES = 250;
-const RATE_LIMIT_WINDOW_MS = 60_000; // 1 minuto
-const RATE_LIMIT_MAX_REQUESTS = 10;
+const MAX_PAYLOAD_BYTES = 4_096; // 4 KB
+const RATE_LIMIT_CONFIG = {
+  bucket: 'car-lookup',
+  maxPerMinute: 10,
+  maxPerHour: 40,
+};
 
 interface CacheEntry {
   data: CarLookupData;
@@ -66,12 +62,11 @@ interface CacheEntry {
 }
 
 const lookupCache = new Map<string, CacheEntry>();
-const rateLimitByIp = new Map<string, number[]>();
 
 /** Limpa cache e contadores em memória (útil em testes). */
 export function resetServerLookupState(): void {
   lookupCache.clear();
-  rateLimitByIp.clear();
+  resetApiRateLimitBucket('car-lookup');
 }
 
 /** Normaliza o texto de busca (minúsculas, sem acentos, espaços extras removidos). */
@@ -82,26 +77,6 @@ export function normalizeLookupQuery(query: string): string {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-function getClientIp(req: IncomingRequest): string {
-  const fwd = req.headers?.['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
-  if (Array.isArray(fwd) && fwd[0]) return fwd[0].split(',')[0].trim();
-  const realIp = req.headers?.['x-real-ip'];
-  if (typeof realIp === 'string' && realIp.trim()) return realIp.trim();
-  return req.socket?.remoteAddress || 'unknown';
-}
-
-function isRateLimited(ip: string, now = Date.now()): boolean {
-  const recent = (rateLimitByIp.get(ip) || []).filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
-  if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
-    rateLimitByIp.set(ip, recent);
-    return true;
-  }
-  recent.push(now);
-  rateLimitByIp.set(ip, recent);
-  return false;
 }
 
 function getCached(key: string, now = Date.now()): CarLookupData | null {
@@ -263,56 +238,6 @@ Regras obrigatórias:
 - Se algum opcional variar muito nessa versão, marque o valor mais provável e avise no campo "summary" para o dono confirmar.`;
 }
 
-function decodeTextChunk(chunk: string | Uint8Array): string {
-  if (typeof chunk === 'string') return chunk;
-  return new TextDecoder().decode(chunk);
-}
-
-async function readRequestBody(req: IncomingRequest): Promise<{ query?: unknown }> {
-  const raw = req.body;
-  if (raw !== undefined && raw !== null) {
-    if (typeof raw === 'string') {
-      try {
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? (parsed as { query?: unknown }) : {};
-      } catch {
-        return {};
-      }
-    }
-    if (raw instanceof Uint8Array) {
-      try {
-        const parsed = JSON.parse(new TextDecoder().decode(raw));
-        return parsed && typeof parsed === 'object' ? (parsed as { query?: unknown }) : {};
-      } catch {
-        return {};
-      }
-    }
-    if (typeof raw === 'object') {
-      return raw as { query?: unknown };
-    }
-    return {};
-  }
-
-  // Fallback para runtimes Node onde req.body não veio pré-parseado
-  if (typeof req[Symbol.asyncIterator] === 'function') {
-    try {
-      let text = '';
-      for await (const chunk of req as AsyncIterable<string | Uint8Array>) {
-        text += decodeTextChunk(chunk);
-        if (text.length > 16_384) break;
-      }
-      if (text.trim()) {
-        const parsed = JSON.parse(text);
-        return parsed && typeof parsed === 'object' ? (parsed as { query?: unknown }) : {};
-      }
-    } catch {
-      return {};
-    }
-  }
-
-  return {};
-}
-
 export default async function handler(req: IncomingRequest, res: OutgoingResponse): Promise<void> {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
@@ -333,7 +258,17 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  const body = await readRequestBody(req);
+  const bodyResult = await readBoundedJsonBody(req, MAX_PAYLOAD_BYTES);
+  if (!bodyResult.ok) {
+    res.status(bodyResult.status).json({
+      fallbackManual: true,
+      httpStatus: bodyResult.status,
+      reason: bodyResult.reason,
+    });
+    return;
+  }
+
+  const body = bodyResult.body;
   const rawQuery = typeof body.query === 'string' ? body.query.trim() : '';
   const normalizedKey = normalizeLookupQuery(rawQuery);
 
@@ -353,13 +288,14 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  // 2. Rate limit simples por IP (máx. 10 buscas por minuto)
-  const ip = getClientIp(req);
-  if (isRateLimited(ip)) {
+  // 2. Rate limit por IP (10/min e 40/hora) + proteção global de cota
+  const rateDecision = checkApiRateLimit(req, res, RATE_LIMIT_CONFIG);
+  if (!rateDecision.allowed) {
     res.status(429).json({
       fallbackManual: true,
       httpStatus: 429,
-      reason: 'Limite temporário de buscas atingido (HTTP 429 — máximo 10 por minuto). Você pode preencher manualmente.',
+      retryAfterSeconds: rateDecision.retryAfterSeconds,
+      reason: rateDecision.reason,
     });
     return;
   }

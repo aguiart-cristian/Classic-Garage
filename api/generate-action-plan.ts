@@ -9,94 +9,23 @@
 declare const process: { env: Record<string, string | undefined> };
 
 import { callGeminiJsonWithFallback } from './_utils/geminiWithFallback';
+import {
+  checkApiRateLimit,
+  readBoundedJsonBody,
+  resetApiRateLimitBucket,
+  type IncomingRequest,
+  type OutgoingResponse,
+} from './_utils/requestGuard';
 
-interface IncomingRequest {
-  method?: string;
-  body?: unknown;
-  headers?: Record<string, string | string[] | undefined>;
-  socket?: { remoteAddress?: string };
-  [Symbol.asyncIterator]?: () => AsyncIterator<string | Uint8Array>;
-}
-
-interface OutgoingResponse {
-  status(code: number): OutgoingResponse;
-  setHeader(name: string, value: string): void;
-  json(payload: unknown): void;
-  end?: () => void;
-}
-
-const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQUESTS = 8;
-
-const rateLimitByIp = new Map<string, number[]>();
+const MAX_PAYLOAD_BYTES = 57_344; // 56 KB
+const RATE_LIMIT_CONFIG = {
+  bucket: 'generate-action-plan',
+  maxPerMinute: 6,
+  maxPerHour: 25,
+};
 
 export function resetActionPlanRateLimit(): void {
-  rateLimitByIp.clear();
-}
-
-function getClientIp(req: IncomingRequest): string {
-  const fwd = req.headers?.['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
-  if (Array.isArray(fwd) && fwd[0]) return fwd[0].split(',')[0].trim();
-  const realIp = req.headers?.['x-real-ip'];
-  if (typeof realIp === 'string' && realIp.trim()) return realIp.trim();
-  return req.socket?.remoteAddress || 'unknown';
-}
-
-function isRateLimited(ip: string, now = Date.now()): boolean {
-  const recent = (rateLimitByIp.get(ip) || []).filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
-  if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
-    rateLimitByIp.set(ip, recent);
-    return true;
-  }
-  recent.push(now);
-  rateLimitByIp.set(ip, recent);
-  return false;
-}
-
-function decodeChunk(chunk: string | Uint8Array): string {
-  return typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
-}
-
-async function readRequestBody(req: IncomingRequest): Promise<Record<string, unknown>> {
-  const raw = req.body;
-  if (raw !== undefined && raw !== null) {
-    if (typeof raw === 'string') {
-      try {
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      } catch {
-        return {};
-      }
-    }
-    if (raw instanceof Uint8Array) {
-      try {
-        const parsed = JSON.parse(new TextDecoder().decode(raw));
-        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      } catch {
-        return {};
-      }
-    }
-    if (typeof raw === 'object') return raw as Record<string, unknown>;
-    return {};
-  }
-
-  if (typeof req[Symbol.asyncIterator] === 'function') {
-    try {
-      let text = '';
-      for await (const chunk of req as AsyncIterable<string | Uint8Array>) {
-        text += decodeChunk(chunk);
-        if (text.length > 65_536) break;
-      }
-      if (text.trim()) {
-        const parsed = JSON.parse(text);
-        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-      }
-    } catch {
-      return {};
-    }
-  }
-  return {};
+  resetApiRateLimitBucket('generate-action-plan');
 }
 
 function extractJsonObject(text: string): Record<string, unknown> | null {
@@ -220,7 +149,17 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  const body = await readRequestBody(req);
+  const bodyResult = await readBoundedJsonBody(req, MAX_PAYLOAD_BYTES);
+  if (!bodyResult.ok) {
+    res.status(bodyResult.status).json({
+      ok: false,
+      httpStatus: bodyResult.status,
+      reason: bodyResult.reason,
+    });
+    return;
+  }
+
+  const body = bodyResult.body;
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
 
   if (prompt.length < 30 || prompt.length > 35_000) {
@@ -232,13 +171,13 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  const ip = getClientIp(req);
-  if (isRateLimited(ip)) {
+  const rateDecision = checkApiRateLimit(req, res, RATE_LIMIT_CONFIG);
+  if (!rateDecision.allowed) {
     res.status(429).json({
       ok: false,
       httpStatus: 429,
-      reason:
-        'Limite temporário de gerações atingido (HTTP 429 — máximo 8 por minuto). Você pode usar o Modo Manual (copiar prompt e colar JSON).',
+      retryAfterSeconds: rateDecision.retryAfterSeconds,
+      reason: rateDecision.reason,
     });
     return;
   }

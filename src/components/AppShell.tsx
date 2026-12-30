@@ -1,21 +1,19 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { MOBILE_BAR_IDS, NAV_ITEMS, NAV_SECTIONS, type NavItem } from '../data/nav';
+import {
+  MOBILE_BAR_IDS,
+  NAV_ITEMS,
+  NAV_SECTIONS,
+  SIDEBAR_NAV_ENTRIES,
+  type NavItem,
+} from '../data/nav';
 import { saveSettings, selectActiveVehicle } from '../db/repo';
 import { formatVehicleTitle } from '../lib/catalog-filter';
 import { formatDate, formatKm } from '../lib/utils';
 import { useApp } from '../state/hooks';
-import type { AppSettings } from '../types';
 import { Icon } from './Icon';
 import { IconButton } from './ui';
 import { VehiclePhoto } from './VehiclePhoto';
-
-const ACCENT_SWATCHES: { value: AppSettings['accent']; label: string; color: string }[] = [
-  { value: 'ambar', label: 'Âmbar de painel', color: '#f59e0b' },
-  { value: 'ciano', label: 'Ciano telemetria', color: '#22d3ee' },
-  { value: 'azul', label: 'Azul cobalto', color: '#60a5fa' },
-  { value: 'verde', label: 'Verde osciloscópio', color: '#22c55e' },
-];
 
 export interface AppShellProps {
   activeNav: NavItem | undefined;
@@ -36,6 +34,11 @@ export function AppShell({
 }: AppShellProps) {
   const { vehicle, vehicles, settings, online } = useApp();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+
+  function toggleGroup(groupId: string) {
+    setExpandedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+  }
 
   // Fecha o menu lateral móvel ao trocar de rota ou apertar Escape
   useEffect(() => {
@@ -144,12 +147,60 @@ export function AppShell({
 
         <nav class="sidebar-nav">
           {NAV_SECTIONS.map((sec) => {
-            const items = NAV_ITEMS.filter((i) => i.section === sec.key);
+            const entries = SIDEBAR_NAV_ENTRIES.filter((e) => e.section === sec.key);
             return (
               <div class="nav-section" key={sec.key}>
                 <div class="nav-section-label">{sec.label}</div>
                 <ul class="nav-list">
-                  {items.map((item) => {
+                  {entries.map((entry) => {
+                    if (entry.type === 'group') {
+                      const hasActiveChild = entry.children.some((c) => c.id === activeNav?.id);
+                      const isExpanded = Boolean(expandedGroups[entry.id]);
+                      return (
+                        <li key={entry.id} class="nav-group">
+                          <div class={`nav-group-row ${hasActiveChild ? 'active' : ''}`}>
+                            <a
+                              href={`#${entry.defaultPath}`}
+                              class={`nav-item nav-group-link ${hasActiveChild ? 'active' : ''}`}
+                              aria-current={hasActiveChild ? 'page' : undefined}
+                            >
+                              <Icon name={entry.icon} size={17} />
+                              <span class="nav-item-label">{entry.label}</span>
+                            </a>
+                            <button
+                              type="button"
+                              class="nav-group-toggle"
+                              aria-expanded={isExpanded}
+                              aria-label={`${isExpanded ? 'Recolher' : 'Expandir'} opções de ${entry.label}`}
+                              onClick={() => toggleGroup(entry.id)}
+                            >
+                              <Icon name={isExpanded ? 'down' : 'right'} size={14} />
+                            </button>
+                          </div>
+                          {isExpanded && (
+                            <ul class="nav-sublist" aria-label={entry.label}>
+                              {entry.children.map((child) => {
+                                const childActive = activeNav?.id === child.id;
+                                return (
+                                  <li key={child.id}>
+                                    <a
+                                      href={`#${child.path}`}
+                                      class={`nav-item nav-subitem ${childActive ? 'active' : ''}`}
+                                      aria-current={childActive ? 'page' : undefined}
+                                    >
+                                      <Icon name={child.icon} size={15} />
+                                      <span class="nav-item-label">{child.label}</span>
+                                    </a>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                        </li>
+                      );
+                    }
+
+                    const item = entry.item;
                     const active = activeNav?.id === item.id;
                     const badgeCount = item.id === 'manutencao' ? overdueRemindersCount : 0;
                     return (
@@ -159,7 +210,7 @@ export function AppShell({
                           class={`nav-item ${active ? 'active' : ''}`}
                           aria-current={active ? 'page' : undefined}
                         >
-                          <Icon name={item.icon} size={18} />
+                          <Icon name={item.icon} size={17} />
                           <span class="nav-item-label">{item.label}</span>
                           {badgeCount > 0 && (
                             <span
@@ -200,24 +251,6 @@ export function AppShell({
               <Icon name="sun" size={12} />
               <span>Manual</span>
             </button>
-          </div>
-
-          <div class="accent-dot-row">
-            <span class="accent-dot-label">Acento</span>
-            <div class="accent-dots" role="group" aria-label="Cor de destaque">
-              {ACCENT_SWATCHES.map((sw) => (
-                <button
-                  key={sw.value}
-                  type="button"
-                  class={`accent-dot-btn ${settings.accent === sw.value ? 'active' : ''}`}
-                  style={{ background: sw.color }}
-                  title={sw.label}
-                  aria-label={sw.label}
-                  aria-pressed={settings.accent === sw.value}
-                  onClick={() => saveSettings({ accent: sw.value })}
-                />
-              ))}
-            </div>
           </div>
         </div>
 

@@ -217,7 +217,7 @@ body {
 }
 
 .sidebar-brand {
-  padding: 16px 16px 14px;
+  padding: 12px 14px 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
@@ -255,8 +255,9 @@ body {
 }
 
 .sidebar-vehicle {
-  margin: 12px 12px 6px;
-  padding: 10px 11px;
+  margin: 10px 10px 4px;
+  padding: 9px 10px;
+  gap: 9px;
   border-radius: var(--radius);
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.09);
@@ -268,6 +269,8 @@ body {
   text-decoration: none;
 }
 .sidebar-vehicle-thumb {
+  width: 36px;
+  height: 36px;
   border-radius: var(--radius-sm);
   background: #0b0c0e;
   border-color: rgba(255, 255, 255, 0.12);
@@ -275,31 +278,47 @@ body {
 }
 .sidebar-vehicle-name {
   font-family: var(--font-display);
-  font-size: 16.5px;
+  font-size: 14.5px;
   font-weight: 700;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
+  line-height: 1.18;
   text-transform: uppercase;
   color: #f4f1ea;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: break-word;
 }
 .sidebar-vehicle-meta {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
+  line-height: 1.25;
   color: #8c94a6;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.sidebar-nav {
+  padding: 6px 10px 8px;
+}
+.nav-section + .nav-section {
+  margin-top: 8px;
 }
 
 .nav-section-label {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   letter-spacing: 0.14em;
   color: #666e7e;
-  padding: 7px 10px 4px;
+  padding: 5px 8px 3px;
 }
 
 .nav-item {
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
-  padding: 8px 10px;
-  font-size: 13.5px;
+  padding: 6.5px 10px;
+  font-size: 13px;
   font-weight: 500;
   color: #a6aebc;
 }
@@ -332,13 +351,13 @@ body {
   border: 1px solid rgba(239, 68, 68, 0.35);
 }
 
-/* Chave seletora física de tema + calibração de acento na Sidebar */
+/* Chave seletora física de tema na Sidebar (seletor de acento movido para Configurações) */
 .sidebar-controls {
-  padding: 10px 12px 8px;
+  padding: 8px 10px 6px;
   border-top: 1px solid rgba(255, 255, 255, 0.07);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .theme-switch-bar {
@@ -415,7 +434,7 @@ body {
 }
 
 .sidebar-foot {
-  padding: 10px 12px 12px;
+  padding: 8px 10px 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -1075,13 +1094,17 @@ body {
 /* Gently narrow desktop sidebar only in intermediate desktop windows (961px–1366px); >= 1440px stays 258px */
 @media (min-width: 961px) and (max-width: 1366px) {
   :root {
-    --sidebar-w: 234px;
+    --sidebar-w: 238px;
   }
 }
 
 @media (min-width: 961px) and (max-width: 1180px) {
   :root {
-    --sidebar-w: 214px;
+    --sidebar-w: 224px;
+  }
+  .sidebar-vehicle-thumb {
+    width: 34px;
+    height: 34px;
   }
 }
 

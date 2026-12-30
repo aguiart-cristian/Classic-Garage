@@ -28,9 +28,16 @@ import {
 import { inferActionPriorityFromTriage, type TriageItemView } from '../lib/workflow';
 import { assertCents, formatBRL, maintenanceTotalCents, normalize, nowISO, todayISO, uid } from '../lib/utils';
 import { addCycleMonth, computeCardCycleMonth, nextRecurringDate, splitCents } from '../lib/finance';
-import { diffInspectionHistory, formatItemDiagnosisSummary, makeHistoryEntry, readItemDiagnostics } from '../lib/inspection';
+import {
+  diffInspectionHistory,
+  deriveStatusFromDiagnostics,
+  formatItemDiagnosisSummary,
+  makeHistoryEntry,
+  readItemDiagnostics,
+  sanitizeDiagnostics,
+} from '../lib/inspection';
 import { wouldCreateCycle } from '../lib/project-maintenance';
-import { INSPECTION_STATUS, PROJECT_STATUS, labelOf } from '../data/options';
+import { INSPECTION_STATUS, ISSUE_STATUSES, PROJECT_STATUS, labelOf } from '../data/options';
 import type {
   ActionItem,
   ActionPlanConfig,
@@ -60,6 +67,8 @@ import type {
   RecurringOperation,
   Reminder,
   Vehicle,
+  VehicleEquipmentFlags,
+  VehicleEquipmentRecord,
   VehicleProfile,
   AIAnalysis,
   AnalysisDossierRecord,
@@ -305,9 +314,17 @@ export function newInspectionItem(vehicleId: ID, categoryId: ID, partial: Partia
 export async function createVehicle(partial: Partial<Vehicle> = {}): Promise<Vehicle> {
   const v = newVehicle(partial);
   v.purchaseValue = assertCents(v.purchaseValue, 'Valor de aquisição');
-  const seed = buildInspectionSeed(v.id, vehicleToProfile(v));
-  await atomic(['vehicles', 'inspectionCategories', 'inspectionItems'], (os) => {
+  const profile = vehicleToProfile(v);
+  const seed = buildInspectionSeed(v.id, profile);
+  const equipRecord: VehicleEquipmentRecord = {
+    id: v.id,
+    vehicleId: v.id,
+    flags: { ...profile.equipment },
+    updatedAt: v.updatedAt,
+  };
+  await atomic(['vehicles', 'vehicleEquipment', 'inspectionCategories', 'inspectionItems'], (os) => {
     os('vehicles').put(v);
+    os('vehicleEquipment').put(equipRecord);
     seed.categories.forEach((c) => os('inspectionCategories').put(c));
     seed.items.forEach((i) => os('inspectionItems').put(i));
   });
@@ -316,9 +333,88 @@ export async function createVehicle(partial: Partial<Vehicle> = {}): Promise<Veh
 }
 
 export async function saveVehicle(v: Vehicle): Promise<Vehicle> {
-  const next = { ...v, purchaseValue: assertCents(v.purchaseValue, 'Valor de aquisição'), updatedAt: nowISO() };
-  await putOne('vehicles', next);
+  const now = nowISO();
+  const next = { ...v, purchaseValue: assertCents(v.purchaseValue, 'Valor de aquisição'), updatedAt: now };
+  if (next.equipmentProfile) {
+    const equipRecord: VehicleEquipmentRecord = {
+      id: next.id,
+      vehicleId: next.id,
+      flags: { ...next.equipmentProfile },
+      updatedAt: now,
+    };
+    await atomic(['vehicles', 'vehicleEquipment'], (os) => {
+      os('vehicles').put(next);
+      os('vehicleEquipment').put(equipRecord);
+    });
+  } else {
+    await putOne('vehicles', next);
+  }
   return next;
+}
+
+/** Reads the canonical equipment registry record for a vehicle from IndexedDB. */
+export async function getVehicleEquipment(vehicleId: ID): Promise<VehicleEquipmentRecord | undefined> {
+  return getOne<VehicleEquipmentRecord>('vehicleEquipment', vehicleId);
+}
+
+/**
+ * Updates the unified `vehicleEquipment` IndexedDB record (single source of truth),
+ * keeps `Vehicle.equipmentProfile` / `equipment` / `missingEquipment` synchronized,
+ * and optionally syncs the inspection checklist non-destructively in one atomic transaction.
+ */
+export async function saveVehicleEquipment(
+  vehicleId: ID,
+  flags: VehicleEquipmentFlags,
+  opts: { syncChecklist?: boolean } = {},
+): Promise<{ vehicle: Vehicle; record: VehicleEquipmentRecord; added: number; removed: number }> {
+  const existing = await getOne<Vehicle>('vehicles', vehicleId);
+  if (!existing) throw new Error('Veículo não encontrado.');
+
+  const currentProfile = vehicleToProfile(existing, await getVehicleEquipment(vehicleId));
+  const nextProfile: Omit<VehicleProfile, 'id' | 'createdAt'> = {
+    nickname: currentProfile.nickname,
+    brand: currentProfile.brand,
+    model: currentProfile.model,
+    version: currentProfile.version,
+    year: currentProfile.year,
+    engine: currentProfile.engine,
+    fuel: currentProfile.fuel,
+    transmission: currentProfile.transmission,
+    timingSystem: currentProfile.timingSystem,
+    equipment: { ...flags },
+    summary: currentProfile.summary,
+  };
+
+  if (opts.syncChecklist !== false) {
+    const res = await updateVehicleProfile(vehicleId, nextProfile);
+    const record = (await getVehicleEquipment(vehicleId)) ?? {
+      id: vehicleId,
+      vehicleId,
+      flags: { ...flags },
+      updatedAt: res.vehicle.updatedAt,
+    };
+    return { vehicle: res.vehicle, record, added: res.added, removed: res.removed };
+  }
+
+  const now = nowISO();
+  const fields = profileToVehicleFields(nextProfile, existing.equipment, existing.missingEquipment);
+  const updatedVehicle: Vehicle = {
+    ...existing,
+    ...fields,
+    purchaseValue: assertCents(existing.purchaseValue, 'Valor de aquisição'),
+    updatedAt: now,
+  };
+  const record: VehicleEquipmentRecord = {
+    id: vehicleId,
+    vehicleId,
+    flags: { ...flags },
+    updatedAt: now,
+  };
+  await atomic(['vehicles', 'vehicleEquipment'], (os) => {
+    os('vehicles').put(updatedVehicle);
+    os('vehicleEquipment').put(record);
+  });
+  return { vehicle: updatedVehicle, record, added: 0, removed: 0 };
 }
 
 export async function listVehicles(): Promise<Vehicle[]> {
@@ -344,8 +440,15 @@ export async function createVehicleFromProfile(
   v.purchaseValue = assertCents(v.purchaseValue, 'Valor de aquisição');
   const fullProfile: VehicleProfile = { ...profile, id: v.id, createdAt: v.createdAt };
   const seed = buildInspectionSeed(v.id, fullProfile);
-  await atomic(['vehicles', 'inspectionCategories', 'inspectionItems'], (os) => {
+  const equipRecord: VehicleEquipmentRecord = {
+    id: v.id,
+    vehicleId: v.id,
+    flags: { ...profile.equipment },
+    updatedAt: v.updatedAt,
+  };
+  await atomic(['vehicles', 'vehicleEquipment', 'inspectionCategories', 'inspectionItems'], (os) => {
     os('vehicles').put(v);
+    os('vehicleEquipment').put(equipRecord);
     seed.categories.forEach((c) => os('inspectionCategories').put(c));
     seed.items.forEach((i) => os('inspectionItems').put(i));
   });
@@ -486,8 +589,16 @@ export async function updateVehicleProfile(
     }
   });
 
-  await atomic(['vehicles', 'inspectionCategories', 'inspectionItems'], (os) => {
+  const equipRecord: VehicleEquipmentRecord = {
+    id: vehicleId,
+    vehicleId,
+    flags: { ...profile.equipment },
+    updatedAt: now,
+  };
+
+  await atomic(['vehicles', 'vehicleEquipment', 'inspectionCategories', 'inspectionItems'], (os) => {
     os('vehicles').put(updatedVehicle);
+    os('vehicleEquipment').put(equipRecord);
     catsToPut.forEach((c) => os('inspectionCategories').put(c));
     itemsToPut.forEach((i) => os('inspectionItems').put(i));
     itemIdsToDelete.forEach((id) => os('inspectionItems').delete(id));
@@ -640,24 +751,46 @@ export async function deleteVehicleCascade(vehicleId: ID): Promise<void> {
 
 export async function saveInspectionItem(item: InspectionItem, opts: { log?: boolean } = {}): Promise<InspectionItem> {
   const prev = await getOne<InspectionItem>('inspectionItems', item.id);
+  const cat = await getOne<InspectionCategory>('inspectionCategories', item.categoryId);
+  const { definition } = getDiagnosticOptionsForItem(item.name, cat?.key);
   const now = nowISO();
+
+  const rawDiagnostics =
+    item.diagnostics !== undefined
+      ? readItemDiagnostics(item)
+      : readItemDiagnostics(prev ?? {});
+  const nextDiagnostics = sanitizeDiagnostics(rawDiagnostics, definition);
+
+  const normNormal = normalize(definition.normal);
+  const hasDefects =
+    nextDiagnostics.length > 0 && nextDiagnostics.some((d) => normalize(d) !== normNormal);
+  const isNormalOnly =
+    nextDiagnostics.length === 1 && normalize(nextDiagnostics[0]) === normNormal;
+
+  let nextStatus = item.status;
+  if (hasDefects && (nextStatus === 'bom' || nextStatus === 'nao-avaliado' || nextStatus === 'concluido')) {
+    nextStatus = deriveStatusFromDiagnostics(nextDiagnostics, definition);
+  } else if (isNormalOnly && ISSUE_STATUSES.includes(nextStatus)) {
+    nextStatus = 'bom';
+  }
+
+  const sanitizedCandidate: InspectionItem = {
+    ...item,
+    diagnostics: nextDiagnostics,
+    status: nextStatus,
+  };
+
   const baseHistory = item.history ?? prev?.history ?? [];
-  const addedEntries = prev ? diffInspectionHistory(prev, item, now) : [];
+  const addedEntries = prev ? diffInspectionHistory(prev, sanitizedCandidate, now) : [];
   const completedAt =
-    item.status === 'concluido'
+    nextStatus === 'concluido'
       ? item.completedAt || todayISO()
       : prev?.status === 'concluido' && prev.completedAt === item.completedAt
         ? ''
         : item.completedAt ?? '';
 
-  const nextDiagnostics =
-    item.diagnostics !== undefined
-      ? readItemDiagnostics(item)
-      : readItemDiagnostics(prev ?? {});
-
   const next: InspectionItem = {
-    ...item,
-    diagnostics: nextDiagnostics,
+    ...sanitizedCandidate,
     completedAt,
     estimatedCost: assertCents(item.estimatedCost, 'Custo estimado'),
     actualCost: assertCents(item.actualCost, 'Custo real'),
@@ -670,7 +803,7 @@ export async function saveInspectionItem(item: InspectionItem, opts: { log?: boo
     if (diagChanged || prev.status !== next.status) {
       await logActivity(
         item.vehicleId,
-        `Inspeção: "${item.name}" → ${formatItemDiagnosisSummary(next)}`,
+        `Inspeção: "${item.name}" → ${formatItemDiagnosisSummary(next, cat?.key)}`,
         'check',
         `#/inspecao/item/${item.id}`,
       );

@@ -10,11 +10,12 @@ import {
   vehicleToProfile,
 } from '../lib/catalog-filter';
 import { lookupCarSpec } from '../services/carLookup';
-import { navigate } from '../state/hooks';
+import { navigate, useCollection } from '../state/hooks';
 import type {
   TimingSystemType,
   Vehicle,
   VehicleEquipmentFlags,
+  VehicleEquipmentRecord,
   VehicleProfile,
   VehicleTransmissionType,
 } from '../types';
@@ -107,8 +108,11 @@ function emptyDraft(): DraftProfileState {
   };
 }
 
-function draftFromVehicle(vehicle: Vehicle): DraftProfileState {
-  const p = vehicleToProfile(vehicle);
+function draftFromVehicle(
+  vehicle: Vehicle,
+  equipmentRecord?: VehicleEquipmentRecord | null,
+): DraftProfileState {
+  const p = vehicleToProfile(vehicle, equipmentRecord);
   return {
     nickname: p.nickname ?? '',
     brand: p.brand,
@@ -220,13 +224,19 @@ function useVehicleWizard({
   onSaved,
   onDeleted,
 }: WizardControllerProps) {
+  const equipmentRecords = useCollection<VehicleEquipmentRecord>(
+    'vehicleEquipment',
+    mode === 'edit' && initialVehicle ? initialVehicle.id : null,
+  );
+  const equipmentRecord = equipmentRecords[0] ?? null;
+
   const [step, setStep] = useState<'search' | 'confirm'>(mode === 'edit' ? 'confirm' : 'search');
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [lookupSource, setLookupSource] = useState<'manual' | 'api' | 'local-cache' | 'server-cache'>('manual');
   const [lookupNotice, setLookupNotice] = useState<string | null>(null);
   const [draft, setDraft] = useState<DraftProfileState>(() =>
-    mode === 'edit' && initialVehicle ? draftFromVehicle(initialVehicle) : emptyDraft(),
+    mode === 'edit' && initialVehicle ? draftFromVehicle(initialVehicle, equipmentRecord) : emptyDraft(),
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -243,14 +253,14 @@ function useVehicleWizard({
     if (mode === 'edit' && initialVehicle) {
       setStep('confirm');
       setLookupSource('manual');
-      setDraft(draftFromVehicle(initialVehicle));
+      setDraft(draftFromVehicle(initialVehicle, equipmentRecord));
     } else {
       setStep('search');
       setSearchQuery('');
       setLookupSource('manual');
       setDraft(emptyDraft());
     }
-  }, [resetKey, mode, initialVehicle?.id]);
+  }, [resetKey, mode, initialVehicle?.id, equipmentRecord?.updatedAt]);
 
   const previewProfile: VehicleProfile = useMemo(() => {
     const parsedYear = Number.parseInt(draft.year, 10);

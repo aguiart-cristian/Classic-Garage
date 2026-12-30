@@ -171,7 +171,7 @@ const geminiAdapter: AIProviderAdapter = {
   info: {
     id: 'gemini',
     name: 'Google Gemini API',
-    defaultModel: 'gemini-3.8-flash',
+    defaultModel: 'gemini-2.5-flash',
     capabilities: {
       text: true,
       images: true,

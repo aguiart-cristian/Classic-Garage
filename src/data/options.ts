@@ -336,4 +336,5 @@ export const EQUIPMENT: Option[] = [
   { value: 'desembacador-traseiro', label: 'Desembaçador traseiro' },
   { value: 'banco-bipartido', label: 'Banco traseiro rebatível' },
   { value: 'retrovisores-eletricos', label: 'Retrovisores elétricos' },
+  { value: 'cabos-vela', label: 'Cabos de vela' },
 ];

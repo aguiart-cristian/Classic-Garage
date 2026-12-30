@@ -2,43 +2,31 @@
  * Filtro dinâmico do catálogo de inspeção adaptado à ficha técnica e equipamentos reais de cada veículo.
  */
 import { parseCatalogItem, type CatalogCategory } from '../data/inspectionCatalog';
+import {
+  CLASSIC_LS_2013_EQUIPMENT_DEFAULTS,
+  DEFAULT_MANUAL_EQUIPMENT_DEFAULTS,
+  UNIFIED_EQUIPMENT_REGISTRY,
+  flagsToVehicleEquipmentLists,
+  resolveVehicleEquipmentFlags,
+} from './equipment';
 import { normalize, nowISO, uid } from './utils';
 import type {
   TimingSystemType,
   Vehicle,
   VehicleEquipmentFlags,
+  VehicleEquipmentRecord,
   VehicleProfile,
   VehicleTransmissionType,
 } from '../types';
 
 /** Configuração real do Chevrolet Classic LS 2013 1.0 VHC-E (padrão inicial do app). */
 export const CLASSIC_LS_2013_EQUIPMENT: VehicleEquipmentFlags = {
-  hasAC: true,
-  hasFrontPowerWindows: true,
-  hasRearPowerWindows: false,
-  hasPowerLocks: false,
-  hasRemoteControl: false,
-  hasAlarm: false,
-  hasABS: false,
-  hasUsbCharger: false,
-  hasFoldingRearSeat: false,
-  hasHubcaps: true,
-  hasSparkPlugWires: true,
+  ...CLASSIC_LS_2013_EQUIPMENT_DEFAULTS,
 };
 
 /** Padrão conservador para cadastro manual de um veículo novo. */
 export const DEFAULT_MANUAL_EQUIPMENT: VehicleEquipmentFlags = {
-  hasAC: true,
-  hasFrontPowerWindows: true,
-  hasRearPowerWindows: false,
-  hasPowerLocks: true,
-  hasRemoteControl: false,
-  hasAlarm: false,
-  hasABS: false,
-  hasUsbCharger: false,
-  hasFoldingRearSeat: false,
-  hasHubcaps: false,
-  hasSparkPlugWires: true,
+  ...DEFAULT_MANUAL_EQUIPMENT_DEFAULTS,
 };
 
 export interface EquipmentOptionMeta {
@@ -47,19 +35,14 @@ export interface EquipmentOptionMeta {
   hint: string;
 }
 
-export const VEHICLE_EQUIPMENT_OPTIONS: EquipmentOptionMeta[] = [
-  { key: 'hasAC', label: 'Ar-condicionado', hint: 'Sistema de refrigeração da cabine' },
-  { key: 'hasFrontPowerWindows', label: 'Vidros elétricos dianteiros', hint: 'Acionamento elétrico nas portas da frente' },
-  { key: 'hasRearPowerWindows', label: 'Vidros elétricos traseiros', hint: 'Desmarque se atrás forem manivelas manuais' },
-  { key: 'hasPowerLocks', label: 'Trava elétrica', hint: 'Travamento elétrico central das portas' },
-  { key: 'hasRemoteControl', label: 'Controle remoto', hint: 'Telecomando / chave canivete' },
-  { key: 'hasAlarm', label: 'Alarme', hint: 'Alarme original ou instalado' },
-  { key: 'hasABS', label: 'Freios ABS', hint: 'Sistema antitravamento das rodas' },
-  { key: 'hasUsbCharger', label: 'Carregador / porta USB', hint: 'Porta USB de painel ou adaptador fixo' },
-  { key: 'hasFoldingRearSeat', label: 'Banco traseiro rebatível', hint: 'Encosto traseiro dobrável' },
-  { key: 'hasHubcaps', label: 'Calotas', hint: 'Rodas de aço com calotas (desmarque se liga leve)' },
-  { key: 'hasSparkPlugWires', label: 'Cabos de vela', hint: 'Desmarque se o motor usar bobina individual (COP)' },
-];
+/** Derived directly from the immutable unified equipment registry. */
+export const VEHICLE_EQUIPMENT_OPTIONS: EquipmentOptionMeta[] = UNIFIED_EQUIPMENT_REGISTRY.map(
+  (entry) => ({
+    key: entry.flagKey,
+    label: entry.label,
+    hint: entry.hint,
+  }),
+);
 
 export function createDefaultVehicleProfile(
   partial: Partial<Omit<VehicleProfile, 'equipment'>> & {
@@ -95,33 +78,8 @@ function inferTransmission(raw: string | undefined): VehicleTransmissionType {
 }
 
 /** Converte um `Vehicle` salvo no IndexedDB em `VehicleProfile` completo (retrocompatível). */
-export function vehicleToProfile(v: Vehicle): VehicleProfile {
-  const isClassic =
-    normalize(v.make) === 'chevrolet' && normalize(v.model) === 'classic';
-  const baseEq: VehicleEquipmentFlags = v.equipmentProfile
-    ? { ...v.equipmentProfile }
-    : isClassic
-      ? { ...CLASSIC_LS_2013_EQUIPMENT }
-      : { ...DEFAULT_MANUAL_EQUIPMENT };
-
-  // Se ainda não havia equipmentProfile estruturado, respeita listas antigas equipment/missingEquipment
-  if (!v.equipmentProfile) {
-    const yes = new Set(v.equipment || []);
-    const no = new Set(v.missingEquipment || []);
-    if (yes.has('ar-condicionado')) baseEq.hasAC = true;
-    if (no.has('ar-condicionado')) baseEq.hasAC = false;
-    if (yes.has('vidros-eletricos')) baseEq.hasFrontPowerWindows = true;
-    if (no.has('vidros-eletricos')) {
-      baseEq.hasFrontPowerWindows = false;
-      baseEq.hasRearPowerWindows = false;
-    }
-    if (yes.has('travas-eletricas')) baseEq.hasPowerLocks = true;
-    if (no.has('travas-eletricas')) baseEq.hasPowerLocks = false;
-    if (yes.has('alarme')) baseEq.hasAlarm = true;
-    if (no.has('alarme')) baseEq.hasAlarm = false;
-    if (yes.has('abs')) baseEq.hasABS = true;
-    if (no.has('abs')) baseEq.hasABS = false;
-  }
+export function vehicleToProfile(v: Vehicle, equipmentRecord?: VehicleEquipmentRecord | null): VehicleProfile {
+  const baseEq = resolveVehicleEquipmentFlags(v, equipmentRecord);
 
   return {
     id: v.id,
@@ -147,20 +105,11 @@ export function profileToVehicleFields(
   existingMissing: string[] = [],
 ): Partial<Vehicle> {
   const eq = profile.equipment;
-  const managedPairs: [string, boolean][] = [
-    ['ar-condicionado', eq.hasAC],
-    ['vidros-eletricos', eq.hasFrontPowerWindows || eq.hasRearPowerWindows],
-    ['travas-eletricas', eq.hasPowerLocks],
-    ['alarme', eq.hasAlarm],
-    ['abs', eq.hasABS],
-  ];
-  const managedKeys = new Set(managedPairs.map(([k]) => k));
-  const nextEquipment = existingEquipment.filter((k) => !managedKeys.has(k));
-  const nextMissing = existingMissing.filter((k) => !managedKeys.has(k));
-  for (const [key, present] of managedPairs) {
-    if (present) nextEquipment.push(key);
-    else nextMissing.push(key);
-  }
+  const { equipment: nextEquipment, missingEquipment: nextMissing } = flagsToVehicleEquipmentLists(
+    eq,
+    existingEquipment,
+    existingMissing,
+  );
 
   return {
     nickname: (profile.nickname || '').trim(),
