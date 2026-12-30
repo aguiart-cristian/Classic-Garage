@@ -6,7 +6,6 @@ import {
   appendInspectionMediaHistory,
   deleteCategory,
   deleteInspectionItem,
-  deleteVehicle,
   newCategory,
   newInspectionItem,
   saveCategory,
@@ -302,8 +301,6 @@ function InspectionOverview({
   const [wizardMode, setWizardMode] = useState<'create' | 'edit'>('create');
   const [vehicleFeedback, setVehicleFeedback] = useState<string | null>(null);
   const [switchingVehicleId, setSwitchingVehicleId] = useState<string | null>(null);
-  const [deleteVehicleOpen, setDeleteVehicleOpen] = useState(false);
-  const [deletingVehicle, setDeletingVehicle] = useState(false);
 
   const activeVehicleTitle = useMemo(() => formatVehicleTitle(vehicle), [vehicle]);
 
@@ -333,20 +330,6 @@ function InspectionOverview({
       setVehicleFeedback(
         `Ficha de ${title} atualizada (${result.added ?? 0} item(ns) incluído(s), ${result.removed ?? 0} removido(s)).`,
       );
-    }
-  }
-
-  async function handleDeleteActiveVehicle() {
-    setDeletingVehicle(true);
-    try {
-      const deletedName = activeVehicleTitle;
-      const res = await deleteVehicle(vehicle.id);
-      setDeleteVehicleOpen(false);
-      if (res.remainingCount > 0) {
-        setVehicleFeedback(`"${deletedName}" foi excluído da garagem.`);
-      }
-    } finally {
-      setDeletingVehicle(false);
     }
   }
 
@@ -504,15 +487,6 @@ function InspectionOverview({
               }}
             >
               Ajustar equipamentos
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="trash"
-              class="btn-danger-ghost"
-              onClick={() => setDeleteVehicleOpen(true)}
-            >
-              Excluir carro
             </Button>
           </div>
         </div>
@@ -736,25 +710,6 @@ function InspectionOverview({
         initialVehicle={wizardMode === 'edit' ? vehicle : undefined}
         onClose={() => setWizardOpen(false)}
         onSaved={handleWizardSaved}
-        onDeleted={({ deletedTitle, remainingCount }) => {
-          if (remainingCount > 0) {
-            setVehicleFeedback(`"${deletedTitle}" foi excluído da garagem.`);
-          }
-        }}
-      />
-
-      <ConfirmDialog
-        open={deleteVehicleOpen}
-        title={`Excluir "${activeVehicleTitle}"?`}
-        message={
-          vehicles.length <= 1
-            ? `Todo o histórico de inspeção, manutenções, projeto, despesas e mídias de "${activeVehicleTitle}" será apagado permanentemente. Como este é o único carro da garagem, o aplicativo voltará para a tela inicial para você cadastrar um novo veículo.`
-            : `Todo o histórico de inspeção, manutenções, projeto, despesas e mídias de "${activeVehicleTitle}" será apagado permanentemente deste dispositivo. Esta ação não pode ser desfeita.`
-        }
-        confirmLabel="Excluir carro"
-        loading={deletingVehicle}
-        onCancel={() => setDeleteVehicleOpen(false)}
-        onConfirm={() => void handleDeleteActiveVehicle()}
       />
     </>
   );

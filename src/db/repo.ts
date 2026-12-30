@@ -49,6 +49,7 @@ import type {
   Cents,
   CreditCard,
   Expense,
+  ExpenseCategory,
   FinanceAccount,
   FinanceCategory,
   ID,
@@ -57,6 +58,7 @@ import type {
   InspectionSnapshot,
   MaintenanceLogEntry,
   MaintenanceRecord,
+  MaintenanceType,
   MediaComparison,
   MediaRecord,
   ProductCategory,
@@ -2525,23 +2527,137 @@ export async function promoteAllRecommendationsToActions(
 }
 
 /**
- * Atomically completes an ActionItem and closes the workflow loop:
+ * Infers the best financial expense category for a completed Action Plan task.
+ */
+export function inferExpenseCategoryFromAction(
+  action: Pick<ActionItem, 'category' | 'priority' | 'title'>,
+): ExpenseCategory {
+  const text = normalize(`${action.category} ${action.title}`);
+  if (/(document|ipva|licenciamento|vistoria detran|taxa|multa|seguro)/.test(text)) return 'documentacao';
+  if (/(limpeza|higieniza|lavagem|polimento|cera|estetica)/.test(text)) return 'limpeza';
+  if (/(ferramenta|chave|macaco|torquimetro)/.test(text)) return 'ferramentas';
+  if (/(acessorio|multimidia|som|radio|alto-falante|camera|sensor|pelicula|insulfilm|calota)/.test(text)) {
+    return action.priority === 'upgrade' ? 'personalizacao' : 'acessorios';
+  }
+  if (/(instalacao|instalar)/.test(text)) return 'instalacao';
+  if (action.priority === 'upgrade') return 'personalizacao';
+  if (/(reparo|conserto|solda|troca|substitu)/.test(text)) return 'reparos';
+  return 'manutencao';
+}
+
+/**
+ * Infers the best MaintenanceRecord type for a completed Action Plan task.
+ */
+export function inferMaintenanceTypeFromAction(
+  action: Pick<ActionItem, 'category' | 'title'>,
+): MaintenanceType {
+  const text = normalize(`${action.category} ${action.title}`);
+  if (/(troca de oleo|oleo do motor|\boleo\b)/.test(text)) return 'troca-oleo';
+  if (/filtro de oleo/.test(text)) return 'filtro-oleo';
+  if (/filtro de ar/.test(text)) return 'filtro-ar';
+  if (/filtro de combustivel/.test(text)) return 'filtro-combustivel';
+  if (/filtro de cabine|ar interno/.test(text)) return 'filtro-cabine';
+  if (/\bfiltro/.test(text)) return 'filtros';
+  if (/\bfreio|pastilha|disco|lona|fluido de freio/.test(text)) return 'freios';
+  if (/\bpneu|estepe/.test(text)) return 'pneus';
+  if (/alinhamento|balanceamento|geometria/.test(text)) return 'alinhamento';
+  if (/suspens|amortecedor|mola|bucha|pivo|terminal|bandeja/.test(text)) return 'suspensao';
+  if (/bateria|alternador/.test(text)) return 'bateria';
+  if (/arrefec|radiador|ventoinha|aditivo|mangueira/.test(text)) return 'arrefecimento';
+  if (/direcao|volante|caixa de direcao/.test(text)) return 'direcao';
+  if (/ar-condicionado|ar condicionado|compressor|evaporador/.test(text)) return 'ar-condicionado';
+  if (/eletric|farol|lanterna|lampada|chicote|fusivel|rele/.test(text)) return 'eletrica';
+  if (/cambio|embreagem|marcha/.test(text)) return 'cambio';
+  if (/motor|correia|vela|bobina|junta|injecao/.test(text)) return 'motor';
+  return 'revisao';
+}
+
+/**
+ * Batch-promotes multiple flagged report items into the Action Plan in one atomic transaction,
+ * automatically skipping items that already have an active linked action.
+ */
+export async function createActionsFromReportItems(
+  vehicleId: ID,
+  entries: TriageItemView[],
+): Promise<{ created: ActionItem[]; skippedCount: number }> {
+  if (entries.length === 0) return { created: [], skippedCount: 0 };
+
+  const existingActions = await getByVehicle<ActionItem>('actionItems', vehicleId);
+  const workingActions = [...existingActions];
+  const seenItemIds = new Set<ID>();
+  const created: ActionItem[] = [];
+  let skippedCount = 0;
+
+  for (const entry of entries) {
+    if (seenItemIds.has(entry.item.id)) {
+      skippedCount++;
+      continue;
+    }
+    seenItemIds.add(entry.item.id);
+
+    const activeMatch = workingActions.find(
+      (a) => a.status !== 'done' && a.linkedInspectionItemIds.includes(entry.item.id),
+    );
+    if (activeMatch) {
+      skippedCount++;
+      continue;
+    }
+
+    const item = newActionItem(vehicleId, {
+      title: entry.item.name,
+      category: entry.category?.name || 'Vistoria',
+      priority: inferActionPriorityFromTriage(entry),
+      status: 'pending',
+      source: 'report_shortcut',
+      linkedInspectionItemIds: [entry.item.id],
+      partsCost: entry.item.estimatedCost ?? 0,
+      laborCost: 0,
+      notes: [entry.diagnosisSummary, entry.item.notes.trim()].filter(Boolean).join(' — '),
+    });
+    created.push(item);
+    workingActions.push(item);
+  }
+
+  if (created.length > 0) {
+    await atomic(['actionItems'], (os) => {
+      created.forEach((a) => os('actionItems').put(a));
+    });
+    await logActivity(
+      vehicleId,
+      created.length === 1
+        ? `Item "${created[0].title}" enviado do Relatório para o Plano de Ação`
+        : `${created.length} itens enviados do Relatório para o Plano de Ação`,
+      'roadmap',
+      '#/plano-de-acao',
+    );
+  }
+
+  return { created, skippedCount };
+}
+
+/**
+ * Atomically completes an ActionItem and closes the entire workflow loop:
  * 1. Marks ActionItem as 'done' with completedAt and completedMileageKm.
  * 2. Updates Vehicle.mileage if completedMileageKm is higher.
- * 3. Appends an immutable MaintenanceLogEntry.
- * 4. Marks all linked InspectionItems as approved/ok so they leave the Report pending lists.
+ * 3. Appends an immutable MaintenanceLogEntry AND creates a linked MaintenanceRecord.
+ * 4. Creates a paid Expense in Financeiro (with category) when finalPaidCents > 0.
+ * 5. Reverts linked InspectionItems to healthy/intact state via `sanitizeDiagnostics`.
  */
 export async function completeActionItem(
   actionId: ID,
   params: {
     completedMileageKm: number | null;
     finalPaidCents: Cents;
+    expenseCategory?: ExpenseCategory;
+    maintenanceType?: MaintenanceType;
     workshopName?: string;
     notes?: string;
   },
 ): Promise<{
   action: ActionItem;
   logEntry: MaintenanceLogEntry;
+  maintenanceRecord: MaintenanceRecord;
+  expenseRecord: Expense | null;
   resolvedInspectionIds: ID[];
   vehicleMileageUpdated: boolean;
 }> {
@@ -2576,6 +2692,11 @@ export async function completeActionItem(
   const workshopName =
     params.workshopName !== undefined ? params.workshopName.trim() : existing.workshopName || '';
   const notes = params.notes !== undefined ? params.notes.trim() : existing.notes || '';
+  const resolvedExpenseCategory: ExpenseCategory =
+    params.expenseCategory ?? inferExpenseCategoryFromAction(existing);
+  const resolvedMaintenanceType: MaintenanceType =
+    params.maintenanceType ?? inferMaintenanceTypeFromAction(existing);
+  const primaryInspectionId = existing.linkedInspectionItemIds[0] || '';
 
   const updatedAction: ActionItem = {
     ...existing,
@@ -2602,6 +2723,39 @@ export async function completeActionItem(
     notes: notes || undefined,
   };
 
+  const maintenanceRecord: MaintenanceRecord = newMaintenance(existing.vehicleId, {
+    type: resolvedMaintenanceType,
+    component: existing.category,
+    status: 'concluida',
+    date: today,
+    mileage: mileageKm,
+    description: existing.title,
+    parts: existing.partName || '',
+    partsCost: nextPartsCost,
+    laborCost: nextLaborCost,
+    totalCost: finalPaid,
+    provider: workshopName,
+    notes,
+    inspectionItemId: primaryInspectionId,
+  });
+
+  const expenseRecord: Expense | null =
+    finalPaid > 0
+      ? newExpense(existing.vehicleId, {
+          kind: 'expense',
+          description: existing.title,
+          category: resolvedExpenseCategory,
+          date: today,
+          paidDate: today,
+          amount: finalPaid,
+          paymentStatus: 'pago',
+          store: workshopName,
+          notes,
+          maintenanceId: maintenanceRecord.id,
+          inspectionItemId: primaryInspectionId,
+        })
+      : null;
+
   let vehicleMileageUpdated = false;
   let updatedVehicle: Vehicle | null = null;
   if (vehicle && mileageKm !== null && (vehicle.mileage === null || mileageKm > vehicle.mileage)) {
@@ -2615,6 +2769,7 @@ export async function completeActionItem(
     if (!insp || insp.vehicleId !== existing.vehicleId) continue;
     const cat = catMap.get(insp.categoryId);
     const { definition } = getDiagnosticOptionsForItem(insp.name, cat?.key);
+    const healthyDiagnostics = sanitizeDiagnostics([definition.normal], definition);
     const historyEntry = makeHistoryEntry(
       'status',
       `Resolvido pelo Plano de Ação ("${existing.title}") — marcado como ${definition.normal}.`,
@@ -2622,7 +2777,7 @@ export async function completeActionItem(
     itemsToResolve.push({
       ...insp,
       status: 'concluido',
-      diagnostics: [definition.normal],
+      diagnostics: healthyDiagnostics,
       inspectedAt: today,
       completedAt: today,
       history: [...(insp.history || []), historyEntry],
@@ -2630,16 +2785,23 @@ export async function completeActionItem(
     });
   }
 
-  await atomic(['actionItems', 'vehicles', 'maintenanceLogs', 'inspectionItems'], (os) => {
-    os('actionItems').put(updatedAction);
-    if (updatedVehicle) os('vehicles').put(updatedVehicle);
-    os('maintenanceLogs').put(logEntry);
-    itemsToResolve.forEach((it) => os('inspectionItems').put(it));
-  });
+  await atomic(
+    ['actionItems', 'vehicles', 'maintenanceLogs', 'maintenance', 'expenses', 'inspectionItems'],
+    (os) => {
+      os('actionItems').put(updatedAction);
+      if (updatedVehicle) os('vehicles').put(updatedVehicle);
+      os('maintenanceLogs').put(logEntry);
+      os('maintenance').put(maintenanceRecord);
+      if (expenseRecord) os('expenses').put(expenseRecord);
+      itemsToResolve.forEach((it) => os('inspectionItems').put(it));
+    },
+  );
 
   await logActivity(
     existing.vehicleId,
-    `Serviço concluído no Plano de Ação: "${existing.title}" (${formatBRL(finalPaid)})`,
+    expenseRecord
+      ? `Serviço concluído: "${existing.title}" (${formatBRL(finalPaid)}) lançado em Manutenção e Financeiro`
+      : `Serviço concluído: "${existing.title}" lançado em Manutenção`,
     'checkCircle',
     '#/manutencao',
   );
@@ -2647,6 +2809,8 @@ export async function completeActionItem(
   return {
     action: updatedAction,
     logEntry,
+    maintenanceRecord,
+    expenseRecord,
     resolvedInspectionIds: itemsToResolve.map((i) => i.id),
     vehicleMileageUpdated,
   };

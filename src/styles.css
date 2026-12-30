@@ -6179,3 +6179,113 @@ select.select::picker-icon {
     grid-template-columns: 1fr;
   }
 }
+
+/* Report triage filters, batch bar, discreet row actions, and promoted state */
+.report-triage-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+  max-width: 100%;
+}
+.report-triage-filters-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.report-triage-filters-end .select-wrap {
+  min-width: 175px;
+}
+
+.triage-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.triage-batch-master {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+}
+.triage-batch-master input[type='checkbox'],
+.triage-row-check input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex: 0 0 17px;
+}
+.triage-row-check {
+  display: inline-flex;
+  align-items: center;
+  padding-top: 2px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.triage-row-check.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.triage-item-row.is-promoted {
+  opacity: 0.72;
+  background: var(--bg-elev);
+  border-left: 3px solid var(--success);
+}
+.triage-send-btn {
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.triage-send-btn:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.triage-promoted-btn:disabled {
+  color: var(--success);
+  opacity: 0.9;
+  cursor: default;
+}
+
+/* AI Assistant collapsed advanced settings accordion */
+.ai-advanced-card {
+  overflow: hidden;
+}
+.ai-advanced-body {
+  padding: 0 16px 16px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 14px;
+}
+
+/* Vehicle Danger Zone card accent */
+.danger-zone-card {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+@media (max-width: 640px) {
+  .report-triage-filters-end {
+    width: 100%;
+  }
+  .report-triage-filters-end .select-wrap {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+}

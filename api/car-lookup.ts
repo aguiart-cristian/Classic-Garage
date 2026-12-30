@@ -305,8 +305,9 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
   if (!apiKey) {
     res.status(200).json({
       fallbackManual: true,
+      code: 'missing_api_key',
       reason:
-        'Variável GEMINI_API_KEY não configurada no servidor da Vercel. Preencha os dados manualmente ou configure a chave nas Environment Variables.',
+        'A busca automática ainda não está ativada neste ambiente. Você pode preencher os dados do veículo manualmente.',
     });
     return;
   }

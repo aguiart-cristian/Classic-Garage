@@ -7,12 +7,51 @@ export function uid(): string {
 
 export const nowISO = () => new Date().toISOString();
 
-/** Data local de hoje no formato AAAA-MM-DD. */
-export function todayISO(d = new Date()): string {
+/** Default application timezone locked to Brasília time (BRT). */
+export const APP_TIMEZONE = 'America/Sao_Paulo';
+
+/**
+ * Converts a Date, timestamp, or ISO string to a calendar date ('AAAA-MM-DD')
+ * explicitly locked to the target timezone (default: America/Sao_Paulo / BRT).
+ * Date-only strings ('AAAA-MM-DD') are returned unchanged to avoid shifting.
+ */
+export function toLocalISODate(
+  input: Date | string | number | null | undefined = new Date(),
+  timeZone = APP_TIMEZONE,
+): string {
+  if (input === null || input === undefined || input === '') return '';
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  }
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '';
+
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(d);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const day = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && day) return `${y}-${m}-${day}`;
+  } catch {
+    /* Fallback to device local fields if timeZone is unsupported */
+  }
+
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+/** Today's date in 'AAAA-MM-DD' locked to America/Sao_Paulo (BRT). */
+export function todayISO(d = new Date(), timeZone = APP_TIMEZONE): string {
+  return toLocalISODate(d, timeZone);
 }
 
 const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -187,16 +226,34 @@ export function parseISODate(s: string | null | undefined): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-export function formatDate(s: string | null | undefined): string {
-  const d = parseISODate(s);
-  if (!d) return '—';
-  return d.toLocaleDateString('pt-BR');
+export function formatDate(s: string | null | undefined, timeZone = APP_TIMEZONE): string {
+  const isoDay = toLocalISODate(s, timeZone);
+  if (!isoDay) return '—';
+  const [y, m, day] = isoDay.split('-');
+  return `${day}/${m}/${y}`;
 }
 
-export function formatDateTime(s: string | null | undefined): string {
+export function formatDateTime(s: string | null | undefined, timeZone = APP_TIMEZONE): string {
   const d = parseISODate(s);
   if (!d) return '—';
-  return d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  try {
+    return d.toLocaleString('pt-BR', {
+      timeZone,
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return d.toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
 }
 
 export function formatMonth(key: string): string {

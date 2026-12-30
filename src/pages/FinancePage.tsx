@@ -8,6 +8,7 @@
  * - Preserva 100% dos campos existentes ao editar e limpa vínculos atomicamente ao excluir.
  */
 import { useMemo, useState } from 'preact/hooks';
+import { EXPENSE_CATEGORY, labelOf } from '../data/options';
 import { deleteExpense, newExpense, saveExpense } from '../db/repo';
 import {
   computeSimpleExpensesSummary,
@@ -15,10 +16,11 @@ import {
   remainingAmountOfOp,
   settledAmountOfOp,
 } from '../lib/finance';
-import { formatBRL, formatDate, todayISO } from '../lib/utils';
+import { formatBRL, formatDate, sumCents, todayISO } from '../lib/utils';
 import { useApp, useCollection } from '../state/hooks';
 import type {
   Expense,
+  ExpenseCategory,
   InspectionItem,
   MaintenanceRecord,
   ProjectItem,
@@ -36,12 +38,14 @@ import {
   Modal,
   MoneyInput,
   PageHeader,
+  Select,
   TextInput,
 } from '../components/ui';
 
 interface ExpenseFormState {
   date: string;
   description: string;
+  category: ExpenseCategory;
   amount: number | null;
 }
 
@@ -64,10 +68,28 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
 
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'danger' | 'info'; text: string } | null>(null);
 
-  // Modal Adicionar / Editar gasto (3 campos)
+  const [categoryFilter, setCategoryFilter] = useState<ExpenseCategory | ''>('');
+  const filteredExpenses = useMemo(
+    () =>
+      categoryFilter
+        ? expenses.filter((item) => (item.category || 'outros') === categoryFilter)
+        : expenses,
+    [expenses, categoryFilter],
+  );
+  const filteredPaidTotal = useMemo(
+    () => sumCents(filteredExpenses.map((op) => settledAmountOfOp(op))),
+    [filteredExpenses],
+  );
+
+  // Modal Adicionar / Editar gasto
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Expense | null>(null);
-  const [form, setForm] = useState<ExpenseFormState>({ date: todayISO(), description: '', amount: null });
+  const [form, setForm] = useState<ExpenseFormState>({
+    date: todayISO(),
+    description: '',
+    category: 'manutencao',
+    amount: null,
+  });
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -81,7 +103,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
 
   function openNew() {
     setEditing(null);
-    setForm({ date: todayISO(), description: '', amount: null });
+    setForm({ date: todayISO(), description: '', category: 'manutencao', amount: null });
     setFormError(null);
     setModalOpen(true);
   }
@@ -91,6 +113,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
     setForm({
       date: item.date || todayISO(),
       description: item.description,
+      category: item.category || 'outros',
       amount: item.amount,
     });
     setFormError(null);
@@ -125,11 +148,12 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
     setFormError(null);
     try {
       if (editing) {
-        // Preserva todos os campos existentes (vínculos, categoria, notas, parcelamento, etc.)
+        // Preserva todos os campos existentes (vínculos, notas, parcelamento, etc.)
         const updated: Expense = {
           ...editing,
           date,
           description: desc,
+          category: form.category,
           amount: form.amount,
           paidDate: editing.paymentStatus === 'pago' ? date : editing.paidDate,
         };
@@ -142,6 +166,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
           date,
           paidDate: date,
           description: desc,
+          category: form.category,
           amount: form.amount,
         });
         await saveExpense(created);
@@ -304,7 +329,33 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
       </Card>
 
       {/* Lista de gastos */}
-      <Card title="Gastos" subtitle="Ordenados do mais recente ao mais antigo" padded={expenses.length === 0}>
+      <Card
+        title="Gastos"
+        subtitle={
+          categoryFilter
+            ? `${labelOf(EXPENSE_CATEGORY, categoryFilter)} · pago: ${formatBRL(filteredPaidTotal)}`
+            : 'Ordenados do mais recente ao mais antigo'
+        }
+        padded={filteredExpenses.length === 0}
+        actions={
+          expenses.length > 0 ? (
+            <div class="row-wrap">
+              <Select<ExpenseCategory | ''>
+                value={categoryFilter}
+                onChange={setCategoryFilter}
+                placeholder="Todas as categorias"
+                options={EXPENSE_CATEGORY.map((c) => ({ value: c.value, label: c.label }))}
+                aria-label="Filtrar gastos por categoria"
+              />
+              {categoryFilter && (
+                <Button variant="ghost" size="sm" icon="x" onClick={() => setCategoryFilter('')}>
+                  Limpar
+                </Button>
+              )}
+            </div>
+          ) : undefined
+        }
+      >
         {expenses.length === 0 ? (
           <EmptyState
             icon="money"
@@ -316,9 +367,20 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
               </Button>
             }
           />
+        ) : filteredExpenses.length === 0 ? (
+          <EmptyState
+            icon="search"
+            title="Nenhum gasto nesta categoria"
+            text="Selecione outra categoria ou limpe o filtro para ver todos os gastos."
+            action={
+              <Button variant="secondary" size="sm" onClick={() => setCategoryFilter('')}>
+                Mostrar todas as categorias
+              </Button>
+            }
+          />
         ) : (
           <ul class="simple-exp-list" aria-label="Lista de gastos">
-            {expenses.map((item) => {
+            {filteredExpenses.map((item) => {
               const isOpen =
                 item.paymentStatus === 'pendente' ||
                 item.paymentStatus === 'parcial' ||
@@ -335,6 +397,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
                     </div>
                     <div class="simple-exp-sub">
                       <span class="tabular">{formatDate(item.date)}</span>
+                      <Badge tone="muted">{labelOf(EXPENSE_CATEGORY, item.category || 'outros')}</Badge>
                       {item.paymentStatus === 'pendente' && <Badge tone="warning">Pendente</Badge>}
                       {item.paymentStatus === 'parcelado' && <Badge tone="info">Parcelado</Badge>}
                       {item.paymentStatus === 'parcial' && (
@@ -427,6 +490,15 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
               placeholder="Ex.: Troca de óleo e filtro"
               required
               autoFocus
+            />
+          </Field>
+
+          <Field label="Categoria" htmlFor="exp-category">
+            <Select<ExpenseCategory>
+              id="exp-category"
+              value={form.category}
+              onChange={(category) => setForm((f) => ({ ...f, category: category || 'outros' }))}
+              options={EXPENSE_CATEGORY.map((c) => ({ value: c.value, label: c.label }))}
             />
           </Field>
 

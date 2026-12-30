@@ -355,7 +355,7 @@ function MaintenanceOverview({
                           <Badge tone="muted">{entry.category}</Badge>
                         </div>
                         <div class="maint-log-meta">
-                          <span>Data: {formatDate(entry.doneAt.slice(0, 10))}</span>
+                          <span>Data: {formatDate(entry.doneAt)}</span>
                           {entry.mileageKm !== null && <span>{formatKm(entry.mileageKm)}</span>}
                           {entry.workshopName && <span>Oficina: {entry.workshopName}</span>}
                         </div>

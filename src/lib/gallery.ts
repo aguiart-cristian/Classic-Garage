@@ -2,7 +2,7 @@
  * Lógica pura da Galeria e Histórico Visual.
  * Trabalha exclusivamente sobre os registros de mídia existentes (sem duplicar Blobs).
  */
-import { matches } from './utils';
+import { matches, toLocalISODate } from './utils';
 import type { ID, MediaComparison, MediaKind, MediaPhase, MediaRecord, RefKey } from '../types';
 
 export interface ParsedMediaRefs {
@@ -108,7 +108,7 @@ export interface TimelineGroup {
 export function groupMediaByTimeline(media: MediaRecord[]): TimelineGroup[] {
   const map = new Map<string, MediaRecord[]>();
   for (const m of media) {
-    const key = m.takenAt || m.createdAt.slice(0, 10);
+    const key = m.takenAt || toLocalISODate(m.createdAt);
     const list = map.get(key) ?? [];
     list.push(m);
     map.set(key, list);

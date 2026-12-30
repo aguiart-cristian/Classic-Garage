@@ -28,9 +28,11 @@ import {
   TextArea,
   TextInput,
 } from '../components/ui';
+import { EXPENSE_CATEGORY } from '../data/options';
 import {
   completeActionItem,
   deleteActionItem,
+  inferExpenseCategoryFromAction,
   newActionItem,
   saveActionItem,
   saveGeneratedActionPlan,
@@ -68,6 +70,7 @@ import type {
   ActionStatus,
   AnalysisSession,
   Cents,
+  ExpenseCategory,
   InspectionCategory,
   InspectionItem,
 } from '../types';
@@ -178,6 +181,7 @@ export function ActionPlanPage() {
   const [completeTarget, setCompleteTarget] = useState<ActionItem | null>(null);
   const [completeKm, setCompleteKm] = useState<number | null>(null);
   const [completePaid, setCompletePaid] = useState<Cents | null>(0);
+  const [completeCategory, setCompleteCategory] = useState<ExpenseCategory>('manutencao');
   const [completeWorkshop, setCompleteWorkshop] = useState('');
   const [completeNotes, setCompleteNotes] = useState('');
   const [completeError, setCompleteError] = useState<string | null>(null);
@@ -585,6 +589,7 @@ export function ActionPlanPage() {
     setCompleteTarget(item);
     setCompleteKm(vehicle.mileage);
     setCompletePaid(actionTotalCents(item));
+    setCompleteCategory(inferExpenseCategoryFromAction(item));
     setCompleteWorkshop(item.workshopName || '');
     setCompleteNotes(item.notes || '');
     setCompleteError(null);
@@ -675,16 +680,19 @@ export function ActionPlanPage() {
       const res = await completeActionItem(completeTarget.id, {
         completedMileageKm: completeKm,
         finalPaidCents: completePaid ?? 0,
+        expenseCategory: completeCategory,
         workshopName: completeWorkshop,
         notes: completeNotes,
       });
       setCompleteTarget(null);
       showToast('Tarefa concluída e registrada no histórico', 'success');
       const parts: string[] = [
-        `"${res.action.title}" concluída e salva no Histórico de Manutenção (${formatBRL(res.logEntry.totalPaid)}).`,
+        res.expenseRecord
+          ? `"${res.action.title}" concluída e salva em Manutenção e Financeiro (${formatBRL(res.logEntry.totalPaid)}).`
+          : `"${res.action.title}" concluída e salva em Manutenção.`,
       ];
       if (res.resolvedInspectionIds.length > 0) {
-        parts.push(`${res.resolvedInspectionIds.length} item(ns) da vistoria aprovado(s) automaticamente.`);
+        parts.push(`${res.resolvedInspectionIds.length} item(ns) da vistoria marcado(s) como íntegro(s) automaticamente.`);
       }
       if (res.vehicleMileageUpdated && res.logEntry.mileageKm !== null) {
         parts.push(`Quilometragem atualizada para ${formatKm(res.logEntry.mileageKm)}.`);
@@ -914,7 +922,7 @@ export function ActionPlanPage() {
           <div class="action-done-meta">
             <Icon name="checkCircle" size={13} />
             <span>
-              Concluído em {formatDate(item.completedAt.slice(0, 10))}
+              Concluído em {formatDate(item.completedAt)}
               {item.completedMileageKm !== null && item.completedMileageKm !== undefined
                 ? ` · ${formatKm(item.completedMileageKm)}`
                 : ''}
@@ -1346,7 +1354,7 @@ export function ActionPlanPage() {
               <Icon name="sparkle" size={16} />
               <div>
                 <strong>Recomendar com IA</strong>
-                <span>Gere um cronograma completo via API ou prompt/JSON manual.</span>
+                <span>Gere um cronograma priorizado automaticamente ou usando sua IA preferida.</span>
               </div>
             </button>
           </div>
@@ -1441,10 +1449,10 @@ export function ActionPlanPage() {
             </div>
           ) : (
             <div class="stack">
-              {/* Direct API Autopilot */}
+              {/* Automated Schedule */}
               <div class="analysis-direct-row">
                 <div>
-                  <h3 class="analysis-sub-title">Piloto Automático via API Vercel</h3>
+                  <h3 class="analysis-sub-title">Cronograma Automático com IA</h3>
                   <p class="muted" style={{ margin: '2px 0 0', fontSize: '12.5px' }}>
                     A IA organiza pendências da vistoria e recomendações em um cronograma mensal respeitando suas metas (ou decidindo tudo se deixadas em branco).
                   </p>
@@ -1462,20 +1470,20 @@ export function ActionPlanPage() {
               </div>
 
               {aiWarning && (
-                <Alert tone="warning" title="API indisponível — use o Modo Manual abaixo">
+                <Alert tone="warning" title="Geração automática indisponível no momento — use o Modo Manual abaixo">
                   {aiWarning}
                 </Alert>
               )}
 
               <hr class="analysis-divider" />
 
-              {/* Manual Prompt / JSON Fallback */}
+              {/* Manual Mode */}
               <div class="stack">
                 <div class="analysis-manual-head">
                   <div>
-                    <h3 class="analysis-sub-title">Fallback Manual (Prompt + JSON em pt-BR)</h3>
+                    <h3 class="analysis-sub-title">Modo Manual (usar sua própria IA)</h3>
                     <p class="muted" style={{ margin: '2px 0 0', fontSize: '12.5px' }}>
-                      Copie o prompt pronto, envie na sua IA preferida e cole o JSON com os meses sugeridos para revisar antes de salvar.
+                      Copie a pergunta pronta, envie na sua IA preferida e cole a resposta com os meses sugeridos para revisar antes de salvar.
                     </p>
                   </div>
                   <div class="row-wrap">
@@ -1500,7 +1508,7 @@ export function ActionPlanPage() {
                 )}
 
                 <Field
-                  label="Colar resposta JSON da IA (aceita markdown/texto completo)"
+                  label="Colar resposta da IA"
                   htmlFor="ai-plan-json-paste"
                 >
                   <TextArea
@@ -1511,12 +1519,12 @@ export function ActionPlanPage() {
                       setAiPasteText(v);
                       if (aiValidationErrors.length > 0) setAiValidationErrors([]);
                     }}
-                    placeholder='Cole aqui a resposta contendo { "summary": "...", "recommendations": [{ ..., "scheduledMonth": "2027-01" }] }'
+                    placeholder='Cole aqui a resposta completa da sua IA preferida'
                   />
                 </Field>
 
                 {aiValidationErrors.length > 0 && (
-                  <Alert tone="danger" title="Erro ao validar o JSON do cronograma">
+                  <Alert tone="danger" title="Não foi possível interpretar o cronograma colado">
                     <ul class="validation-error-list">
                       {aiValidationErrors.map((err, i) => (
                         <li key={i}>{err}</li>
@@ -1728,9 +1736,22 @@ export function ActionPlanPage() {
           <Field
             label="Valor final pago"
             htmlFor="complete-paid"
-            hint="Pré-preenchido com Valor da peça + Mão de obra."
+            hint="Se maior que zero, será lançado automaticamente como despesa paga no Financeiro."
           >
             <MoneyInput id="complete-paid" value={completePaid} onChange={setCompletePaid} />
+          </Field>
+
+          <Field
+            label="Categoria no Financeiro"
+            htmlFor="complete-category"
+            hint="Usada para classificar o gasto lançado automaticamente em Financeiro."
+          >
+            <Select<ExpenseCategory>
+              id="complete-category"
+              value={completeCategory}
+              onChange={(cat) => setCompleteCategory(cat || 'manutencao')}
+              options={EXPENSE_CATEGORY.map((c) => ({ value: c.value, label: c.label }))}
+            />
           </Field>
 
           <Field label="Oficina (opcional)" htmlFor="complete-workshop">
@@ -1752,15 +1773,19 @@ export function ActionPlanPage() {
             />
           </Field>
 
-          {completeTarget && completeTarget.linkedInspectionItemIds.length > 0 && (
-            <Alert tone="info" title="Atualização automática da vistoria">
-              Ao confirmar, {completeTarget.linkedInspectionItemIds.length} item(ns) vinculado(s) (
-              {completeTarget.linkedInspectionItemIds
-                .map((id) => inspNameMap.get(id) || 'Item')
-                .join(', ')}
-              ) será(ão) marcado(s) como aprovado(s) e removido(s) das pendências do Relatório.
-            </Alert>
-          )}
+          <Alert tone="info" title="Sincronização automática ao concluir">
+            Ao confirmar, o serviço será salvo em <strong>Manutenção</strong>
+            {(completePaid ?? 0) > 0 ? <> e a despesa será lançada como paga em <strong>Financeiro</strong></> : ''}.
+            {completeTarget && completeTarget.linkedInspectionItemIds.length > 0 && (
+              <>
+                {' '}Além disso, {completeTarget.linkedInspectionItemIds.length} item(ns) vinculado(s) (
+                {completeTarget.linkedInspectionItemIds
+                  .map((id) => inspNameMap.get(id) || 'Item')
+                  .join(', ')}
+                ) voltará(ão) ao estado íntegro nas <strong>Inspeções</strong> e sairá(ão) das pendências do <strong>Relatório</strong>.
+              </>
+            )}
+          </Alert>
         </div>
       </Modal>
 

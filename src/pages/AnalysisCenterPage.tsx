@@ -496,7 +496,7 @@ export function AnalysisCenterPage() {
                         <div class="session-history-head">
                           <strong>{getScopeLabel(sess.scope)}</strong>
                           <Badge tone={sess.source === 'vercel_api' ? 'accent' : 'info'}>
-                            {sess.source === 'vercel_api' ? 'API Direta' : 'Manual'}
+                            {sess.source === 'vercel_api' ? 'Automática' : 'Manual'}
                           </Badge>
                         </div>
                         <div class="session-history-meta">
@@ -527,8 +527,8 @@ export function AnalysisCenterPage() {
         <div class="analysis-main-col">
           {/* Hybrid Engine Card */}
           <Card
-            title="Motor de análise (Direto ou Manual)"
-            subtitle="Use a API direta na Vercel ou copie o prompt pronto para qualquer IA e cole o JSON retornado."
+            title="Análise inteligente do veículo"
+            subtitle="Analise automaticamente com um clique ou use o modo manual com a sua IA preferida."
             icon="ai"
           >
             <div class="stack">
@@ -539,12 +539,12 @@ export function AnalysisCenterPage() {
                 </div>
               )}
 
-              {/* Direct Mode (Vercel API) */}
+              {/* Automated Analysis */}
               <div class="analysis-direct-row">
                 <div>
-                  <h3 class="analysis-sub-title">Modo Direto (API Vercel)</h3>
+                  <h3 class="analysis-sub-title">Análise Automática</h3>
                   <p class="muted" style={{ margin: '2px 0 0', fontSize: '13px' }}>
-                    Envia o contexto configurado para a rota segura do servidor e devolve os cartões estruturados automaticamente.
+                    Analisa os dados do veículo automaticamente e gera recomendações priorizadas.
                   </p>
                 </div>
                 <Button
@@ -559,7 +559,7 @@ export function AnalysisCenterPage() {
               </div>
 
               {apiWarning && (
-                <Alert tone="warning" title="Modo Direto indisponível — Modo Manual liberado">
+                <Alert tone="warning" title="Análise automática indisponível no momento — use o Modo Manual abaixo">
                   {apiWarning}
                 </Alert>
               )}
@@ -570,9 +570,9 @@ export function AnalysisCenterPage() {
               <div class="stack">
                 <div class="analysis-manual-head">
                   <div>
-                    <h3 class="analysis-sub-title">Modo Manual (100% gratuito e sem chave de API)</h3>
+                    <h3 class="analysis-sub-title">Modo Manual (usar sua própria IA)</h3>
                     <p class="muted" style={{ margin: '2px 0 0', fontSize: '13px' }}>
-                      1. Copie o prompt com os IDs da vistoria · 2. Envie ao ChatGPT, Gemini ou Claude · 3. Cole a resposta abaixo.
+                      1. Copie a pergunta com os dados da vistoria · 2. Envie ao ChatGPT, Gemini ou Claude · 3. Cole a resposta abaixo.
                     </p>
                   </div>
                   <div class="row-wrap">
@@ -597,7 +597,7 @@ export function AnalysisCenterPage() {
                 )}
 
                 <Field
-                  label="Colar resposta da IA (aceita texto completo com markdown ou JSON puro)"
+                  label="Colar resposta da IA"
                   htmlFor="manual-json-input"
                 >
                   <TextArea
@@ -608,12 +608,12 @@ export function AnalysisCenterPage() {
                       setPasteText(v);
                       if (validationErrors.length > 0) setValidationErrors([]);
                     }}
-                    placeholder='Cole aqui a resposta da IA contendo { "summary": "...", "recommendations": [ ... ] }'
+                    placeholder='Cole aqui a resposta completa da sua IA preferida'
                   />
                 </Field>
 
                 {validationErrors.length > 0 && (
-                  <Alert tone="danger" title="Não foi possível validar o JSON colado">
+                  <Alert tone="danger" title="Não foi possível interpretar a resposta colada">
                     <ul class="validation-error-list">
                       {validationErrors.map((err, i) => (
                         <li key={i}>{err}</li>
@@ -653,7 +653,7 @@ export function AnalysisCenterPage() {
             <Card
               title="Recomendações da rodada"
               subtitle={`${getScopeLabel(activeSession.scope)} · ${formatDateTime(activeSession.createdAt)} · ${
-                activeSession.source === 'vercel_api' ? 'Via API Direta' : 'Via Modo Manual'
+                activeSession.source === 'vercel_api' ? 'Análise automática' : 'Modo Manual'
               }`}
               icon="checkCircle"
               actions={

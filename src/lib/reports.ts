@@ -76,6 +76,7 @@ import {
   maintenanceTotalCents,
   pct,
   sumCents,
+  toLocalISODate,
   todayISO,
 } from './utils';
 import type {
@@ -762,7 +763,7 @@ function buildInspectionsReport(config: ReportConfig, data: ReportDataBundle): {
     const historyRows: { at: string; row: string[] }[] = [];
     for (const item of filtered) {
       for (const h of item.history ?? []) {
-        if (!inDateRange(h.at.slice(0, 10), config.fromDate, config.toDate)) continue;
+        if (!inDateRange(toLocalISODate(h.at), config.fromDate, config.toDate)) continue;
         historyRows.push({
           at: h.at,
           row: [formatDate(h.at), item.name, h.summary],

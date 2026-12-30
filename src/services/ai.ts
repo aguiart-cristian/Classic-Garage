@@ -179,10 +179,10 @@ const geminiAdapter: AIProviderAdapter = {
       listModels: true,
     },
     browserNote:
-      'Usa o endpoint oficial generateContent com a chave enviada no cabeçalho x-goog-api-key (nunca na URL). Alguns navegadores/origens podem bloquear chamadas diretas por política CORS.',
+      'Quando você informa uma chave pessoal, o navegador envia sua pergunta diretamente ao serviço escolhido com segurança.',
     privacyNote:
-      'As mensagens e imagens selecionadas são enviadas diretamente ao Google Gemini. Aplicam-se os termos e políticas de privacidade do Google.',
-    keyPlaceholder: 'Cole sua chave Gemini (apenas nesta sessão)',
+      'As mensagens e imagens selecionadas são enviadas ao assistente somente quando você clica em Enviar.',
+    keyPlaceholder: 'Cole sua chave pessoal (apenas nesta sessão)',
   },
 
   async generate(req, fetchImpl = fetch) {
@@ -238,7 +238,7 @@ const geminiAdapter: AIProviderAdapter = {
       if (err instanceof AIProviderError) throw err;
       throw new AIProviderError(
         'network-or-cors',
-        'Falha de rede ou bloqueio de segurança do navegador (CORS) ao conectar ao Google Gemini. Verifique sua conexão.',
+        'Não foi possível conectar ao assistente agora. Verifique sua internet ou tente novamente em instantes.',
       );
     }
 
@@ -310,10 +310,10 @@ const openaiAdapter: AIProviderAdapter = {
       listModels: false,
     },
     browserNote:
-      'Aviso importante: a API oficial da OpenAI pode bloquear chamadas diretas do navegador via CORS (sem backend). Se ocorrer bloqueio de CORS, use um provedor compatível ou execute apenas os recursos locais.',
+      'Alguns navegadores podem restringir o uso direto de chave pessoal para este provedor. Nesse caso, utilize o assistente padrão do Classic Garage.',
     privacyNote:
-      'As mensagens e imagens selecionadas são enviadas diretamente à OpenAI. Aplicam-se os termos e políticas de privacidade da OpenAI.',
-    keyPlaceholder: 'Cole sua chave OpenAI sk-... (apenas nesta sessão)',
+      'As mensagens e imagens selecionadas são enviadas ao provedor escolhido somente quando você clica em Enviar.',
+    keyPlaceholder: 'Cole sua chave pessoal (apenas nesta sessão)',
   },
 
   async generate(req, fetchImpl = fetch) {
@@ -365,7 +365,7 @@ const openaiAdapter: AIProviderAdapter = {
       if (err instanceof AIProviderError) throw err;
       throw new AIProviderError(
         'network-or-cors',
-        'Falha de rede ou bloqueio de CORS ao conectar à OpenAI. Chamadas diretas do navegador podem ser bloqueadas pela política da OpenAI.',
+        'Não foi possível conectar ao provedor selecionado agora. Tente novamente ou use o assistente padrão.',
       );
     }
 
@@ -450,7 +450,89 @@ export async function sendAIRequest(
     }
     throw new AIProviderError(
       'network-or-cors',
-      redactApiKey((err as Error)?.message || 'Erro inesperado ao consultar o provedor de IA.', payload.apiKey),
+      redactApiKey((err as Error)?.message || 'Erro inesperado ao consultar o assistente.', payload.apiKey),
     );
   }
+}
+
+/**
+ * Sends an AI Assistant message through the protected Classic Garage backend proxy (/api/ai-assistant),
+ * so users never need to configure or expose an API key in the browser.
+ */
+export async function sendAIProxyRequest(
+  payload: Omit<AIRequestPayload, 'apiKey' | 'model'>,
+  opts: { online?: boolean; fetchImpl?: typeof fetch } = {},
+): Promise<AIResponseResult> {
+  const isOnline = opts.online ?? (typeof navigator === 'undefined' ? true : navigator.onLine);
+  if (!isOnline) {
+    throw new AIProviderError(
+      'offline',
+      'Sem conexão com a internet. Os demais recursos do Classic Garage continuam funcionando normalmente offline.',
+    );
+  }
+
+  const doFetch = opts.fetchImpl ?? (typeof fetch !== 'undefined' ? fetch : undefined);
+  if (!doFetch) {
+    throw new AIProviderError(
+      'network-or-cors',
+      'O assistente automático não está disponível neste ambiente no momento.',
+    );
+  }
+
+  let res: Response;
+  try {
+    const requestInit: RequestInit = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: payload.prompt,
+        systemPrompt: payload.systemPrompt,
+        contextText: payload.contextText,
+        history: payload.history,
+        images: (payload.images ?? []).map((img) => ({
+          mimeType: img.mimeType || 'image/jpeg',
+          base64: img.base64,
+        })),
+        temperature: payload.temperature ?? 0.3,
+      }),
+    };
+    res =
+      opts.fetchImpl !== undefined
+        ? await doFetch('/api/ai-assistant', requestInit)
+        : await fetchWithTimeout('/api/ai-assistant', requestInit, payload.timeoutMs ?? 45_000, payload.signal);
+  } catch (err) {
+    if (err instanceof AIProviderError) throw err;
+    throw new AIProviderError(
+      'network-or-cors',
+      'Não foi possível conectar ao assistente agora. Verifique sua conexão e tente novamente.',
+    );
+  }
+
+  const contentType = res.headers?.get?.('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new AIProviderError(
+      'server-error',
+      'O assistente automático não está disponível neste momento. Você pode tentar novamente mais tarde ou usar uma chave pessoal em "Configurações Avançadas".',
+    );
+  }
+
+  const data = (await res.json()) as {
+    ok?: boolean;
+    text?: string;
+    model?: string;
+    reason?: string;
+  };
+
+  if (!res.ok || !data.ok || !data.text) {
+    throw new AIProviderError(
+      res.status === 429 ? 'rate-limit' : 'server-error',
+      data.reason || 'Não foi possível obter uma resposta do assistente agora. Tente novamente em instantes.',
+    );
+  }
+
+  return {
+    text: data.text.trim(),
+    provider: 'gemini',
+    model: data.model || 'Assistente Classic Garage',
+  };
 }

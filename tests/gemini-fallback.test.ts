@@ -7,6 +7,7 @@ import {
 } from '../api/_utils/geminiWithFallback';
 import { resetAllApiRateLimits } from '../api/_utils/requestGuard';
 import analyzeHandler, { resetAnalyzeRateLimit } from '../api/analyze-vehicle';
+import assistantHandler, { resetAssistantRateLimit } from '../api/ai-assistant';
 import carLookupHandler, { resetServerLookupState } from '../api/car-lookup';
 import planHandler, { resetActionPlanRateLimit } from '../api/generate-action-plan';
 
@@ -54,6 +55,7 @@ const nodeEnv = (globalThis as { process?: { env: Record<string, string | undefi
 beforeEach(() => {
   resetAnalyzeRateLimit();
   resetActionPlanRateLimit();
+  resetAssistantRateLimit();
   resetServerLookupState();
   resetAllApiRateLimits();
   resetGeminiModelHealthCache();
@@ -449,6 +451,90 @@ describe('API route payload size limits (413) and per-IP rate limiting (429)', (
     } finally {
       if (nodeEnv && prevKey !== undefined) {
         nodeEnv.GEMINI_API_KEY = prevKey;
+      }
+    }
+  });
+});
+
+describe('POST /api/ai-assistant backend proxy', () => {
+  it('returns clean pt-BR message without jargon when missing key, enforces 413 and 429, and proxies valid calls', async () => {
+    const prevKey = nodeEnv?.GEMINI_API_KEY;
+    if (nodeEnv) delete nodeEnv.GEMINI_API_KEY;
+
+    try {
+      const missingRes = makeMockRes();
+      await assistantHandler(
+        {
+          method: 'POST',
+          body: { prompt: 'Qual o intervalo de revisão do Classic 2013?' },
+          headers: { 'x-real-ip': '203.0.113.50' },
+        },
+        missingRes.res,
+      );
+      expect(missingRes.getResult().statusCode).toBe(200);
+      expect(missingRes.getResult().payload.ok).toBe(false);
+      expect(missingRes.getResult().payload.code).toBe('missing_api_key');
+      expect(String(missingRes.getResult().payload.reason)).not.toContain('GEMINI_API_KEY');
+      expect(String(missingRes.getResult().payload.reason)).toContain('Configurações Avançadas');
+
+      const hugeRes = makeMockRes();
+      await assistantHandler(
+        {
+          method: 'POST',
+          body: { prompt: 'x', contextText: 'a'.repeat(1_600_000) },
+          headers: { 'x-real-ip': '203.0.113.51' },
+        },
+        hugeRes.res,
+      );
+      expect(hugeRes.getResult().statusCode).toBe(413);
+
+      // Rate limit 8/min per IP (1 already used above on 203.0.113.50)
+      for (let i = 0; i < 7; i++) {
+        const r = makeMockRes();
+        await assistantHandler(
+          {
+            method: 'POST',
+            body: { prompt: `Pergunta ${i}` },
+            headers: { 'x-real-ip': '203.0.113.50' },
+          },
+          r.res,
+        );
+        expect(r.getResult().statusCode).toBe(200);
+      }
+      const blocked = makeMockRes();
+      await assistantHandler(
+        {
+          method: 'POST',
+          body: { prompt: 'Pergunta bloqueada' },
+          headers: { 'x-real-ip': '203.0.113.50' },
+        },
+        blocked.res,
+      );
+      expect(blocked.getResult().statusCode).toBe(429);
+
+      // Valid proxied call with key set
+      if (nodeEnv) nodeEnv.GEMINI_API_KEY = 'fake-proxy-key';
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        jsonResponse({
+          candidates: [{ content: { parts: [{ text: 'Verifique o manual do proprietário.' }] } }],
+        }),
+      );
+      const okRes = makeMockRes();
+      await assistantHandler(
+        {
+          method: 'POST',
+          body: { prompt: 'Como checar o nível do líquido de arrefecimento?' },
+          headers: { 'x-real-ip': '203.0.113.52' },
+        },
+        okRes.res,
+      );
+      expect(okRes.getResult().statusCode).toBe(200);
+      expect(okRes.getResult().payload.ok).toBe(true);
+      expect(okRes.getResult().payload.text).toBe('Verifique o manual do proprietário.');
+    } finally {
+      if (nodeEnv) {
+        if (prevKey === undefined) delete nodeEnv.GEMINI_API_KEY;
+        else nodeEnv.GEMINI_API_KEY = prevKey;
       }
     }
   });

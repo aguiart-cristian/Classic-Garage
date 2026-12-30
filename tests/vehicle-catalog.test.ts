@@ -129,7 +129,9 @@ describe('Normalização, parse de IA e cache de ficha técnica', () => {
       );
       expect(r1.getResult().statusCode).toBe(200);
       expect(r1.getResult().payload.fallbackManual).toBe(true);
-      expect(String(r1.getResult().payload.reason)).toContain('GEMINI_API_KEY');
+      expect(r1.getResult().payload.code).toBe('missing_api_key');
+      expect(String(r1.getResult().payload.reason)).not.toContain('GEMINI_API_KEY');
+      expect(String(r1.getResult().payload.reason)).not.toContain('Vercel');
 
       // Segunda chamada continua indo ao fluxo normal (não devolve cached: true para erro)
       const r2 = makeRes();

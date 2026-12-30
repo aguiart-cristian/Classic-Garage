@@ -6,8 +6,10 @@ import { DB_NAME, DB_VERSION, closeDB, getByVehicle, getOne, openDB } from '../s
 import {
   completeActionItem,
   createActionFromReportItem,
+  createActionsFromReportItems,
   createVehicle,
   getActionPlanConfig,
+  inferExpenseCategoryFromAction,
   newActionItem,
   promoteAllRecommendationsToActions,
   promoteRecommendationToAction,
@@ -32,7 +34,10 @@ import {
   parseAndValidateAnalysisJson,
   sortActionItems,
 } from '../src/lib/workflow';
+import { formatDate, toLocalISODate, todayISO } from '../src/lib/utils';
 import type {
+  Expense,
+  MaintenanceRecord,
   ActionItem,
   AnalysisSession,
   InspectionCategory,
@@ -295,6 +300,20 @@ Espero ter ajudado!
     const resolvedInsp = await getOne<InspectionItem>('inspectionItems', brakeItem.id);
     expect(resolvedInsp?.status).toBe('concluido');
 
+    // Verify seamless closing loop also created MaintenanceRecord and categorized paid Expense
+    const maintRecords = await getByVehicle<MaintenanceRecord>('maintenance', v.id);
+    expect(maintRecords.length).toBe(1);
+    expect(maintRecords[0].description).toBe(p1.action.title);
+    expect(maintRecords[0].totalCost).toBe(44500);
+    expect(maintRecords[0].provider).toBe('Oficina Central');
+
+    const expenses = await getByVehicle<Expense>('expenses', v.id);
+    expect(expenses.length).toBe(1);
+    expect(expenses[0].amount).toBe(44500);
+    expect(expenses[0].paymentStatus).toBe('pago');
+    expect(expenses[0].maintenanceId).toBe(maintRecords[0].id);
+    expect(expenses[0].category).toBe(inferExpenseCategoryFromAction(p1.action));
+
     // Resolved item immediately disappears from Report's critical/attention lists
     const triageAfter = buildTriageSummary(cats, await getByVehicle<InspectionItem>('inspectionItems', v.id));
     expect(triageAfter.critical.some((x) => x.item.id === brakeItem.id)).toBe(false);
@@ -335,7 +354,9 @@ Espero ter ajudado!
       );
       expect(statusCode).toBe(200);
       expect(payload.ok).toBe(false);
-      expect(String(payload.reason)).toContain('GEMINI_API_KEY');
+      expect(payload.code).toBe('missing_api_key');
+      expect(String(payload.reason)).not.toContain('GEMINI_API_KEY');
+      expect(String(payload.reason)).not.toContain('Vercel');
     } finally {
       if (prevKey !== undefined && env) env.GEMINI_API_KEY = prevKey;
     }
@@ -489,9 +510,85 @@ Espero ter ajudado!
       );
       expect(statusCode).toBe(200);
       expect(payload.ok).toBe(false);
-      expect(String(payload.reason)).toContain('GEMINI_API_KEY');
+      expect(payload.code).toBe('missing_api_key');
+      expect(String(payload.reason)).not.toContain('GEMINI_API_KEY');
+      expect(String(payload.reason)).not.toContain('Vercel');
     } finally {
       if (prevKey !== undefined && env) env.GEMINI_API_KEY = prevKey;
     }
+  });
+
+  it('locks inspection dates strictly to America/Sao_Paulo (BRT) across the 21:00+ UTC boundary', () => {
+    // 2026-12-31T00:30:00Z = 2026-12-30 21:30 BRT (must NOT shift to Dec 31!)
+    const nineThirtyPMBRT = new Date('2026-12-31T00:30:00.000Z');
+    expect(toLocalISODate(nineThirtyPMBRT)).toBe('2026-12-30');
+    expect(todayISO(nineThirtyPMBRT)).toBe('2026-12-30');
+    expect(formatDate(nineThirtyPMBRT.toISOString())).toBe('30/12/2026');
+
+    // 2026-12-31T02:59:59Z = 2026-12-30 23:59:59 BRT
+    const justBeforeMidnightBRT = new Date('2026-12-31T02:59:59.000Z');
+    expect(toLocalISODate(justBeforeMidnightBRT)).toBe('2026-12-30');
+    expect(formatDate(justBeforeMidnightBRT.toISOString())).toBe('30/12/2026');
+
+    // 2026-12-31T03:00:00Z = 2026-12-31 00:00:00 BRT
+    const exactMidnightBRT = new Date('2026-12-31T03:00:00.000Z');
+    expect(toLocalISODate(exactMidnightBRT)).toBe('2026-12-31');
+    expect(formatDate(exactMidnightBRT.toISOString())).toBe('31/12/2026');
+
+    // Calendar-only YYYY-MM-DD strings never shift
+    expect(toLocalISODate('2026-12-30')).toBe('2026-12-30');
+    expect(formatDate('2026-12-30')).toBe('30/12/2026');
+  });
+
+  it('batch-promotes critical report items without duplicates and sanitizes linked defects on close', async () => {
+    const v = await createVehicle({ make: 'Chevrolet', model: 'Classic', version: 'LS', year: 2013 });
+    const cats = await getByVehicle<InspectionCategory>('inspectionCategories', v.id);
+    const items = await getByVehicle<InspectionItem>('inspectionItems', v.id);
+    const bodyCat = cats.find((c) => c.key === 'carroceria')!;
+    const doorAlign = items.find((i) => i.categoryId === bodyCat.id && i.name === 'Alinhamento das portas')!;
+    const hood = items.find((i) => i.categoryId === bodyCat.id && i.name === 'Capô')!;
+
+    await saveInspectionItem({
+      ...doorAlign,
+      status: 'reparo',
+      priority: 'critica',
+      diagnostics: ['porta caída com folga no batente', 'desalinhamento em relação ao para-lama'],
+    });
+    await saveInspectionItem({
+      ...hood,
+      status: 'reparo',
+      priority: 'critica',
+      diagnostics: ['desalinhado nas laterais'],
+    });
+
+    const refreshed = await getByVehicle<InspectionItem>('inspectionItems', v.id);
+    const triage = buildTriageSummary(cats, refreshed);
+    expect(triage.critical.length).toBeGreaterThanOrEqual(2);
+
+    // First batch creates 2 actions
+    const batch1 = await createActionsFromReportItems(v.id, triage.critical);
+    expect(batch1.created.length).toBe(triage.critical.length);
+    expect(batch1.skippedCount).toBe(0);
+
+    // Repeating batch skips all already promoted items
+    const batch2 = await createActionsFromReportItems(v.id, triage.critical);
+    expect(batch2.created.length).toBe(0);
+    expect(batch2.skippedCount).toBe(triage.critical.length);
+
+    // Completing doorAlign task purges defect flags via sanitizeDiagnostics and logs finance/maintenance
+    const doorAction = batch1.created.find((a) => a.linkedInspectionItemIds.includes(doorAlign.id))!;
+    const closed = await completeActionItem(doorAction.id, {
+      completedMileageKm: 120000,
+      finalPaidCents: 35000,
+      expenseCategory: 'reparos',
+      workshopName: 'Funilaria Silva',
+    });
+    expect(closed.expenseRecord?.category).toBe('reparos');
+    expect(closed.expenseRecord?.amount).toBe(35000);
+    expect(closed.maintenanceRecord.totalCost).toBe(35000);
+
+    const updatedDoor = await getOne<InspectionItem>('inspectionItems', doorAlign.id);
+    expect(updatedDoor?.status).toBe('concluido');
+    expect(updatedDoor?.diagnostics).toEqual(['vãos uniformes']);
   });
 });

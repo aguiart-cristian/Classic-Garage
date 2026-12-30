@@ -185,9 +185,7 @@ export async function lookupCarSpec(
         source: 'manual',
         httpStatus: res.status,
         reason:
-          res.status === 404
-            ? 'A rota /api/car-lookup retornou HTTP 404 (não disponível no servidor estático local; funciona no deploy da Vercel ou com "vercel dev"). Preencha os dados manualmente.'
-            : `A rota /api/car-lookup respondeu HTTP ${res.status} fora do formato JSON esperado. Preencha os dados manualmente.`,
+          'A busca automática está indisponível neste momento. Preencha os dados do veículo manualmente.',
       };
     }
 
@@ -200,9 +198,8 @@ export async function lookupCarSpec(
 
     if (!res.ok || body.fallbackManual || !body.brand || !body.model || !body.equipment) {
       const status = body.httpStatus ?? (!res.ok ? res.status : undefined);
-      const defaultReason = status
-        ? `A pesquisa automática retornou HTTP ${status}. Preencha os dados manualmente.`
-        : 'Não foi possível completar a pesquisa automática agora. Preencha os dados manualmente.';
+      const defaultReason =
+        'Não foi possível completar a pesquisa automática agora. Preencha os dados manualmente.';
       return {
         fallbackManual: true,
         source: 'manual',

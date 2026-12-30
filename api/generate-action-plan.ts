@@ -186,8 +186,9 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
   if (!apiKey) {
     res.status(200).json({
       ok: false,
+      code: 'missing_api_key',
       reason:
-        'Variável GEMINI_API_KEY não configurada no servidor da Vercel. Use o Modo Manual (copiar prompt e colar JSON) logo abaixo.',
+        'A geração automática ainda não está ativada neste ambiente. Use o Modo Manual logo abaixo para montar seu cronograma.',
     });
     return;
   }

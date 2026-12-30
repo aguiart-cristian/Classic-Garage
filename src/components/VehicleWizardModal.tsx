@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { INSPECTION_CATALOG, TOTAL_CATALOG_ITEMS } from '../data/inspectionCatalog';
-import { createVehicleFromProfile, deleteVehicle, updateVehicleProfile } from '../db/repo';
+import { createVehicleFromProfile, updateVehicleProfile } from '../db/repo';
 import {
   DEFAULT_MANUAL_EQUIPMENT,
   VEHICLE_EQUIPMENT_OPTIONS,
@@ -20,7 +20,7 @@ import type {
   VehicleTransmissionType,
 } from '../types';
 import { Icon } from './Icon';
-import { Alert, Badge, Button, Card, ConfirmDialog, Field, Modal, Select, TextInput } from './ui';
+import { Alert, Badge, Button, Card, Field, Modal, Select, TextInput } from './ui';
 
 export interface VehicleWizardResult {
   vehicle: Vehicle;
@@ -34,9 +34,9 @@ export interface VehicleWizardModalProps {
   open: boolean;
   mode: 'create' | 'edit';
   initialVehicle?: Vehicle;
+  navigateOnCreate?: boolean;
   onClose: () => void;
   onSaved?: (result: VehicleWizardResult) => void;
-  onDeleted?: (info: { deletedTitle: string; remainingCount: number }) => void;
 }
 
 interface DraftProfileState {
@@ -211,18 +211,18 @@ interface WizardControllerProps {
   mode: 'create' | 'edit';
   initialVehicle?: Vehicle;
   isOnboarding?: boolean;
+  navigateOnCreate?: boolean;
   onClose?: () => void;
   onSaved?: (result: VehicleWizardResult) => void;
-  onDeleted?: (info: { deletedTitle: string; remainingCount: number }) => void;
 }
 
 function useVehicleWizard({
   resetKey,
   mode,
   initialVehicle,
+  navigateOnCreate = true,
   onClose,
   onSaved,
-  onDeleted,
 }: WizardControllerProps) {
   const equipmentRecords = useCollection<VehicleEquipmentRecord>(
     'vehicleEquipment',
@@ -240,16 +240,12 @@ function useVehicleWizard({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     setError(null);
     setLookupNotice(null);
     setSearching(false);
     setSaving(false);
-    setDeleteOpen(false);
-    setDeleting(false);
     if (mode === 'edit' && initialVehicle) {
       setStep('confirm');
       setLookupSource('manual');
@@ -448,30 +444,14 @@ function useVehicleWizard({
           itemCount: previewItemCount,
         });
         onClose?.();
-        navigate('/inspecao');
+        if (navigateOnCreate) {
+          navigate('/inspecao');
+        }
       }
     } catch (err) {
       setError((err as Error).message || 'Não foi possível salvar a ficha do veículo.');
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function handleConfirmDelete() {
-    if (!initialVehicle) return;
-    setDeleting(true);
-    setError(null);
-    try {
-      const deletedTitle = formatVehicleTitle(initialVehicle);
-      const res = await deleteVehicle(initialVehicle.id);
-      setDeleteOpen(false);
-      onDeleted?.({ deletedTitle, remainingCount: res.remainingCount });
-      onClose?.();
-    } catch (err) {
-      setError((err as Error).message || 'Não foi possível excluir o veículo.');
-      setDeleteOpen(false);
-    } finally {
-      setDeleting(false);
     }
   }
 
@@ -490,9 +470,6 @@ function useVehicleWizard({
     saving,
     error,
     setError,
-    deleteOpen,
-    setDeleteOpen,
-    deleting,
     previewItemCount,
     selectedEquipmentCount,
     canLookupFromStep2,
@@ -501,7 +478,6 @@ function useVehicleWizard({
     handleLookupFromStep2,
     handleOpenManual,
     handleConfirmSave,
-    handleConfirmDelete,
   };
 }
 
@@ -788,17 +764,17 @@ export function VehicleWizardModal({
   open,
   mode,
   initialVehicle,
+  navigateOnCreate = true,
   onClose,
   onSaved,
-  onDeleted,
 }: VehicleWizardModalProps) {
   const w = useVehicleWizard({
     resetKey: open ? `open-${mode}-${initialVehicle?.id ?? 'new'}` : 'closed',
     mode,
     initialVehicle,
+    navigateOnCreate,
     onClose,
     onSaved,
-    onDeleted,
   });
 
   const modalTitle =
@@ -813,100 +789,75 @@ export function VehicleWizardModal({
       ? 'Digite o modelo para buscar a ficha provável ou preencha manualmente.'
       : 'Confira o que o seu exemplar realmente tem. O checklist de inspeção se adapta automaticamente.';
 
-  const vehicleTitle = initialVehicle ? formatVehicleTitle(initialVehicle) : 'este veículo';
-
   return (
-    <>
-      <Modal
-        open={open}
-        onClose={onClose}
-        title={modalTitle}
-        subtitle={modalSubtitle}
-        size={w.step === 'search' ? 'md' : 'lg'}
-        footer={
-          w.step === 'search' ? (
-            <>
-              <Button variant="secondary" onClick={onClose} disabled={w.searching}>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={modalTitle}
+      subtitle={modalSubtitle}
+      size={w.step === 'search' ? 'md' : 'lg'}
+      footer={
+        w.step === 'search' ? (
+          <>
+            <Button variant="secondary" onClick={onClose} disabled={w.searching}>
+              Cancelar
+            </Button>
+            <Button variant="secondary" icon="edit" onClick={w.handleOpenManual} disabled={w.searching}>
+              Preencher manualmente
+            </Button>
+            <Button
+              variant="primary"
+              icon="search"
+              loading={w.searching}
+              onClick={() => void w.handleSearchFromStep1()}
+            >
+              {w.searching ? 'Pesquisando ficha…' : 'Pesquisar ficha técnica'}
+            </Button>
+          </>
+        ) : (
+          <div class="wizard-footer-row">
+            <div class="wizard-footer-left">
+              {mode === 'create' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="left"
+                  onClick={() => {
+                    w.setError(null);
+                    w.setStep('search');
+                  }}
+                  disabled={w.saving || w.searching}
+                >
+                  Voltar à busca
+                </Button>
+              )}
+            </div>
+            <div class="wizard-footer-right">
+              <Button variant="secondary" onClick={onClose} disabled={w.saving || w.searching}>
                 Cancelar
-              </Button>
-              <Button variant="secondary" icon="edit" onClick={w.handleOpenManual} disabled={w.searching}>
-                Preencher manualmente
               </Button>
               <Button
                 variant="primary"
-                icon="search"
-                loading={w.searching}
-                onClick={() => void w.handleSearchFromStep1()}
+                icon="checkCircle"
+                loading={w.saving}
+                disabled={w.searching}
+                onClick={() => void w.handleConfirmSave()}
               >
-                {w.searching ? 'Pesquisando ficha…' : 'Pesquisar ficha técnica'}
+                {w.saving
+                  ? 'Salvando…'
+                  : mode === 'edit'
+                    ? 'Salvar e atualizar checklist'
+                    : navigateOnCreate
+                      ? 'Confirmar e abrir inspeção'
+                      : 'Salvar veículo'}
               </Button>
-            </>
-          ) : (
-            <div class="wizard-footer-row">
-              <div class="wizard-footer-left">
-                {mode === 'create' ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon="left"
-                    onClick={() => {
-                      w.setError(null);
-                      w.setStep('search');
-                    }}
-                    disabled={w.saving || w.searching}
-                  >
-                    Voltar à busca
-                  </Button>
-                ) : (
-                  initialVehicle && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon="trash"
-                      class="btn-danger-ghost"
-                      onClick={() => w.setDeleteOpen(true)}
-                      disabled={w.saving || w.searching}
-                    >
-                      Excluir carro
-                    </Button>
-                  )
-                )}
-              </div>
-              <div class="wizard-footer-right">
-                <Button variant="secondary" onClick={onClose} disabled={w.saving || w.searching}>
-                  Cancelar
-                </Button>
-                <Button
-                  variant="primary"
-                  icon="checkCircle"
-                  loading={w.saving}
-                  disabled={w.searching}
-                  onClick={() => void w.handleConfirmSave()}
-                >
-                  {w.saving
-                    ? 'Salvando…'
-                    : mode === 'edit'
-                      ? 'Salvar e atualizar checklist'
-                      : 'Confirmar e abrir inspeção'}
-                </Button>
-              </div>
             </div>
-          )
-        }
-      >
-        <WizardStepBody w={w} mode={mode} />
-      </Modal>
-
-      <ConfirmDialog
-        open={w.deleteOpen}
-        title={`Excluir "${vehicleTitle}"?`}
-        message={`Todo o histórico de inspeção, manutenções, projeto, despesas e mídias de "${vehicleTitle}" será apagado permanentemente deste dispositivo. Esta ação não pode ser desfeita.`}
-        confirmLabel="Excluir permanentemente"
-        loading={w.deleting}
-        onCancel={() => w.setDeleteOpen(false)}
-        onConfirm={() => void w.handleConfirmDelete()}
-      />
-    </>
+          </div>
+        )
+      }
+    >
+      <WizardStepBody w={w} mode={mode} />
+    </Modal>
   );
 }
 

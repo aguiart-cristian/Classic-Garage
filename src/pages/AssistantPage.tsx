@@ -44,6 +44,7 @@ import { formatDate, uid } from '../lib/utils';
 import {
   getAIProvider,
   listAIProviders,
+  sendAIProxyRequest,
   sendAIRequest,
   type AIImageAttachment,
 } from '../services/ai';
@@ -106,7 +107,8 @@ export function AssistantPage() {
   const providers = useMemo(() => listAIProviders(), []);
   const activeAdapter = getAIProvider(settings.ai.provider);
   const hasKey = Boolean(settings.ai.apiKey && settings.ai.apiKey.trim().length > 0);
-  const aiReady = online && Boolean(activeAdapter) && hasKey;
+  const usingCustomKey = Boolean(activeAdapter && hasKey);
+  const aiReady = online;
 
   // Histórico EXCLUSIVAMENTE em memória (sessão atual)
   const [messages, setMessages] = useState<SessionMessage[]>([]);
@@ -114,13 +116,13 @@ export function AssistantPage() {
   const [sending, setSending] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Configuração da chave em memória + modelos
+  // Configuração avançada opcional da chave pessoal em memória (sempre recolhida por padrão)
   const [keyInput, setKeyInput] = useState(settings.ai.apiKey || '');
   const [modelInput, setModelInput] = useState(settings.ai.model || activeAdapter?.info.defaultModel || '');
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [configMsg, setConfigMsg] = useState<{ tone: 'info' | 'warning' | 'success' | 'danger'; text: string } | null>(null);
-  const [showSettings, setShowSettings] = useState(!hasKey || !activeAdapter);
+  const [showSettings, setShowSettings] = useState(false);
 
   // Escopo controlado de contexto
   const [scope, setScope] = useState<AIContextScope>(DEFAULT_AI_CONTEXT_SCOPE);
@@ -458,21 +460,34 @@ export function AssistantPage() {
         .slice(-6)
         .map((m) => ({ role: m.role, content: m.content }));
 
-      const res = await sendAIRequest(
-        settings.ai.provider,
-        {
-          apiKey: settings.ai.apiKey,
-          model: modelInput.trim() || activeAdapter?.info.defaultModel || '',
-          systemPrompt: CLASSIC_GARAGE_SYSTEM_PROMPT,
-          contextText: builtContext.text,
-          history: historyTurns,
-          prompt,
-          images: attachments,
-          temperature: settings.ai.temperature,
-          signal: controller.signal,
-        },
-        { online },
-      );
+      const res = usingCustomKey
+        ? await sendAIRequest(
+            settings.ai.provider,
+            {
+              apiKey: settings.ai.apiKey,
+              model: modelInput.trim() || activeAdapter?.info.defaultModel || '',
+              systemPrompt: CLASSIC_GARAGE_SYSTEM_PROMPT,
+              contextText: builtContext.text,
+              history: historyTurns,
+              prompt,
+              images: attachments,
+              temperature: settings.ai.temperature,
+              signal: controller.signal,
+            },
+            { online },
+          )
+        : await sendAIProxyRequest(
+            {
+              systemPrompt: CLASSIC_GARAGE_SYSTEM_PROMPT,
+              contextText: builtContext.text,
+              history: historyTurns,
+              prompt,
+              images: attachments,
+              temperature: settings.ai.temperature,
+              signal: controller.signal,
+            },
+            { online },
+          );
 
       const { cleanText, suggestions } = parseAISuggestions(res.text);
       setMessages((prev) => [
@@ -482,8 +497,8 @@ export function AssistantPage() {
           role: 'assistant',
           content: cleanText,
           at: new Date().toISOString(),
-          provider: activeAdapter?.info.name ?? res.provider,
-          model: res.model,
+          provider: usingCustomKey ? activeAdapter?.info.name ?? 'Assistente' : 'Assistente Classic Garage',
+          model: usingCustomKey ? res.model : undefined,
           includedSections: builtContext.includedSections,
           missingInfo: builtContext.missingInfo,
           suggestions,
@@ -604,14 +619,6 @@ export function AssistantPage() {
         icon="ai"
         actions={
           <div class="row-wrap">
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="gear"
-              onClick={() => setShowSettings((v) => !v)}
-            >
-              {showSettings ? 'Ocultar ajustes IA' : 'Provedor e chave'}
-            </Button>
             {messages.length > 0 && (
               <Button variant="ghost" size="sm" icon="trash" onClick={handleClearChat}>
                 Limpar conversa
@@ -621,127 +628,125 @@ export function AssistantPage() {
         }
       />
 
-      {/* Alertas claros de disponibilidade */}
+      {/* Alerta claro apenas quando offline */}
       {!online && (
         <Alert tone="warning" title="Sem conexão com a internet">
-          Os recursos de IA estão indisponíveis offline. Todo o restante do Classic Garage continua funcionando normalmente com seus dados locais.
-        </Alert>
-      )}
-      {online && (!activeAdapter || !hasKey) && (
-        <Alert tone="info" title="Assistente IA opcional não configurado">
-          Para conversar com o assistente, selecione um provedor e informe sua chave de API na seção abaixo. A chave permanece <strong>apenas na memória desta sessão</strong> — nunca é salva no banco local, localStorage, sessionStorage ou backups.
+          O assistente automático precisa de internet para responder. Todo o restante do Classic Garage continua funcionando normalmente offline.
         </Alert>
       )}
 
-      {/* Configuração de provedor e chave (memory-only) */}
-      {showSettings && (
-        <Card
-          title="Provedor e segurança da chave de API"
-          subtitle="A chave de API é mantida exclusivamente na memória desta aba e é apagada ao fechar a sessão."
-          icon="key"
-          actions={
-            hasKey ? (
-              <Badge tone="success">Chave em memória ativa</Badge>
-            ) : (
-              <Badge tone="muted">Sem chave</Badge>
-            )
-          }
+      {/* Acordeão recolhido por padrão para Configurações Avançadas (chave pessoal opcional) */}
+      <Card padded={false} class="ai-advanced-card">
+        <button
+          type="button"
+          class="triage-group-toggle"
+          aria-expanded={showSettings}
+          onClick={() => setShowSettings((v) => !v)}
         >
-          <div class="form-grid">
-            <Field label="Provedor de IA">
-              <Select<AIProviderId>
-                value={settings.ai.provider}
-                onChange={handleSelectProvider}
-                options={[
-                  { value: 'nenhum', label: 'Nenhum (desativado)' },
-                  ...providers.map((p) => ({ value: p.id, label: p.name })),
-                ]}
-              />
-            </Field>
+          <div class="triage-group-title-wrap">
+            <Icon name="gear" size={16} class="muted" />
+            <strong style={{ fontSize: '13.5px' }}>Configurações Avançadas</strong>
+            {usingCustomKey ? (
+              <Badge tone="success">Chave pessoal ativa</Badge>
+            ) : (
+              <Badge tone="muted">Opcional</Badge>
+            )}
+          </div>
+          <span class="triage-group-hint">
+            {showSettings ? 'Ocultar' : 'Usar chave própria'}
+            <Icon name={showSettings ? 'up' : 'down'} size={15} class="muted" />
+          </span>
+        </button>
 
-            <Field label="Modelo">
-              <TextInput
-                value={modelInput}
-                onInput={setModelInput}
-                list="ai-models-list"
-                placeholder={activeAdapter?.info.defaultModel || 'Nome do modelo'}
-              />
-              {availableModels.length > 0 && (
-                <datalist id="ai-models-list">
-                  {availableModels.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-              )}
-            </Field>
-
-            <Field
-              label="Chave de API (somente memória da sessão)"
-              hint="Não existe opção para salvar ou lembrar a chave em disco."
-              full
-            >
-              <div class="ai-key-row">
-                <TextInput
-                  type="password"
-                  autocomplete="off"
-                  value={keyInput}
-                  onInput={setKeyInput}
-                  placeholder={activeAdapter?.info.keyPlaceholder || 'Selecione um provedor primeiro'}
-                  disabled={!activeAdapter}
+        {showSettings && (
+          <div class="ai-advanced-body">
+            <p class="muted" style={{ fontSize: '12.5px', marginBottom: '12px' }}>
+              Por padrão, o Classic Garage usa o serviço protegido do próprio aplicativo. Só preencha abaixo se preferir informar sua própria chave pessoal — ela fica apenas na memória desta sessão e nunca é salva em disco ou backups.
+            </p>
+            <div class="form-grid">
+              <Field label="Serviço de IA">
+                <Select<AIProviderId>
+                  value={settings.ai.provider}
+                  onChange={handleSelectProvider}
+                  options={[
+                    { value: 'nenhum', label: 'Usar assistente padrão do app' },
+                    ...providers.map((p) => ({ value: p.id, label: p.name })),
+                  ]}
                 />
-                <Button variant="primary" size="sm" onClick={handleSaveMemoryKey} disabled={!activeAdapter}>
-                  Usar nesta sessão
-                </Button>
-                {hasKey && (
-                  <Button variant="danger" size="sm" onClick={handleClearKey}>
-                    Remover chave
-                  </Button>
+              </Field>
+
+              <Field label="Modelo (opcional)">
+                <TextInput
+                  value={modelInput}
+                  onInput={setModelInput}
+                  list="ai-models-list"
+                  placeholder={activeAdapter?.info.defaultModel || 'Padrão do serviço'}
+                />
+                {availableModels.length > 0 && (
+                  <datalist id="ai-models-list">
+                    {availableModels.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
                 )}
-              </div>
-            </Field>
-          </div>
+              </Field>
 
-          <div class="row-wrap mt-sm">
+              <Field
+                label="Chave de acesso pessoal (somente nesta sessão)"
+                hint="Não fica gravada no navegador nem em backups."
+                full
+              >
+                <div class="ai-key-row">
+                  <TextInput
+                    type="password"
+                    autocomplete="off"
+                    value={keyInput}
+                    onInput={setKeyInput}
+                    placeholder={activeAdapter?.info.keyPlaceholder || 'Selecione um serviço acima primeiro'}
+                    disabled={!activeAdapter}
+                  />
+                  <Button variant="primary" size="sm" onClick={handleSaveMemoryKey} disabled={!activeAdapter}>
+                    Usar nesta sessão
+                  </Button>
+                  {hasKey && (
+                    <Button variant="danger" size="sm" onClick={handleClearKey}>
+                      Remover chave
+                    </Button>
+                  )}
+                </div>
+              </Field>
+            </div>
+
+            <div class="row-wrap mt-sm">
+              {activeAdapter && (
+                <Button variant="secondary" size="sm" onClick={handleSaveModel}>
+                  Aplicar modelo
+                </Button>
+              )}
+              {activeAdapter?.info.capabilities.listModels && hasKey && (
+                <Button variant="ghost" size="sm" icon="refresh" loading={loadingModels} onClick={handleListModels}>
+                  Listar modelos disponíveis
+                </Button>
+              )}
+            </div>
+
+            {configMsg && (
+              <Alert tone={configMsg.tone} class="mt-sm">
+                {configMsg.text}
+              </Alert>
+            )}
+
             {activeAdapter && (
-              <Button variant="secondary" size="sm" onClick={handleSaveModel}>
-                Aplicar modelo
-              </Button>
-            )}
-            {activeAdapter?.info.capabilities.listModels && hasKey && (
-              <Button variant="ghost" size="sm" icon="refresh" loading={loadingModels} onClick={handleListModels}>
-                Listar modelos do provedor
-              </Button>
-            )}
-            {activeAdapter && (
-              <>
-                <Badge tone="neutral">Texto: sim</Badge>
-                <Badge tone="neutral">Imagens: {activeAdapter.info.capabilities.images ? 'sim' : 'não'}</Badge>
-                <Badge tone="warning">
-                  Vídeo direto: {activeAdapter.info.capabilities.video ? 'sim' : 'extração local de quadros'}
-                </Badge>
-              </>
+              <Alert tone="warning" title="Privacidade e uso responsável" class="mt-sm">
+                <div class="stack-sm">
+                  <span>{activeAdapter.info.privacyNote}</span>
+                  <span>{activeAdapter.info.browserNote}</span>
+                </div>
+              </Alert>
             )}
           </div>
-
-          {configMsg && (
-            <Alert tone={configMsg.tone} class="mt-sm">
-              {configMsg.text}
-            </Alert>
-          )}
-
-          {activeAdapter && (
-            <Alert tone="warning" title="Privacidade, CORS e limites do navegador" class="mt-sm">
-              <div class="stack-sm">
-                <span>{activeAdapter.info.privacyNote}</span>
-                <span>{activeAdapter.info.browserNote}</span>
-                <span>
-                  A memória do navegador reduz persistência acidental, mas não oferece proteção absoluta contra extensões maliciosas ou inspeção local no dispositivo.
-                </span>
-              </div>
-            </Alert>
-          )}
-        </Card>
-      )}
+        )}
+      </Card>
 
       <div class="ai-layout">
         {/* Coluna lateral: Escopo controlado do contexto */}
@@ -803,7 +808,9 @@ export function AssistantPage() {
             <div class="row-wrap">
               <strong>Conversa desta sessão</strong>
               <Badge tone="muted">Somente em memória</Badge>
-              {activeAdapter && <Badge tone="accent">{activeAdapter.info.name}</Badge>}
+              <Badge tone="accent">
+                {usingCustomKey ? activeAdapter?.info.name : 'Assistente Classic Garage'}
+              </Badge>
             </div>
             <small class="muted">
               A IA não altera seus registros automaticamente e não faz diagnóstico mecânico por fotos.
@@ -844,7 +851,9 @@ export function AssistantPage() {
                           ? 'Você'
                           : m.role === 'error'
                             ? 'Erro na consulta'
-                            : `${m.provider || 'Assistente'} (${m.model || ''})`}
+                            : m.model
+                              ? `${m.provider || 'Assistente'} (${m.model})`
+                              : m.provider || 'Assistente Classic Garage'}
                       </strong>
                       {m.imageLabels && m.imageLabels.length > 0 && (
                         <Badge tone="info">{m.imageLabels.length} imagem(ns)</Badge>

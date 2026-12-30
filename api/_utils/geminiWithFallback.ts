@@ -51,6 +51,12 @@ export interface GeminiJsonRequest {
   sleepImpl?: (ms: number) => Promise<void>;
 }
 
+export interface GeminiTextRequest extends GeminiJsonRequest {
+  contextText?: string;
+  history?: { role: 'user' | 'assistant'; content: string }[];
+  images?: { mimeType: string; base64: string }[];
+}
+
 export type GeminiFallbackResult =
   | {
       ok: true;
@@ -166,8 +172,9 @@ async function runSingleGeminiAttempt(params: {
  *    preserving the exact same systemInstruction, prompt, and JSON responseMimeType.
  * 3. Clean pt-BR error messaging instructing the user to use "Modo Manual" if all attempts fail.
  */
-export async function callGeminiJsonWithFallback(
+async function executeGeminiWithFallback(
   req: GeminiJsonRequest,
+  requestBody: Record<string, unknown>,
 ): Promise<GeminiFallbackResult> {
   const fetchImpl = req.fetchImpl ?? fetch;
   const sleep = req.sleepImpl ?? defaultSleep;
@@ -178,14 +185,7 @@ export async function callGeminiJsonWithFallback(
   const totalBudgetMs = Math.min(req.totalBudgetMs ?? 9_200, 9_500);
   const perAttemptCapMs = req.perAttemptTimeoutMs ?? 4_200;
 
-  const requestBody: Record<string, unknown> = {
-    contents: [{ role: 'user', parts: [{ text: req.prompt }] }],
-    generationConfig: {
-      temperature: req.temperature ?? 0.25,
-      responseMimeType: 'application/json',
-    },
-  };
-  if (req.systemInstruction?.trim()) {
+  if (req.systemInstruction?.trim() && !requestBody.systemInstruction) {
     requestBody.systemInstruction = { parts: [{ text: req.systemInstruction.trim() }] };
   }
   const bodyString = JSON.stringify(requestBody);
@@ -265,11 +265,10 @@ export async function callGeminiJsonWithFallback(
     lastAttempt.upstreamStatus === 401 ||
     lastAttempt.upstreamStatus === 403
   ) {
-    const detailSuffix = lastAttempt.detail ? ` (${lastAttempt.detail})` : '';
     const reason =
       lastAttempt.upstreamStatus === 400
-        ? `A requisição foi recusada pela API Gemini (HTTP 400)${detailSuffix}. Utilize o "Modo Manual" para continuar.`
-        : `Chave GEMINI_API_KEY recusada pelo Google (HTTP ${lastAttempt.upstreamStatus})${detailSuffix}. Revise a variável na Vercel ou utilize o "Modo Manual".`;
+        ? 'Não foi possível processar esta consulta agora. Utilize o "Modo Manual" para continuar.'
+        : 'A chave de acesso configurada no servidor foi recusada. Revise a configuração ou utilize o "Modo Manual".';
 
     return {
       ok: false,
@@ -369,4 +368,58 @@ export async function callGeminiJsonWithFallback(
     attempts,
     reason: `Não foi possível concluir automaticamente por ${codeHint}, mesmo após nova tentativa e modelo alternativo. Utilize o "Modo Manual" para continuar imediatamente sem perder seus dados.`,
   };
+}
+
+/**
+ * Calls Google Gemini JSON generation with retry/backoff and automatic stable model fallback.
+ */
+export async function callGeminiJsonWithFallback(
+  req: GeminiJsonRequest,
+): Promise<GeminiFallbackResult> {
+  const requestBody: Record<string, unknown> = {
+    contents: [{ role: 'user', parts: [{ text: req.prompt }] }],
+    generationConfig: {
+      temperature: req.temperature ?? 0.25,
+      responseMimeType: 'application/json',
+    },
+  };
+  return executeGeminiWithFallback(req, requestBody);
+}
+
+/**
+ * Calls Google Gemini conversational text/multimodal generation through the same retry & 404 fallback chain.
+ */
+export async function callGeminiTextWithFallback(
+  req: GeminiTextRequest,
+): Promise<GeminiFallbackResult> {
+  const contents: { role: 'user' | 'model'; parts: Record<string, unknown>[] }[] = [];
+  for (const h of (req.history ?? []).slice(-8)) {
+    contents.push({
+      role: h.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: h.content }],
+    });
+  }
+
+  const userParts: Record<string, unknown>[] = [];
+  if (req.contextText?.trim()) {
+    userParts.push({ text: `[CONTEXTO LOCAL DO VEÍCULO]\n${req.contextText.trim()}` });
+  }
+  userParts.push({ text: req.prompt });
+  for (const img of req.images ?? []) {
+    userParts.push({
+      inlineData: {
+        mimeType: img.mimeType || 'image/jpeg',
+        data: img.base64,
+      },
+    });
+  }
+  contents.push({ role: 'user', parts: userParts });
+
+  const requestBody: Record<string, unknown> = {
+    contents,
+    generationConfig: {
+      temperature: req.temperature ?? 0.3,
+    },
+  };
+  return executeGeminiWithFallback(req, requestBody);
 }

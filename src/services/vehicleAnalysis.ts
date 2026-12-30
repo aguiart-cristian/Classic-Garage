@@ -1,6 +1,6 @@
 /**
- * Client service for direct AI vehicle analysis via Vercel Serverless Function (/api/analyze-vehicle).
- * Falls back cleanly with pt-BR diagnostics without ever blocking Manual Mode.
+ * Client service for automated vehicle analysis through the Classic Garage backend service.
+ * Falls back cleanly with friendly pt-BR messages without ever blocking Manual Mode.
  */
 import { parseAndValidateAnalysisJson } from '../lib/workflow';
 import type { AnalysisRecommendation, ID } from '../types';
@@ -27,7 +27,7 @@ export async function runDirectVehicleAnalysis(
   if (!doFetch) {
     return {
       ok: false,
-      reason: 'Requisições de rede não estão disponíveis neste ambiente. Utilize o Modo Manual abaixo.',
+      reason: 'A conexão com o serviço de análise não está disponível agora. Use o Modo Manual logo abaixo.',
     };
   }
 
@@ -48,9 +48,7 @@ export async function runDirectVehicleAnalysis(
         ok: false,
         httpStatus: res.status,
         reason:
-          res.status === 404
-            ? 'A rota /api/analyze-vehicle retornou HTTP 404 (ativa apenas no deploy da Vercel ou com "vercel dev"). Use o Modo Manual logo abaixo.'
-            : `A rota /api/analyze-vehicle respondeu HTTP ${res.status} fora do formato JSON. Use o Modo Manual logo abaixo.`,
+          'A análise automática está indisponível neste momento. Utilize o Modo Manual logo abaixo para continuar.',
       };
     }
 
@@ -67,7 +65,7 @@ export async function runDirectVehicleAnalysis(
         httpStatus: body.httpStatus ?? (!res.ok ? res.status : undefined),
         reason:
           body.reason ||
-          `Não foi possível concluir a análise direta (HTTP ${res.status}). Use o Modo Manual sem perder sua configuração.`,
+          'Não foi possível concluir a análise automática agora. Use o Modo Manual sem perder sua configuração.',
       };
     }
 
@@ -75,7 +73,7 @@ export async function runDirectVehicleAnalysis(
     if (!validated.ok) {
       return {
         ok: false,
-        reason: `A resposta da API não passou na validação: ${validated.errors[0]}`,
+        reason: `A resposta recebida estava incompleta: ${validated.errors[0]}`,
       };
     }
 
@@ -91,10 +89,10 @@ export async function runDirectVehicleAnalysis(
     return {
       ok: false,
       reason: isOffline
-        ? 'Você está sem conexão com a internet. O Modo Manual continua funcionando para copiar o prompt ou importar JSON.'
+        ? 'Você está sem conexão com a internet. O Modo Manual continua funcionando normalmente.'
         : isAbort
-          ? 'A análise direta excedeu o tempo limite (30s). Tente novamente ou utilize o Modo Manual.'
-          : 'Não foi possível conectar à rota /api/analyze-vehicle. Continue usando o Modo Manual abaixo.',
+          ? 'A análise automática demorou mais que o esperado. Tente novamente ou utilize o Modo Manual.'
+          : 'Não foi possível concluir a análise automática agora. Continue usando o Modo Manual abaixo.',
     };
   } finally {
     clearTimeout(timer);

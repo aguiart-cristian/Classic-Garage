@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { CONDITION, PROJECT_PHASE } from '../data/options';
 import {
-  createVehicle,
   deleteVehicle,
   logActivity,
   saveSettings,
   saveVehicle,
   saveVehicleEquipment,
 } from '../db/repo';
+import { formatVehicleTitle } from '../lib/catalog-filter';
 import { UNIFIED_EQUIPMENT_REGISTRY, resolveVehicleEquipmentFlags } from '../lib/equipment';
 import { computeSimpleExpensesSummary } from '../lib/finance';
 import { computeInspectionProgress, validateVehicle, type VehicleValidationErrors } from '../lib/inspection';
@@ -31,6 +31,7 @@ import type {
 import { Icon } from '../components/Icon';
 import { MediaAttachments } from '../components/MediaAttachments';
 import { VehiclePhoto } from '../components/VehiclePhoto';
+import { VehicleWizardModal, type VehicleWizardResult } from '../components/VehicleWizardModal';
 import {
   Alert,
   Badge,
@@ -40,7 +41,6 @@ import {
   DateInput,
   EmptyState,
   Field,
-  Modal,
   MoneyInput,
   NumberInput,
   OptionBadge,
@@ -78,10 +78,6 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
   const [removeMainShared, setRemoveMainShared] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [newMake, setNewMake] = useState('');
-  const [newModel, setNewModel] = useState('');
-  const [newYear, setNewYear] = useState<number | null>(null);
-  const [creating, setCreating] = useState(false);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -112,29 +108,11 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
     setErrors({});
   }, [vehicle.id, vehicle.updatedAt]);
 
-  async function handleCreateVehicle() {
-    if (!newMake.trim() || !newModel.trim()) {
-      setFeedback({ tone: 'danger', text: 'Informe marca e modelo para cadastrar o veículo.' });
-      return;
-    }
-    setCreating(true);
-    try {
-      const created = await createVehicle({
-        make: newMake.trim(),
-        model: newModel.trim(),
-        year: newYear,
-      });
-      await saveSettings({ activeVehicleId: created.id });
-      setCreateOpen(false);
-      setNewMake('');
-      setNewModel('');
-      setNewYear(null);
-      setFeedback({ tone: 'success', text: `Veículo ${created.make} ${created.model} cadastrado com sucesso.` });
-    } catch (err) {
-      setFeedback({ tone: 'danger', text: (err as Error).message || 'Falha ao cadastrar veículo.' });
-    } finally {
-      setCreating(false);
-    }
+  function handleWizardCreated(result: VehicleWizardResult) {
+    setFeedback({
+      tone: 'success',
+      text: `Veículo ${formatVehicleTitle(result.vehicle)} cadastrado com ${result.itemCount} itens de inspeção adaptados.`,
+    });
   }
 
   if (emptyGarage) {
@@ -157,34 +135,13 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
             }
           />
         </Card>
-        <Modal
+        <VehicleWizardModal
           open={createOpen}
-          size="sm"
-          title="Cadastrar veículo"
+          mode="create"
+          navigateOnCreate={false}
           onClose={() => setCreateOpen(false)}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setCreateOpen(false)}>
-                Cancelar
-              </Button>
-              <Button variant="primary" icon="plus" loading={creating} onClick={handleCreateVehicle}>
-                Cadastrar
-              </Button>
-            </>
-          }
-        >
-          <div class="stack">
-            <Field label="Marca" required-label>
-              <TextInput value={newMake} onInput={setNewMake} placeholder="Ex.: Chevrolet" autoFocus />
-            </Field>
-            <Field label="Modelo">
-              <TextInput value={newModel} onInput={setNewModel} placeholder="Ex.: Classic" />
-            </Field>
-            <Field label="Ano (opcional)">
-              <NumberInput value={newYear} onChange={setNewYear} min={1900} max={new Date().getFullYear() + 2} placeholder="Ex.: 2013" />
-            </Field>
-          </div>
-        </Modal>
+          onSaved={handleWizardCreated}
+        />
       </>
     );
   }
@@ -662,12 +619,12 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
         />
       </Card>
 
-      {/* Zona de exclusão */}
+      {/* Zona de perigo (único local permitido para exclusão do veículo) */}
       <Card
-        title="Gerenciar cadastro"
+        title="Zona de perigo · Excluir veículo"
         subtitle="Excluir um veículo remove permanentemente todos os registros e mídias vinculados a ele."
         icon="alert"
-        class="mt"
+        class="mt danger-zone-card"
       >
         <Button variant="danger" size="sm" icon="trash" onClick={() => setDeleteOpen(true)}>
           Excluir este veículo
@@ -675,35 +632,13 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
       </Card>
 
       {/* Modais */}
-      <Modal
+      <VehicleWizardModal
         open={createOpen}
-        size="sm"
-        title="Cadastrar novo veículo"
-        subtitle="Um catálogo completo de inspeção padrão será criado para este veículo."
+        mode="create"
+        navigateOnCreate={false}
         onClose={() => setCreateOpen(false)}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setCreateOpen(false)}>
-              Cancelar
-            </Button>
-            <Button variant="primary" icon="plus" loading={creating} onClick={handleCreateVehicle}>
-              Cadastrar
-            </Button>
-          </>
-        }
-      >
-        <div class="stack">
-          <Field label="Marca">
-            <TextInput value={newMake} onInput={setNewMake} placeholder="Ex.: Chevrolet" autoFocus />
-          </Field>
-          <Field label="Modelo">
-            <TextInput value={newModel} onInput={setNewModel} placeholder="Ex.: Classic" />
-          </Field>
-          <Field label="Ano (opcional)">
-            <NumberInput value={newYear} onChange={setNewYear} min={1900} max={new Date().getFullYear() + 2} placeholder="Ex.: 2013" />
-          </Field>
-        </div>
-      </Modal>
+        onSaved={handleWizardCreated}
+      />
 
       <ConfirmDialog
         open={removeMainOpen}

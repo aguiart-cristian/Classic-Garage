@@ -14,8 +14,14 @@ import {
   EmptyState,
   Modal,
   PageHeader,
+  Select,
 } from '../components/ui';
-import { createActionFromReportItem, saveInspectionSnapshot } from '../db/repo';
+import { AREA_GROUPS } from '../data/options';
+import {
+  createActionFromReportItem,
+  createActionsFromReportItems,
+  saveInspectionSnapshot,
+} from '../db/repo';
 import { buildReportDocument, createDefaultReportConfig } from '../lib/reports';
 import {
   buildTriageSummary,
@@ -28,6 +34,7 @@ import { generateReportPdf } from '../services/pdf';
 import { navigate, useApp, useCollection } from '../state/hooks';
 import type {
   ActionItem,
+  AreaGroup,
   Expense,
   ID,
   InspectionCategory,
@@ -70,10 +77,113 @@ export function ReportsPage() {
     [snapshots],
   );
 
+  // Gravity & Area filters
+  const [gravityFilter, setGravityFilter] = useState<'all' | 'critical' | 'attention' | 'approved'>('all');
+  const [areaFilter, setAreaFilter] = useState<AreaGroup | ''>('');
+
+  // Batch selection for critical items
+  const [selectedCriticalIds, setSelectedCriticalIds] = useState<Set<ID>>(new Set());
+  const [batchSending, setBatchSending] = useState(false);
+
   // Severity groups: Críticos & Atenção open by default; Aprovados collapsed by default
   const [criticalOpen, setCriticalOpen] = useState(true);
   const [attentionOpen, setAttentionOpen] = useState(true);
   const [approvedOpen, setApprovedOpen] = useState(false);
+
+  // Available area groups present in the current vehicle's inspection categories
+  const availableAreas = useMemo(() => {
+    const present = new Set(categories.map((c) => c.group));
+    return AREA_GROUPS.filter((g) => present.has(g.value));
+  }, [categories]);
+
+  const visibleCritical = useMemo(
+    () => (areaFilter ? triage.critical.filter((e) => e.category?.group === areaFilter) : triage.critical),
+    [triage.critical, areaFilter],
+  );
+  const visibleAttention = useMemo(
+    () => (areaFilter ? triage.attention.filter((e) => e.category?.group === areaFilter) : triage.attention),
+    [triage.attention, areaFilter],
+  );
+  const visibleApprovedByCategory = useMemo(
+    () =>
+      areaFilter
+        ? triage.approvedByCategory.filter((grp) => grp.category.group === areaFilter)
+        : triage.approvedByCategory,
+    [triage.approvedByCategory, areaFilter],
+  );
+  const visibleApprovedCount = useMemo(
+    () => visibleApprovedByCategory.reduce((acc, g) => acc + g.items.length, 0),
+    [visibleApprovedByCategory],
+  );
+
+  const promotedItemIds = useMemo(() => {
+    const set = new Set<ID>();
+    for (const entry of [...triage.critical, ...triage.attention]) {
+      if (findActiveActionForInspectionItem(actionItems, entry.item.id)) {
+        set.add(entry.item.id);
+      }
+    }
+    return set;
+  }, [triage.critical, triage.attention, actionItems]);
+
+  const unpromotedVisibleCritical = useMemo(
+    () => visibleCritical.filter((e) => !promotedItemIds.has(e.item.id)),
+    [visibleCritical, promotedItemIds],
+  );
+
+  const validSelectedCritical = useMemo(
+    () => unpromotedVisibleCritical.filter((e) => selectedCriticalIds.has(e.item.id)),
+    [unpromotedVisibleCritical, selectedCriticalIds],
+  );
+
+  const allUnpromotedCriticalSelected =
+    unpromotedVisibleCritical.length > 0 &&
+    validSelectedCritical.length === unpromotedVisibleCritical.length;
+
+  function toggleCriticalSelection(itemId: ID) {
+    setSelectedCriticalIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  }
+
+  function toggleAllVisibleCritical() {
+    if (allUnpromotedCriticalSelected) {
+      setSelectedCriticalIds(new Set());
+    } else {
+      setSelectedCriticalIds(new Set(unpromotedVisibleCritical.map((e) => e.item.id)));
+    }
+  }
+
+  async function handleBatchSendCritical(entries: TriageItemView[]) {
+    if (entries.length === 0) return;
+    setBatchSending(true);
+    setFeedback(null);
+    try {
+      const res = await createActionsFromReportItems(vehicle.id, entries);
+      setSelectedCriticalIds(new Set());
+      if (res.created.length === 0) {
+        showToast('Todos os itens selecionados já estão no Plano de Ação', 'info');
+      } else {
+        const msg =
+          res.created.length === 1
+            ? '1 item crítico enviado ao Plano de Ação'
+            : `${res.created.length} itens críticos enviados ao Plano de Ação`;
+        showToast(msg, 'success');
+        setFeedback({ tone: 'success', text: msg + '.' });
+      }
+    } catch (err) {
+      showToast('Erro ao salvar no navegador', 'error');
+      setFeedback({
+        tone: 'danger',
+        text: (err as Error).message || 'Não foi possível enviar os itens selecionados ao Plano de Ação.',
+      });
+    } finally {
+      setBatchSending(false);
+    }
+  }
 
   // Slide-over dossier drawer state
   const [dossierOpen, setDossierOpen] = useState(false);
@@ -202,11 +312,34 @@ export function ReportsPage() {
     }
   }
 
-  function renderTriageItemRow(entry: TriageItemView) {
-    const existingAction = findActiveActionForInspectionItem(actionItems, entry.item.id);
+  function renderTriageItemRow(entry: TriageItemView, allowBatchSelect = false) {
+    const isPromoted = promotedItemIds.has(entry.item.id);
     const busy = sendingItemId === entry.item.id;
+    const isChecked = isPromoted || selectedCriticalIds.has(entry.item.id);
     return (
-      <div key={entry.item.id} class="triage-item-row">
+      <div
+        key={entry.item.id}
+        class={`triage-item-row ${isPromoted ? 'is-promoted' : ''}`}
+      >
+        {allowBatchSelect && (
+          <label
+            class={`triage-row-check ${isPromoted ? 'is-disabled' : ''}`}
+            title={
+              isPromoted
+                ? 'Já enviado ao Plano de Ação'
+                : 'Selecionar item para envio em lote'
+            }
+          >
+            <input
+              type="checkbox"
+              checked={isChecked}
+              disabled={isPromoted || batchSending}
+              aria-label={`Selecionar ${entry.item.name}`}
+              onChange={() => toggleCriticalSelection(entry.item.id)}
+            />
+          </label>
+        )}
+
         <div class="triage-item-main">
           <div class="triage-item-head">
             <a class="triage-item-title" href={`#/inspecao/item/${entry.item.id}`}>
@@ -238,24 +371,28 @@ export function ReportsPage() {
         </div>
 
         <div class="triage-item-actions">
-          {existingAction ? (
+          {isPromoted ? (
             <Button
-              variant="secondary"
+              variant="ghost"
               size="sm"
               icon="checkCircle"
-              onClick={() => navigate('/plano-de-acao')}
+              disabled
+              class="triage-promoted-btn"
+              title="Este item já foi adicionado ao Plano de Ação"
             >
-              Já no Plano
+              No Plano
             </Button>
           ) : (
             <Button
-              variant="primary"
+              variant="ghost"
               size="sm"
-              icon="roadmap"
+              icon="plus"
+              class="triage-send-btn"
               loading={busy}
+              title="Enviar item para o Plano de Ação"
               onClick={() => void handleSendToActionPlan(entry)}
             >
-              Enviar para Plano de Ação
+              Ao Plano
             </Button>
           )}
         </div>
@@ -364,113 +501,234 @@ export function ReportsPage() {
         </Card>
       ) : (
         <div class="stack">
-          {/* Grupo 1: Críticos (aberto por padrão) */}
-          <Card class="triage-group-card">
-            <button
-              type="button"
-              class="triage-group-toggle"
-              aria-expanded={criticalOpen}
-              onClick={() => setCriticalOpen((v) => !v)}
-            >
-              <div class="triage-group-title-wrap">
-                <Icon name="alert" size={18} class="tone-danger-icon" />
-                <h2 class="triage-group-title">Críticos</h2>
-                <Badge tone="danger">{triage.critical.length}</Badge>
-              </div>
-              <Icon name={criticalOpen ? 'up' : 'down'} size={16} class="muted" />
-            </button>
+          {/* Gravity & Area Filter Bar */}
+          <div class="report-triage-filters" role="region" aria-label="Filtros do relatório">
+            <div class="chips" role="group" aria-label="Filtrar por gravidade">
+              <button
+                type="button"
+                class={`chip ${gravityFilter === 'all' ? 'active' : ''}`}
+                aria-pressed={gravityFilter === 'all'}
+                onClick={() => setGravityFilter('all')}
+              >
+                Todas
+                <span class="chip-count">
+                  {visibleCritical.length + visibleAttention.length + visibleApprovedCount}
+                </span>
+              </button>
+              <button
+                type="button"
+                class={`chip ${gravityFilter === 'critical' ? 'active' : ''}`}
+                aria-pressed={gravityFilter === 'critical'}
+                onClick={() => setGravityFilter('critical')}
+              >
+                Críticos
+                <span class="chip-count">{visibleCritical.length}</span>
+              </button>
+              <button
+                type="button"
+                class={`chip ${gravityFilter === 'attention' ? 'active' : ''}`}
+                aria-pressed={gravityFilter === 'attention'}
+                onClick={() => setGravityFilter('attention')}
+              >
+                Atenção
+                <span class="chip-count">{visibleAttention.length}</span>
+              </button>
+              <button
+                type="button"
+                class={`chip ${gravityFilter === 'approved' ? 'active' : ''}`}
+                aria-pressed={gravityFilter === 'approved'}
+                onClick={() => setGravityFilter('approved')}
+              >
+                Aprovados
+                <span class="chip-count">{visibleApprovedCount}</span>
+              </button>
+            </div>
 
-            {criticalOpen && (
-              <div class="triage-group-body">
-                {triage.critical.length === 0 ? (
-                  <p class="muted triage-empty-line">
-                    Nenhum item crítico pendente no momento.
-                  </p>
-                ) : (
-                  <div class="triage-item-list">
-                    {triage.critical.map(renderTriageItemRow)}
-                  </div>
-                )}
-              </div>
-            )}
-          </Card>
+            <div class="report-triage-filters-end">
+              <Select<AreaGroup | ''>
+                value={areaFilter}
+                onChange={(val) => setAreaFilter(val || '')}
+                placeholder="Todas as áreas"
+                options={availableAreas.map((g) => ({ value: g.value, label: g.label }))}
+                aria-label="Filtrar por área do veículo"
+              />
+              {(gravityFilter !== 'all' || areaFilter !== '') && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="x"
+                  onClick={() => {
+                    setGravityFilter('all');
+                    setAreaFilter('');
+                  }}
+                >
+                  Limpar
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* Grupo 1: Críticos (aberto por padrão, com envio em lote) */}
+          {(gravityFilter === 'all' || gravityFilter === 'critical') && (
+            <Card class="triage-group-card">
+              <button
+                type="button"
+                class="triage-group-toggle"
+                aria-expanded={criticalOpen}
+                onClick={() => setCriticalOpen((v) => !v)}
+              >
+                <div class="triage-group-title-wrap">
+                  <Icon name="alert" size={18} class="tone-danger-icon" />
+                  <h2 class="triage-group-title">Críticos</h2>
+                  <Badge tone="danger">{visibleCritical.length}</Badge>
+                </div>
+                <Icon name={criticalOpen ? 'up' : 'down'} size={16} class="muted" />
+              </button>
+
+              {criticalOpen && (
+                <div class="triage-group-body">
+                  {visibleCritical.length === 0 ? (
+                    <p class="muted triage-empty-line">
+                      Nenhum item crítico pendente {areaFilter ? 'nesta área' : 'no momento'}.
+                    </p>
+                  ) : (
+                    <>
+                      <div class="triage-batch-bar">
+                        <label class="triage-batch-master">
+                          <input
+                            type="checkbox"
+                            checked={allUnpromotedCriticalSelected}
+                            disabled={unpromotedVisibleCritical.length === 0 || batchSending}
+                            onChange={toggleAllVisibleCritical}
+                          />
+                          <span>
+                            {unpromotedVisibleCritical.length > 0
+                              ? `Selecionar pendentes (${unpromotedVisibleCritical.length})`
+                              : 'Todos os críticos já estão no Plano'}
+                          </span>
+                        </label>
+
+                        <div class="row-wrap">
+                          {validSelectedCritical.length > 0 && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon="roadmap"
+                              loading={batchSending}
+                              onClick={() => void handleBatchSendCritical(validSelectedCritical)}
+                            >
+                              Enviar selecionados ({validSelectedCritical.length})
+                            </Button>
+                          )}
+                          {unpromotedVisibleCritical.length > 0 && (
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              icon="roadmap"
+                              loading={batchSending}
+                              onClick={() => void handleBatchSendCritical(unpromotedVisibleCritical)}
+                            >
+                              Enviar todos os críticos ({unpromotedVisibleCritical.length})
+                            </Button>
+                          )}
+                          {unpromotedVisibleCritical.length === 0 && (
+                            <Badge tone="success">100% no Plano</Badge>
+                          )}
+                        </div>
+                      </div>
+
+                      <div class="triage-item-list">
+                        {visibleCritical.map((entry) => renderTriageItemRow(entry, true))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </Card>
+          )}
 
           {/* Grupo 2: Atenção (aberto por padrão) */}
-          <Card class="triage-group-card">
-            <button
-              type="button"
-              class="triage-group-toggle"
-              aria-expanded={attentionOpen}
-              onClick={() => setAttentionOpen((v) => !v)}
-            >
-              <div class="triage-group-title-wrap">
-                <Icon name="wrench" size={18} class="tone-warning-icon" />
-                <h2 class="triage-group-title">Atenção</h2>
-                <Badge tone="warning">{triage.attention.length}</Badge>
-              </div>
-              <Icon name={attentionOpen ? 'up' : 'down'} size={16} class="muted" />
-            </button>
+          {(gravityFilter === 'all' || gravityFilter === 'attention') && (
+            <Card class="triage-group-card">
+              <button
+                type="button"
+                class="triage-group-toggle"
+                aria-expanded={attentionOpen}
+                onClick={() => setAttentionOpen((v) => !v)}
+              >
+                <div class="triage-group-title-wrap">
+                  <Icon name="wrench" size={18} class="tone-warning-icon" />
+                  <h2 class="triage-group-title">Atenção</h2>
+                  <Badge tone="warning">{visibleAttention.length}</Badge>
+                </div>
+                <Icon name={attentionOpen ? 'up' : 'down'} size={16} class="muted" />
+              </button>
 
-            {attentionOpen && (
-              <div class="triage-group-body">
-                {triage.attention.length === 0 ? (
-                  <p class="muted triage-empty-line">
-                    Nenhum item em atenção pendente no momento.
-                  </p>
-                ) : (
-                  <div class="triage-item-list">
-                    {triage.attention.map(renderTriageItemRow)}
-                  </div>
-                )}
-              </div>
-            )}
-          </Card>
+              {attentionOpen && (
+                <div class="triage-group-body">
+                  {visibleAttention.length === 0 ? (
+                    <p class="muted triage-empty-line">
+                      Nenhum item em atenção pendente {areaFilter ? 'nesta área' : 'no momento'}.
+                    </p>
+                  ) : (
+                    <div class="triage-item-list">
+                      {visibleAttention.map((entry) => renderTriageItemRow(entry, false))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </Card>
+          )}
 
           {/* Grupo 3: Aprovados (recolhido por padrão, agrupado por categoria) */}
-          <Card class="triage-group-card">
-            <button
-              type="button"
-              class="triage-group-toggle"
-              aria-expanded={approvedOpen}
-              onClick={() => setApprovedOpen((v) => !v)}
-            >
-              <div class="triage-group-title-wrap">
-                <Icon name="checkCircle" size={18} class="tone-success-icon" />
-                <h2 class="triage-group-title">Aprovados</h2>
-                <Badge tone="success">{triage.approved.length}</Badge>
-              </div>
-              <span class="triage-group-hint">
-                {approvedOpen ? 'Ocultar lista' : 'Expandir por categoria'}
-                <Icon name={approvedOpen ? 'up' : 'down'} size={16} class="muted" />
-              </span>
-            </button>
+          {(gravityFilter === 'all' || gravityFilter === 'approved') && (
+            <Card class="triage-group-card">
+              <button
+                type="button"
+                class="triage-group-toggle"
+                aria-expanded={approvedOpen}
+                onClick={() => setApprovedOpen((v) => !v)}
+              >
+                <div class="triage-group-title-wrap">
+                  <Icon name="checkCircle" size={18} class="tone-success-icon" />
+                  <h2 class="triage-group-title">Aprovados</h2>
+                  <Badge tone="success">{visibleApprovedCount}</Badge>
+                </div>
+                <span class="triage-group-hint">
+                  {approvedOpen ? 'Ocultar lista' : 'Expandir por categoria'}
+                  <Icon name={approvedOpen ? 'up' : 'down'} size={16} class="muted" />
+                </span>
+              </button>
 
-            {approvedOpen && (
-              <div class="triage-group-body">
-                {triage.approvedByCategory.length === 0 ? (
-                  <p class="muted triage-empty-line">Nenhum item aprovado registrado ainda.</p>
-                ) : (
-                  <div class="triage-approved-grid">
-                    {triage.approvedByCategory.map(({ category, items: catItems }) => (
-                      <div key={category.id} class="triage-approved-cat">
-                        <div class="triage-approved-cat-head">
-                          <strong>{category.name}</strong>
-                          <Badge tone="success">{catItems.length}</Badge>
+              {approvedOpen && (
+                <div class="triage-group-body">
+                  {visibleApprovedByCategory.length === 0 ? (
+                    <p class="muted triage-empty-line">
+                      Nenhum item aprovado registrado {areaFilter ? 'nesta área' : 'ainda'}.
+                    </p>
+                  ) : (
+                    <div class="triage-approved-grid">
+                      {visibleApprovedByCategory.map(({ category, items: catItems }) => (
+                        <div key={category.id} class="triage-approved-cat">
+                          <div class="triage-approved-cat-head">
+                            <strong>{category.name}</strong>
+                            <Badge tone="success">{catItems.length}</Badge>
+                          </div>
+                          <ul class="triage-approved-list">
+                            {catItems.map((entry) => (
+                              <li key={entry.item.id}>
+                                <a href={`#/inspecao/item/${entry.item.id}`}>{entry.item.name}</a>
+                              </li>
+                            ))}
+                          </ul>
                         </div>
-                        <ul class="triage-approved-list">
-                          {catItems.map((entry) => (
-                            <li key={entry.item.id}>
-                              <a href={`#/inspecao/item/${entry.item.id}`}>{entry.item.name}</a>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </Card>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </Card>
+          )}
         </div>
       )}
 
@@ -523,7 +781,7 @@ export function ReportsPage() {
                   class={`chip ${selectedSnapshotId === snap.id ? 'active' : ''}`}
                   onClick={() => setSelectedSnapshotId(snap.id)}
                 >
-                  {snap.dossierCode} · {formatDate(snap.createdAt.slice(0, 10))}
+                  {snap.dossierCode} · {formatDate(snap.createdAt)}
                 </button>
               ))}
             </div>

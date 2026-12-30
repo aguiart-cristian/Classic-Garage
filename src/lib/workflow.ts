@@ -15,6 +15,7 @@ import {
   nowISO,
   reaisToCents,
   sumCents,
+  toLocalISODate,
   todayISO,
   uid,
 } from './utils';
@@ -191,8 +192,9 @@ export function buildTriageSummary(
   for (const item of items) {
     const category = catMap.get(item.categoryId);
     const severity = classifyForTriage(item, category?.key);
-    if (item.inspectedAt && item.inspectedAt > lastInspectionDate) {
-      lastInspectionDate = item.inspectedAt;
+    const inspectedDay = item.inspectedAt ? toLocalISODate(item.inspectedAt) : '';
+    if (inspectedDay && inspectedDay > lastInspectionDate) {
+      lastInspectionDate = inspectedDay;
     }
     if (severity === 'na') continue;
     if (severity === 'uninspected') {
@@ -354,7 +356,7 @@ export function buildRawDossierText(
   lines.push(`====================================================================`);
   lines.push(`CLASSIC GARAGE — DOSSIÊ TÉCNICO DE VISTORIA (${dossierCode})`);
   lines.push(`====================================================================`);
-  lines.push(`Gerado em: ${formatDate(generatedAtISO.slice(0, 10))}`);
+  lines.push(`Gerado em: ${formatDate(generatedAtISO)}`);
   lines.push(`Veículo: ${title}`);
   if (vehicle.engine) lines.push(`Motorização: ${vehicle.engine}`);
   if (vehicle.fuel) lines.push(`Combustível: ${vehicle.fuel}`);
@@ -419,7 +421,7 @@ export function createInspectionSnapshotPayload(
   triage: TriageSummary,
 ): InspectionSnapshot {
   const createdAt = nowISO();
-  const dossierCode = generateDossierCode(createdAt.slice(0, 10));
+  const dossierCode = generateDossierCode(toLocalISODate(createdAt));
   const flaggedItemIds = [...triage.critical, ...triage.attention].map((x) => x.item.id);
   const rawDossierText = buildRawDossierText(vehicle, triage, dossierCode, createdAt);
   return {

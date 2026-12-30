@@ -1,6 +1,6 @@
 /**
- * Client service for AI Autopilot Action Plan generation via Vercel (/api/generate-action-plan).
- * Returns clear pt-BR fallback reasons without ever blocking Manual Prompt/JSON import.
+ * Client service for automated Action Plan generation through the Classic Garage backend service.
+ * Returns friendly pt-BR messages without ever blocking Manual Mode.
  */
 import { parseAndValidateAnalysisJson } from '../lib/workflow';
 import type { AnalysisRecommendation, ID } from '../types';
@@ -27,7 +27,7 @@ export async function generateActionPlanViaApi(
   if (!doFetch) {
     return {
       ok: false,
-      reason: 'Requisições de rede indisponíveis neste ambiente. Use o Modo Manual (copiar prompt e colar JSON).',
+      reason: 'A geração automática não está disponível agora. Use o Modo Manual logo abaixo.',
     };
   }
 
@@ -48,9 +48,7 @@ export async function generateActionPlanViaApi(
         ok: false,
         httpStatus: res.status,
         reason:
-          res.status === 404
-            ? 'A rota /api/generate-action-plan retornou HTTP 404 (ativa no deploy da Vercel ou com "vercel dev"). Use o Modo Manual (copiar prompt e colar JSON) logo abaixo.'
-            : `A rota /api/generate-action-plan respondeu HTTP ${res.status} fora do formato JSON. Use o Modo Manual logo abaixo.`,
+          'A geração automática está indisponível neste momento. Use o Modo Manual logo abaixo para continuar.',
       };
     }
 
@@ -67,7 +65,7 @@ export async function generateActionPlanViaApi(
         httpStatus: body.httpStatus ?? (!res.ok ? res.status : undefined),
         reason:
           body.reason ||
-          `Não foi possível gerar o plano via API (HTTP ${res.status}). Use o Modo Manual logo abaixo.`,
+          'Não foi possível gerar o cronograma automaticamente agora. Use o Modo Manual logo abaixo.',
       };
     }
 
@@ -75,7 +73,7 @@ export async function generateActionPlanViaApi(
     if (!validated.ok) {
       return {
         ok: false,
-        reason: `A resposta da API não passou na validação: ${validated.errors[0]}`,
+        reason: `A resposta recebida estava incompleta: ${validated.errors[0]}`,
       };
     }
 
@@ -91,10 +89,10 @@ export async function generateActionPlanViaApi(
     return {
       ok: false,
       reason: isOffline
-        ? 'Sem conexão com a internet. O Modo Manual (prompt/JSON) continua funcionando normalmente.'
+        ? 'Você está sem conexão com a internet. O Modo Manual continua funcionando normalmente.'
         : isAbort
-          ? 'A geração do plano excedeu o tempo limite (30s). Use o Modo Manual ou tente novamente.'
-          : 'Não foi possível conectar à rota /api/generate-action-plan. Use o Modo Manual logo abaixo.',
+          ? 'A geração do cronograma demorou mais que o esperado. Use o Modo Manual ou tente novamente.'
+          : 'Não foi possível concluir a geração automática agora. Use o Modo Manual logo abaixo.',
     };
   } finally {
     clearTimeout(timer);
