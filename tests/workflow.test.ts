@@ -28,6 +28,7 @@ import {
   computeActionPlanTotals,
   computeMonthlyBudgetIndicator,
   createInspectionSnapshotPayload,
+  defaultActionPlanMonth,
   filterTriageItemsForAnalysis,
   formatMonthPT,
   groupActionItemsByMonth,
@@ -590,5 +591,13 @@ Espero ter ajudado!
     const updatedDoor = await getOne<InspectionItem>('inspectionItems', doorAlign.id);
     expect(updatedDoor?.status).toBe('concluido');
     expect(updatedDoor?.diagnostics).toEqual(['vãos uniformes']);
+  });
+
+  it('pre-selects the next calendar month when 5 or fewer days remain in BRT', () => {
+    expect(defaultActionPlanMonth('2026-12-10')).toBe('2026-12');
+    expect(defaultActionPlanMonth('2026-12-25')).toBe('2026-12'); // 6 days left
+    expect(defaultActionPlanMonth('2026-12-26')).toBe('2027-01'); // 5 days left -> next year/month!
+    expect(defaultActionPlanMonth('2026-12-30')).toBe('2027-01'); // 1 day left
+    expect(defaultActionPlanMonth('2026-04-25')).toBe('2026-05'); // April has 30 days -> 5 days left
   });
 });

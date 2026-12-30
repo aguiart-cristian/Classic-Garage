@@ -3,7 +3,7 @@ import type { GroupProgress } from '../lib/dashboard';
 import { navigate } from '../state/hooks';
 import type { AreaGroup } from '../types';
 import { Icon } from './Icon';
-import { Badge, ProgressBar } from './ui';
+import { Badge } from './ui';
 
 export interface VehicleBlueprintProps {
   vehicleName: string;
@@ -19,10 +19,20 @@ export function VehicleBlueprint({ vehicleName, groups }: VehicleBlueprintProps)
     const g = byId.get(group);
     if (!g) return 'var(--border-strong)';
     if (hovered === group) return 'var(--accent)';
-    if (g.issues > 0) return 'var(--warning)';
-    if (g.percentEvaluated === 100 && g.applicable > 0) return 'var(--success)';
+    if (g.critical > 0) return 'var(--danger)';
+    if (g.attention > 0 || g.issues > 0) return 'var(--warning)';
+    if (g.ok === g.applicable && g.applicable > 0) return 'var(--success)';
     if (g.evaluated > 0) return 'var(--info)';
     return 'var(--text-muted)';
+  };
+
+  const zoneStatusClass = (group: AreaGroup): string => {
+    const g = byId.get(group);
+    if (!g) return '';
+    if (g.critical > 0) return 'is-critical';
+    if (g.attention > 0 || g.issues > 0) return 'is-attention';
+    if (g.ok === g.applicable && g.applicable > 0) return 'is-ok';
+    return '';
   };
 
   const openGroup = (group: AreaGroup) => {
@@ -69,7 +79,7 @@ export function VehicleBlueprint({ vehicleName, groups }: VehicleBlueprintProps)
           <line x1="312" y1="158" x2="312" y2="172" stroke="var(--border)" stroke-width="1" />
 
           {/* Exterior (carroceria sedan 3 volumes) */}
-          <g class={`bp-zone ${hovered === 'exterior' ? 'active' : ''}`} aria-label="Inspecionar Exterior" {...zoneHandlers('exterior')}>
+          <g class={`bp-zone ${zoneStatusClass('exterior')} ${hovered === 'exterior' ? 'active' : ''}`} aria-label="Inspecionar Exterior" {...zoneHandlers('exterior')}>
             <path
               d="M42 126 L36 108 L44 92 L126 82 L166 48 L272 48 L314 78 L374 84 L386 104 L382 126 L342 126 A30 30 0 0 0 282 126 L138 126 A30 30 0 0 0 78 126 Z"
               fill={hovered === 'exterior' ? 'var(--accent-soft)' : 'transparent'}
@@ -80,7 +90,7 @@ export function VehicleBlueprint({ vehicleName, groups }: VehicleBlueprintProps)
           </g>
 
           {/* Interior (cabine e bancos) */}
-          <g class={`bp-zone ${hovered === 'interior' ? 'active' : ''}`} aria-label="Inspecionar Interior" {...zoneHandlers('interior')}>
+          <g class={`bp-zone ${zoneStatusClass('interior')} ${hovered === 'interior' ? 'active' : ''}`} aria-label="Inspecionar Interior" {...zoneHandlers('interior')}>
             <path
               d="M172 56 L266 56 L298 80 L142 80 Z"
               fill={hovered === 'interior' ? 'var(--accent-soft)' : 'transparent'}
@@ -92,7 +102,7 @@ export function VehicleBlueprint({ vehicleName, groups }: VehicleBlueprintProps)
           </g>
 
           {/* Mecânica (cofre do motor e transmissão) */}
-          <g class={`bp-zone ${hovered === 'mecanica' ? 'active' : ''}`} aria-label="Inspecionar Mecânica" {...zoneHandlers('mecanica')}>
+          <g class={`bp-zone ${zoneStatusClass('mecanica')} ${hovered === 'mecanica' ? 'active' : ''}`} aria-label="Inspecionar Mecânica" {...zoneHandlers('mecanica')}>
             <rect
               x="58"
               y="88"
@@ -110,7 +120,7 @@ export function VehicleBlueprint({ vehicleName, groups }: VehicleBlueprintProps)
           </g>
 
           {/* Elétrica (chicote farol -> painel -> lanterna) */}
-          <g class={`bp-zone ${hovered === 'eletrica' ? 'active' : ''}`} aria-label="Inspecionar Elétrica" {...zoneHandlers('eletrica')}>
+          <g class={`bp-zone ${zoneStatusClass('eletrica')} ${hovered === 'eletrica' ? 'active' : ''}`} aria-label="Inspecionar Elétrica" {...zoneHandlers('eletrica')}>
             <path
               d="M44 98 L142 98 L174 90 L372 92"
               fill="none"
@@ -123,7 +133,7 @@ export function VehicleBlueprint({ vehicleName, groups }: VehicleBlueprintProps)
           </g>
 
           {/* Conforto e tecnologia (console e ventilação) */}
-          <g class={`bp-zone ${hovered === 'conforto' ? 'active' : ''}`} aria-label="Inspecionar Conforto e tecnologia" {...zoneHandlers('conforto')}>
+          <g class={`bp-zone ${zoneStatusClass('conforto')} ${hovered === 'conforto' ? 'active' : ''}`} aria-label="Inspecionar Conforto e tecnologia" {...zoneHandlers('conforto')}>
             <rect
               x="166"
               y="90"
@@ -140,7 +150,7 @@ export function VehicleBlueprint({ vehicleName, groups }: VehicleBlueprintProps)
           </g>
 
           {/* Segurança (rodas, freios e suspensão) */}
-          <g class={`bp-zone ${hovered === 'seguranca' ? 'active' : ''}`} aria-label="Inspecionar Segurança (freios, rodas e suspensão)" {...zoneHandlers('seguranca')}>
+          <g class={`bp-zone ${zoneStatusClass('seguranca')} ${hovered === 'seguranca' ? 'active' : ''}`} aria-label="Inspecionar Segurança (freios, rodas e suspensão)" {...zoneHandlers('seguranca')}>
             <circle cx="108" cy="130" r="24" fill="var(--bg-elev)" stroke={colorFor('seguranca')} stroke-width="2.2" />
             <circle cx="108" cy="130" r="10" fill="none" stroke={colorFor('seguranca')} stroke-width="1.4" />
             <circle cx="108" cy="130" r="3" fill={colorFor('seguranca')} />
@@ -150,7 +160,7 @@ export function VehicleBlueprint({ vehicleName, groups }: VehicleBlueprintProps)
           </g>
 
           {/* Documentação (selo técnico superior direito) */}
-          <g class={`bp-zone ${hovered === 'documentacao' ? 'active' : ''}`} aria-label="Inspecionar Documentação" {...zoneHandlers('documentacao')}>
+          <g class={`bp-zone ${zoneStatusClass('documentacao')} ${hovered === 'documentacao' ? 'active' : ''}`} aria-label="Inspecionar Documentação" {...zoneHandlers('documentacao')}>
             <rect
               x="332"
               y="14"
@@ -171,48 +181,70 @@ export function VehicleBlueprint({ vehicleName, groups }: VehicleBlueprintProps)
           <span>{activeInfo ? activeInfo.label : 'CLIQUE EM UMA ZONA PARA FILTRAR'}</span>
           <span>
             {activeInfo
-              ? `${activeInfo.evaluated}/${activeInfo.applicable} AVALIADOS${activeInfo.issues > 0 ? ` · ${activeInfo.issues} PEND.` : ''}`
-              : 'SELECIONE A ÁREA'}
+              ? `${activeInfo.critical} CRÍT. · ${activeInfo.attention} ATEN. · ${activeInfo.ok} ÍNT.`
+              : 'ORDENADO POR RISCO'}
           </span>
         </div>
 
-        <div class="blueprint-legend" aria-hidden="true">
-          <span><i class="bp-dot" style={{ background: 'var(--text-muted)' }} /> Pendente</span>
-          <span><i class="bp-dot" style={{ background: 'var(--info)' }} /> Em progresso</span>
+        <div class="blueprint-legend" aria-label="Legenda de status">
+          <span><i class="bp-dot" style={{ background: 'var(--success)' }} /> Íntegro</span>
           <span><i class="bp-dot" style={{ background: 'var(--warning)' }} /> Atenção</span>
-          <span><i class="bp-dot" style={{ background: 'var(--success)' }} /> Completo</span>
+          <span><i class="bp-dot" style={{ background: 'var(--danger)' }} /> Crítico</span>
+          <span><i class="bp-dot" style={{ background: 'var(--border-strong)' }} /> Não avaliado</span>
         </div>
       </div>
 
       <div class="area-list">
-        {groups.map((g) => (
-          <a
-            href={`#/inspecao?group=${encodeURIComponent(g.group)}`}
-            key={g.group}
-            class={`area-row area-row-clickable ${hovered === g.group ? 'highlighted' : ''}`}
-            onMouseEnter={() => setHovered(g.group)}
-            onMouseLeave={() => setHovered(null)}
-          >
-            <div class="area-row-head">
-              <span class="area-row-name">
-                <Icon name={g.icon} size={15} />
-                {g.label}
-              </span>
-              <span class="area-row-meta tabular">
-                {g.issues > 0 && <Badge tone="warning">{g.issues} pend.</Badge>}
-                {g.wishes > 0 && <Badge tone="purple">{g.wishes} melh.</Badge>}
-                <span>
-                  {g.evaluated}/{g.applicable}
+        <div class="stacked-legend" aria-hidden="true">
+          <span><i class="bp-dot" style={{ background: 'var(--success)' }} /> Íntegro</span>
+          <span><i class="bp-dot" style={{ background: 'var(--warning)' }} /> Atenção</span>
+          <span><i class="bp-dot" style={{ background: 'var(--danger)' }} /> Crítico</span>
+          <span><i class="bp-dot" style={{ background: 'var(--border-strong)' }} /> Não avaliado</span>
+        </div>
+
+        {groups.map((g) => {
+          const denom = g.applicable || g.total || 1;
+          const okPct = (g.ok / denom) * 100;
+          const attPct = (g.attention / denom) * 100;
+          const critPct = (g.critical / denom) * 100;
+          const uninspPct = (g.uninspected / denom) * 100;
+          const summaryLabel = `${g.label}: ${g.ok} íntegro(s), ${g.attention} atenção, ${g.critical} crítico(s), ${g.uninspected} não avaliado(s)`;
+
+          return (
+            <a
+              href={`#/inspecao?group=${encodeURIComponent(g.group)}`}
+              key={g.group}
+              class={`area-row area-row-clickable ${hovered === g.group ? 'highlighted' : ''}`}
+              onMouseEnter={() => setHovered(g.group)}
+              onMouseLeave={() => setHovered(null)}
+            >
+              <div class="area-row-head">
+                <span class="area-row-name">
+                  <Icon name={g.icon} size={15} />
+                  {g.label}
                 </span>
-              </span>
-            </div>
-            <ProgressBar
-              value={g.percentEvaluated}
-              tone={g.issues > 0 ? 'warning' : g.percentEvaluated === 100 ? 'success' : 'accent'}
-              ariaLabel={`Progresso em ${g.label}`}
-            />
-          </a>
-        ))}
+                <span class="area-row-meta tabular">
+                  {g.critical > 0 && <Badge tone="danger">{g.critical} crít.</Badge>}
+                  {g.attention > 0 && <Badge tone="warning">{g.attention} aten.</Badge>}
+                  {g.critical === 0 && g.attention === 0 && g.wishes > 0 && (
+                    <Badge tone="purple">{g.wishes} melh.</Badge>
+                  )}
+                  <span>
+                    {g.evaluated}/{g.applicable}
+                  </span>
+                </span>
+              </div>
+              <div class="stacked-bar" role="img" aria-label={summaryLabel} title={summaryLabel}>
+                {okPct > 0 && <span class="stacked-seg stacked-seg-ok" style={{ width: `${okPct}%` }} />}
+                {attPct > 0 && <span class="stacked-seg stacked-seg-attention" style={{ width: `${attPct}%` }} />}
+                {critPct > 0 && <span class="stacked-seg stacked-seg-critical" style={{ width: `${critPct}%` }} />}
+                {uninspPct > 0 && (
+                  <span class="stacked-seg stacked-seg-uninspected" style={{ width: `${uninspPct}%` }} />
+                )}
+              </div>
+            </a>
+          );
+        })}
       </div>
     </div>
   );

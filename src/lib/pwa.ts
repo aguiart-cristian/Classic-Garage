@@ -48,10 +48,21 @@ export function shouldCacheRequest(input: RequestCheckInput): boolean {
 
 export type PlatformKind = 'android' | 'ios' | 'desktop' | 'other';
 
-export function detectPlatform(userAgent: string): PlatformKind {
+export interface PlatformEnv {
+  platform?: string;
+  maxTouchPoints?: number;
+}
+
+export function detectPlatform(userAgent: string, env?: PlatformEnv): PlatformKind {
   const ua = (userAgent || '').toLowerCase();
   if (/android/.test(ua)) return 'android';
   if (/iphone|ipad|ipod/.test(ua)) return 'ios';
+  const maxTouch = env?.maxTouchPoints ?? 0;
+  const plat = (env?.platform || '').toLowerCase();
+  // iPadOS Safari reports desktop Macintosh / MacIntel with touch points > 1
+  if (maxTouch > 1 && (plat === 'macintel' || /macintosh/.test(ua))) {
+    return 'ios';
+  }
   if (/windows|macintosh|linux|cros/.test(ua)) return 'desktop';
   return 'other';
 }
@@ -85,11 +96,12 @@ export function getInstallInstructions(platform: PlatformKind): InstallInstructi
     return {
       title: 'Instalar no iPhone ou iPad (Safari)',
       steps: [
-        'Toque no botão "Compartilhar" na barra do Safari.',
+        'Abra o Classic Garage no Safari.',
+        'Toque no botão Compartilhar (ícone de quadrado com seta para cima) na barra do Safari.',
         'Role as opções e toque em "Adicionar à Tela de Início".',
-        'Confirme tocando em "Adicionar".',
+        'Confirme tocando em "Adicionar" no canto superior direito.',
       ],
-      note: 'No iOS, o Safari não exibe aviso automático de instalação; a inclusão é sempre manual.',
+      note: 'No iPhone e iPad, o Safari não exibe aviso automático de instalação; a inclusão é sempre feita pelo botão Compartilhar.',
     };
   }
   return {

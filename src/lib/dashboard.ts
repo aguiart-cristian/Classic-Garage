@@ -14,9 +14,10 @@ import {
   WISH_STATUSES,
 } from '../data/options';
 import { computeFinancialSummary, type CategorySpend, type FinancialSummary } from './finance';
-import { classifyInspectionItem, computeInspectionProgress } from './inspection';
+import { classifyInspectionItem, computeInspectionProgress, formatItemDiagnosisSummary, readItemDiagnostics } from './inspection';
 import { evaluateReminder, sortEvaluatedReminders, type EvaluatedReminder, type ReminderDueStatus } from './project-maintenance';
-import { pct, sumCents, todayISO } from './utils';
+import { pct, sumCents, toLocalISODate, todayISO } from './utils';
+import { classifyForTriage, type TriageItemView } from './workflow';
 import type {
   Activity,
   AppSettings,
@@ -38,8 +39,11 @@ export interface GroupProgress {
   total: number;
   applicable: number;
   evaluated: number;
+  uninspected: number;
   ok: number;
   issues: number;
+  critical: number;
+  attention: number;
   wishes: number;
   inProgress: number;
   percentEvaluated: number;
@@ -58,6 +62,18 @@ export interface InspectionSummary {
   completionPct: number;
   byGroup: GroupProgress[];
   pendingItems: InspectionItem[];
+  pendingTriage: TriageItemView[];
+}
+
+export interface GroupedActivity {
+  id: string;
+  icon: string;
+  title: string;
+  subtitle?: string;
+  count: number;
+  latestAt: string;
+  dayISO: string;
+  items: Activity[];
 }
 
 export interface ProjectSummary {
@@ -101,6 +117,7 @@ export interface DashboardMetrics {
   maintenance: MaintenanceSummary;
   finance: FinanceSummary;
   recentActivity: Activity[];
+  groupedActivity: GroupedActivity[];
   isFreshStart: boolean;
 }
 
@@ -131,39 +148,81 @@ function computeVehicleCompleteness(v: Vehicle): VehicleCompleteness {
 
 function computeInspection(categories: InspectionCategory[], items: InspectionItem[]): InspectionSummary {
   const progress = computeInspectionProgress(items, categories);
+  const catMap = new Map<string, InspectionCategory>();
   const catGroupMap = new Map<string, AreaGroup>();
   const catKeyMap = new Map<string, string>();
   for (const c of categories) {
+    catMap.set(c.id, c);
     catGroupMap.set(c.id, c.group);
     catKeyMap.set(c.id, c.key);
   }
 
-  const groupStats = new Map<AreaGroup, { total: number; applicable: number; evaluated: number; ok: number; issues: number; wishes: number; inProgress: number }>();
+  const groupStats = new Map<
+    AreaGroup,
+    {
+      total: number;
+      applicable: number;
+      evaluated: number;
+      uninspected: number;
+      ok: number;
+      issues: number;
+      critical: number;
+      attention: number;
+      wishes: number;
+      inProgress: number;
+    }
+  >();
   for (const g of AREA_GROUPS) {
-    groupStats.set(g.value, { total: 0, applicable: 0, evaluated: 0, ok: 0, issues: 0, wishes: 0, inProgress: 0 });
+    groupStats.set(g.value, {
+      total: 0,
+      applicable: 0,
+      evaluated: 0,
+      uninspected: 0,
+      ok: 0,
+      issues: 0,
+      critical: 0,
+      attention: 0,
+      wishes: 0,
+      inProgress: 0,
+    });
   }
 
-  const pendingItems: InspectionItem[] = [];
+  const pendingTriageList: TriageItemView[] = [];
 
   for (const item of items) {
     const group = catGroupMap.get(item.categoryId) ?? 'exterior';
+    const catKey = catKeyMap.get(item.categoryId);
     const gs = groupStats.get(group)!;
     gs.total += 1;
 
-    const cls = classifyInspectionItem(item, catKeyMap.get(item.categoryId));
+    const cls = classifyInspectionItem(item, catKey);
     if (cls.bucket === 'na') continue;
 
     gs.applicable += 1;
 
     if (cls.bucket !== 'uninspected') {
       gs.evaluated += 1;
+    } else {
+      gs.uninspected += 1;
     }
 
     if (cls.bucket === 'ok') {
       gs.ok += 1;
     } else if (cls.bucket === 'issue') {
+      const severity = classifyForTriage(item, catKey);
       gs.issues += 1;
-      pendingItems.push(item);
+      if (severity === 'critical') {
+        gs.critical += 1;
+      } else {
+        gs.attention += 1;
+      }
+      pendingTriageList.push({
+        item,
+        category: catMap.get(item.categoryId),
+        severity: severity === 'critical' ? 'critical' : 'attention',
+        diagnosisSummary: formatItemDiagnosisSummary(item, catKey),
+        defects: readItemDiagnostics(item),
+      });
     } else if (cls.bucket === 'wish') {
       gs.wishes += 1;
     } else if (cls.bucket === 'in-progress') {
@@ -171,11 +230,14 @@ function computeInspection(categories: InspectionCategory[], items: InspectionIt
     }
   }
 
-  pendingItems.sort((a, b) => {
-    const pa = a.priority ? PRIORITY_RANK[a.priority] : 5;
-    const pb = b.priority ? PRIORITY_RANK[b.priority] : 5;
+  pendingTriageList.sort((a, b) => {
+    const sa = a.severity === 'critical' ? 0 : 1;
+    const sb = b.severity === 'critical' ? 0 : 1;
+    if (sa !== sb) return sa - sb;
+    const pa = a.item.priority ? PRIORITY_RANK[a.item.priority] : 5;
+    const pb = b.item.priority ? PRIORITY_RANK[b.item.priority] : 5;
     if (pa !== pb) return pa - pb;
-    return a.name.localeCompare(b.name, 'pt-BR');
+    return a.item.name.localeCompare(b.item.name, 'pt-BR');
   });
 
   const byGroup: GroupProgress[] = AREA_GROUPS.map((g) => {
@@ -187,7 +249,16 @@ function computeInspection(categories: InspectionCategory[], items: InspectionIt
       ...gs,
       percentEvaluated: pct(gs.evaluated, gs.applicable),
     };
-  }).filter((g) => g.total > 0);
+  })
+    .filter((g) => g.total > 0)
+    .sort((a, b) => {
+      if (b.critical !== a.critical) return b.critical - a.critical;
+      if (b.attention !== a.attention) return b.attention - a.attention;
+      if (b.issues !== a.issues) return b.issues - a.issues;
+      return a.label.localeCompare(b.label, 'pt-BR');
+    });
+
+  const topTriage = pendingTriageList.slice(0, 6);
 
   return {
     total: progress.total,
@@ -201,7 +272,8 @@ function computeInspection(categories: InspectionCategory[], items: InspectionIt
     highPriorityIssues: progress.criticalOrHigh,
     completionPct: progress.completionPct,
     byGroup,
-    pendingItems: pendingItems.slice(0, 6),
+    pendingItems: topTriage.map((t) => t.item),
+    pendingTriage: topTriage,
   };
 }
 
@@ -270,6 +342,64 @@ function computeFinance(expenses: Expense[], settings: AppSettings, todayStr: st
   return computeFinancialSummary(expenses, settings, todayStr);
 }
 
+function extractActivityPrefix(text: string): { prefix: string; detail: string } {
+  const idx = text.indexOf(':');
+  if (idx > 0 && idx <= 28) {
+    return {
+      prefix: text.slice(0, idx).trim(),
+      detail: text.slice(idx + 1).trim(),
+    };
+  }
+  return { prefix: '', detail: text.trim() };
+}
+
+/**
+ * Consolidates sequential activity entries of the same type/context on the same BRT day
+ * into concise summary rows so repetitive inspection updates do not flood the Dashboard feed.
+ */
+export function groupRecentActivities(activities: Activity[], limit = 8): GroupedActivity[] {
+  const sorted = [...activities].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  const groups: GroupedActivity[] = [];
+
+  for (const act of sorted) {
+    const dayISO = toLocalISODate(act.at) || act.at.slice(0, 10);
+    const { prefix, detail } = extractActivityPrefix(act.text);
+    const contextKey = `${dayISO}|${act.icon}|${prefix.toLowerCase()}`;
+    const last = groups[groups.length - 1];
+    const lastPrefix = last ? extractActivityPrefix(last.items[0].text).prefix.toLowerCase() : '';
+    const lastKey = last ? `${last.dayISO}|${last.icon}|${lastPrefix}` : '';
+
+    if (last && prefix && contextKey === lastKey) {
+      last.items.push(act);
+      last.count = last.items.length;
+      const latestDetail = extractActivityPrefix(last.items[0].text).detail;
+      if (prefix.toLowerCase() === 'inspeção' || prefix.toLowerCase() === 'inspecao') {
+        last.title = `Inspeção: ${last.count} itens atualizados`;
+      } else {
+        last.title = `${prefix}: ${last.count} atualizações`;
+      }
+      if (latestDetail) {
+        last.subtitle = `Mais recente: ${latestDetail}`;
+      }
+    } else {
+      if (groups.length >= limit) break;
+      groups.push({
+        id: act.id,
+        icon: act.icon,
+        title: act.text,
+        count: 1,
+        latestAt: act.at,
+        dayISO,
+        items: [act],
+      });
+      // Prevent unused warning when single item
+      void detail;
+    }
+  }
+
+  return groups;
+}
+
 export function computeDashboardMetrics(input: DashboardInput): DashboardMetrics {
   const todayStr = input.today ?? todayISO();
   const vehicle = computeVehicleCompleteness(input.vehicle);
@@ -278,9 +408,9 @@ export function computeDashboardMetrics(input: DashboardInput): DashboardMetrics
   const maintenance = evaluateReminders(input.reminders, input.vehicle.mileage, input.settings, todayStr);
   const finance = computeFinance(input.expenses, input.settings, todayStr);
 
-  const recentActivity = [...input.activities]
-    .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
-    .slice(0, 8);
+  const sortedActivities = [...input.activities].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  const recentActivity = sortedActivities.slice(0, 8);
+  const groupedActivity = groupRecentActivities(sortedActivities, 8);
 
   const isFreshStart =
     inspection.evaluated === 0 &&
@@ -295,6 +425,7 @@ export function computeDashboardMetrics(input: DashboardInput): DashboardMetrics
     maintenance,
     finance,
     recentActivity,
+    groupedActivity,
     isFreshStart,
   };
 }

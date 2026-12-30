@@ -863,6 +863,25 @@ export function addMonthsToYM(ym: string, offset: number): string {
   return `${y}-${String(mo + 1).padStart(2, '0')}`;
 }
 
+/**
+ * Returns the default calendar month ('YYYY-MM') for newly created Action Plans in BRT.
+ * Whenever 5 or fewer days remain in the current month, pre-selects the next month.
+ */
+export function defaultActionPlanMonth(dateISO = todayISO()): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateISO);
+  if (!match) return currentYearMonth();
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const remainingDays = daysInMonth - day;
+  const ym = `${match[1]}-${match[2]}`;
+  if (remainingDays <= 5) {
+    return addMonthsToYM(ym, 1);
+  }
+  return ym;
+}
+
 export function formatMonthPT(ym?: string | null): string {
   if (!ym) return 'Sem mês definido';
   const m = ym.match(/^(\d{4})-(0[1-9]|1[0-2])$/);

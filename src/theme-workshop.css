@@ -101,8 +101,8 @@
   --surface: #faf7f0;
   --surface-2: #eae5d9;
   --surface-hover: #e1dacb;
-  --sidebar-bg: #15171c;
-  --topbar-bg: rgba(240, 236, 226, 0.92);
+  --sidebar-bg: #e7e2d5;
+  --topbar-bg: rgba(240, 236, 226, 0.94);
   --grid-line: rgba(24, 26, 31, 0.045);
   --sheen: rgba(255, 255, 255, 0.85);
 
@@ -111,8 +111,8 @@
   --border-subtle: #e3ddd0;
 
   --text: #17191f;
-  --text-secondary: #484d57;
-  --text-muted: #6c727e;
+  --text-secondary: #373c46;
+  --text-muted: #525866;
   --text-on-accent: #faf7f0;
 
   --accent: #c25e00;
@@ -1139,4 +1139,337 @@ body {
   .date-range-inline {
     grid-template-columns: 1fr;
   }
+}
+
+/* =====================================================================
+ * Cohesive Light Theme Sidebar (garagem iluminada / leitura ao sol)
+ * ===================================================================== */
+
+:root[data-theme='claro'] .sidebar {
+  background: var(--sidebar-bg);
+  border-right: 1px solid rgba(23, 25, 31, 0.12);
+  color: var(--text);
+}
+:root[data-theme='claro'] .sidebar-brand {
+  border-bottom-color: rgba(23, 25, 31, 0.1);
+}
+:root[data-theme='claro'] .brand-name {
+  color: #17191f;
+}
+:root[data-theme='claro'] .brand-sub {
+  color: #525866;
+}
+:root[data-theme='claro'] .sidebar-vehicle {
+  background: rgba(255, 255, 255, 0.6);
+  border-color: rgba(23, 25, 31, 0.12);
+  border-left-color: var(--accent);
+}
+:root[data-theme='claro'] .sidebar-vehicle:hover {
+  background: rgba(255, 255, 255, 0.85);
+  border-color: var(--accent-border);
+}
+:root[data-theme='claro'] .sidebar-vehicle-thumb {
+  background: #f0ece2;
+  border-color: rgba(23, 25, 31, 0.14);
+}
+:root[data-theme='claro'] .sidebar-vehicle-name {
+  color: #17191f;
+}
+:root[data-theme='claro'] .sidebar-vehicle-meta {
+  color: #4b5260;
+}
+:root[data-theme='claro'] .nav-section-label {
+  color: #525866;
+}
+:root[data-theme='claro'] .nav-item {
+  color: #373c46;
+}
+:root[data-theme='claro'] .nav-item:hover {
+  background: rgba(23, 25, 31, 0.06);
+  color: #17191f;
+}
+:root[data-theme='claro'] .nav-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: #17191f;
+}
+:root[data-theme='claro'] .nav-badge {
+  background: rgba(185, 28, 28, 0.12);
+  color: #991b1b;
+  border-color: rgba(185, 28, 28, 0.32);
+}
+:root[data-theme='claro'] .sidebar-controls {
+  border-top-color: rgba(23, 25, 31, 0.1);
+}
+:root[data-theme='claro'] .theme-switch-bar {
+  background: rgba(23, 25, 31, 0.08);
+  border-color: rgba(23, 25, 31, 0.12);
+}
+:root[data-theme='claro'] .theme-switch-btn {
+  color: #373c46;
+}
+:root[data-theme='claro'] .theme-switch-btn:hover {
+  color: #17191f;
+}
+:root[data-theme='claro'] .sidebar-foot {
+  border-top-color: rgba(23, 25, 31, 0.1);
+  color: #4b5260;
+}
+:root[data-theme='claro'] .sidebar-backup-link {
+  color: #373c46;
+}
+:root[data-theme='claro'] .sidebar-backup-link:hover {
+  color: var(--accent-strong);
+}
+
+/* =====================================================================
+ * Sticky Topbar Scroll Breathing Room
+ * ===================================================================== */
+
+.content {
+  scroll-margin-top: calc(var(--topbar-h) + 20px);
+}
+.page-head {
+  padding-top: 4px;
+  scroll-margin-top: calc(var(--topbar-h) + 20px);
+}
+.page-title {
+  scroll-margin-top: calc(var(--topbar-h) + 20px);
+}
+
+/* =====================================================================
+ * Photo Loading Skeleton (distinguished from empty state)
+ * ===================================================================== */
+
+@keyframes photoSkeletonShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.photo-skeleton {
+  width: 100%;
+  height: 100%;
+  min-height: 36px;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 25%,
+    var(--surface-hover) 50%,
+    var(--surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: photoSkeletonShimmer 1.35s ease-in-out infinite;
+}
+
+.photo-skeleton-viewer {
+  min-height: 220px;
+  border-radius: var(--radius);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .photo-skeleton {
+    animation: none;
+  }
+}
+
+/* =====================================================================
+ * Risk-Prioritized Dashboard: Stacked Area Bars, Pending Shortcuts & Grouped Activity
+ * ===================================================================== */
+
+.stacked-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 2px 9px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.stacked-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.stacked-bar {
+  display: flex;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+.stacked-seg {
+  height: 100%;
+  transition: width 220ms ease;
+}
+.stacked-seg-ok {
+  background: var(--success);
+}
+.stacked-seg-attention {
+  background: var(--warning);
+}
+.stacked-seg-critical {
+  background: var(--danger);
+}
+.stacked-seg-uninspected {
+  background: var(--border-strong);
+  opacity: 0.55;
+}
+
+.dash-pending-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dash-pending-link {
+  flex: 1 1 180px;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+.dash-pending-link:hover .item-row-title {
+  color: var(--accent);
+}
+.dash-pending-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.dash-plan-btn {
+  white-space: nowrap;
+}
+.dash-plan-btn.is-done {
+  color: var(--success);
+  opacity: 0.9;
+}
+
+.activity-body {
+  min-width: 0;
+  flex: 1;
+}
+.activity-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.activity-sub {
+  font-size: 12px;
+  margin-top: 2px;
+  overflow-wrap: break-word;
+}
+
+/* =====================================================================
+ * Preventive Maintenance Starter Pack & Two-Layer Product Form
+ * ===================================================================== */
+
+.starter-pack-card {
+  border-left: 3px solid var(--accent);
+}
+.starter-pack-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.starter-pack-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.starter-pack-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.starter-pack-item-info {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.starter-pack-item-title {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+.starter-pack-item-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.starter-pack-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 600px) {
+  .starter-pack-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ai-scan-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px dashed var(--accent-border);
+}
+.ai-scan-bar-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.ai-scan-bar-copy strong {
+  font-size: 13px;
+}
+.ai-scan-bar-copy span {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.details-accordion-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+}
+.details-accordion-toggle:hover {
+  border-color: var(--accent-border);
+  background: var(--surface-hover);
+}
+.details-accordion-body {
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  padding: 14px;
+  background: var(--bg-elev);
 }

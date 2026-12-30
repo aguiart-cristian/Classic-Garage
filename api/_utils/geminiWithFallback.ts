@@ -40,6 +40,8 @@ export interface GeminiJsonRequest {
   temperature?: number;
   primaryModel?: string;
   fallbackModel?: string;
+  /** Optional inline images for multimodal JSON extraction (e.g., receipts / listings). */
+  images?: { mimeType: string; base64: string }[];
   /** Backoff delays in ms: [before retry 2 on primary, before fallback model]. Default: [600, 1200]. */
   retryDelaysMs?: [number, number];
   /** Total wall-clock budget in ms (must stay < 10_000ms for Vercel Serverless). Default: 9_200. */
@@ -376,8 +378,17 @@ async function executeGeminiWithFallback(
 export async function callGeminiJsonWithFallback(
   req: GeminiJsonRequest,
 ): Promise<GeminiFallbackResult> {
+  const parts: Record<string, unknown>[] = [{ text: req.prompt }];
+  for (const img of req.images ?? []) {
+    parts.push({
+      inlineData: {
+        mimeType: img.mimeType || 'image/jpeg',
+        data: img.base64,
+      },
+    });
+  }
   const requestBody: Record<string, unknown> = {
-    contents: [{ role: 'user', parts: [{ text: req.prompt }] }],
+    contents: [{ role: 'user', parts }],
     generationConfig: {
       temperature: req.temperature ?? 0.25,
       responseMimeType: 'application/json',

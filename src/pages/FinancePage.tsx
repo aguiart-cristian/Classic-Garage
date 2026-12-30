@@ -7,7 +7,7 @@
  * - Formulário simples com 3 campos: Data (hoje), Descrição e Valor em reais (centavos inteiros).
  * - Preserva 100% dos campos existentes ao editar e limpa vínculos atomicamente ao excluir.
  */
-import { useMemo, useState } from 'preact/hooks';
+import { useMemo, useRef, useState } from 'preact/hooks';
 import { EXPENSE_CATEGORY, labelOf } from '../data/options';
 import { deleteExpense, newExpense, saveExpense } from '../db/repo';
 import {
@@ -17,6 +17,7 @@ import {
   settledAmountOfOp,
 } from '../lib/finance';
 import { formatBRL, formatDate, sumCents, todayISO } from '../lib/utils';
+import { extractDocumentFromImage } from '../services/documentExtract';
 import { useApp, useCollection } from '../state/hooks';
 import type {
   Expense,
@@ -92,6 +93,9 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [scanningImage, setScanningImage] = useState(false);
+  const [scanNotice, setScanNotice] = useState<{ tone: 'info' | 'warning'; text: string } | null>(null);
+  const scanInputRef = useRef<HTMLInputElement>(null);
 
   // Confirmação de "Marcar como pago"
   const [markPaidTarget, setMarkPaidTarget] = useState<Expense | null>(null);
@@ -105,6 +109,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
     setEditing(null);
     setForm({ date: todayISO(), description: '', category: 'manutencao', amount: null });
     setFormError(null);
+    setScanNotice(null);
     setModalOpen(true);
   }
 
@@ -117,7 +122,41 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
       amount: item.amount,
     });
     setFormError(null);
+    setScanNotice(null);
     setModalOpen(true);
+  }
+
+  async function handleScanReceipt(files: FileList | null) {
+    const file = files?.[0];
+    if (!file) return;
+    setScanningImage(true);
+    setScanNotice(null);
+    setFormError(null);
+    try {
+      const res = await extractDocumentFromImage(file, 'receipt');
+      if (!res.ok) {
+        setScanNotice({ tone: 'warning', text: res.reason });
+        return;
+      }
+      const d = res.data;
+      const combinedDesc =
+        d.name && d.store && !d.name.toLowerCase().includes(d.store.toLowerCase())
+          ? `${d.name} — ${d.store}`
+          : d.name || d.store;
+      setForm((prev) => ({
+        date: d.date || prev.date || todayISO(),
+        description: combinedDesc || prev.description,
+        category: d.expenseCategory || prev.category,
+        amount: d.amountCents !== null ? d.amountCents : prev.amount,
+      }));
+      setScanNotice({
+        tone: 'info',
+        text: 'Dados preenchidos pela imagem — revise todos os campos antes de salvar.',
+      });
+    } finally {
+      setScanningImage(false);
+      if (scanInputRef.current) scanInputRef.current.value = '';
+    }
   }
 
   async function handleSave(e: Event) {
@@ -465,6 +504,31 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
         }
       >
         <form id="simple-expense-form" class="stack" onSubmit={handleSave}>
+          <div class="ai-scan-bar">
+            <div class="ai-scan-bar-copy">
+              <strong>Preencher por comprovante ou print</strong>
+              <span>Tire foto da nota ou envie um print para sugerir os campos.</span>
+            </div>
+            <input
+              ref={scanInputRef}
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(e) => void handleScanReceipt((e.currentTarget as HTMLInputElement).files)}
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="camera"
+              loading={scanningImage}
+              disabled={saving}
+              onClick={() => scanInputRef.current?.click()}
+            >
+              {scanningImage ? 'Lendo imagem com IA...' : 'Ler foto ou print com IA'}
+            </Button>
+          </div>
+
+          {scanNotice && <Alert tone={scanNotice.tone}>{scanNotice.text}</Alert>}
           {formError && <Alert tone="danger">{formError}</Alert>}
 
           {editing && buildLinkWarnings(editing).length > 0 && (

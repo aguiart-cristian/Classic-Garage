@@ -3,6 +3,7 @@
  * Sem acesso direto ao IndexedDB — totalmente testável em isolamento.
  */
 import { PRIORITY_RANK, RESTORATION_TYPES, UPGRADE_TYPES } from '../data/options';
+import { vehicleToProfile } from './catalog-filter';
 import { addMonths, daysBetween, matches, normalize, parseISODate, todayISO } from './utils';
 import type {
   AppSettings,
@@ -15,6 +16,7 @@ import type {
   ProjectStatus,
   ProjectType,
   Reminder,
+  Vehicle,
 } from '../types';
 
 /* ------------------------------------------------------------------ */
@@ -279,7 +281,16 @@ export function evaluateReminder(
   }
 
   let status: ReminderDueStatus = 'sem-base';
-  if (daysLeft === null && kmLeft === null) {
+  const hasAnyBase =
+    daysLeft !== null ||
+    kmLeft !== null ||
+    Boolean(reminder.nextDueDate) ||
+    (reminder.nextDueKm !== null && reminder.nextDueKm !== undefined);
+
+  if (!hasAnyBase && reminder.unknownHistory) {
+    // Unknown history stays immediately active until the first service is logged
+    status = 'atrasado';
+  } else if (daysLeft === null && kmLeft === null) {
     status = 'sem-base';
   } else if ((daysLeft !== null && daysLeft < 0) || (kmLeft !== null && kmLeft < 0)) {
     status = 'atrasado';
@@ -293,6 +304,125 @@ export function evaluateReminder(
   }
 
   return { reminder, status, nextDate, daysLeft, nextKm, kmLeft };
+}
+
+export interface PreventiveStarterDraft {
+  key: string;
+  title: string;
+  type: MaintenanceType;
+  component: string;
+  intervalKm: number | null;
+  intervalMonths: number | null;
+  lastDate: string;
+  lastKm: number | null;
+  unknownHistory: boolean;
+  included: boolean;
+  notes: string;
+}
+
+/**
+ * Generates the 6-item preventive maintenance starter pack tailored to the active vehicle's
+ * engine timing system (belt vs chain). Users may fill last service date/km or keep
+ * "Desconheço o histórico" so alerts remain active immediately until the first service is logged.
+ */
+export function buildPreventiveStarterPack(vehicle: Vehicle): PreventiveStarterDraft[] {
+  const profile = vehicleToProfile(vehicle);
+  const isChain = profile.timingSystem === 'chain';
+
+  return [
+    {
+      key: 'engine-oil',
+      title: 'Óleo do motor',
+      type: 'troca-oleo',
+      component: 'Óleo do motor',
+      intervalKm: 10000,
+      intervalMonths: 6,
+      lastDate: '',
+      lastKm: null,
+      unknownHistory: true,
+      included: true,
+      notes: 'Confira viscosidade, especificação e capacidade no manual do proprietário.',
+    },
+    {
+      key: 'filters',
+      title: 'Filtros (óleo, ar, combustível e cabine)',
+      type: 'filtros',
+      component: 'Conjunto de filtros',
+      intervalKm: 10000,
+      intervalMonths: 12,
+      lastDate: '',
+      lastKm: null,
+      unknownHistory: true,
+      included: true,
+      notes: 'Revise filtros de óleo, ar do motor, combustível e ar-condicionado (se equipado).',
+    },
+    isChain
+      ? {
+          key: 'timing-system',
+          title: 'Corrente de comando',
+          type: 'motor',
+          component: 'Corrente de comando',
+          intervalKm: 60000,
+          intervalMonths: 48,
+          lastDate: '',
+          lastKm: null,
+          unknownHistory: true,
+          included: true,
+          notes: 'Verificação de ruídos a frio, tensão e guias da corrente de comando.',
+        }
+      : {
+          key: 'timing-system',
+          title: 'Correia dentada e tensor',
+          type: 'motor',
+          component: 'Correia dentada',
+          intervalKm: 50000,
+          intervalMonths: 36,
+          lastDate: '',
+          lastKm: null,
+          unknownHistory: true,
+          included: true,
+          notes: 'Troca preventiva essencial para evitar danos graves ao motor; confirme o intervalo no manual.',
+        },
+    {
+      key: 'brake-fluid',
+      title: 'Fluido de freio',
+      type: 'freios',
+      component: 'Fluido de freio',
+      intervalKm: 30000,
+      intervalMonths: 24,
+      lastDate: '',
+      lastKm: null,
+      unknownHistory: true,
+      included: true,
+      notes: 'O fluido absorve umidade com o tempo. Confirme a especificação (ex.: DOT 4) no manual.',
+    },
+    {
+      key: 'coolant',
+      title: 'Líquido de arrefecimento',
+      type: 'arrefecimento',
+      component: 'Arrefecimento',
+      intervalKm: 30000,
+      intervalMonths: 24,
+      lastDate: '',
+      lastKm: null,
+      unknownHistory: true,
+      included: true,
+      notes: 'Verifique cor, nível e concentração do aditivo com água desmineralizada.',
+    },
+    {
+      key: 'tire-rotation',
+      title: 'Rodízio de pneus',
+      type: 'pneus',
+      component: 'Pneus',
+      intervalKm: 10000,
+      intervalMonths: 6,
+      lastDate: '',
+      lastKm: null,
+      unknownHistory: true,
+      included: true,
+      notes: 'Inclua checagem de desgaste irregular, calibragem e alinhamento/balanceamento se necessário.',
+    },
+  ];
 }
 
 export function sortEvaluatedReminders(list: EvaluatedReminder[]): EvaluatedReminder[] {

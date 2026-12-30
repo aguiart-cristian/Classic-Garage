@@ -45,8 +45,8 @@ function loadImage(blob: Blob): Promise<HTMLImageElement> {
     const url = URL.createObjectURL(blob);
     const img = new Image();
     img.onload = () => {
+      URL.revokeObjectURL(url);
       resolve(img);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -62,6 +62,29 @@ function canvasToBlob(canvas: HTMLCanvasElement, type = 'image/jpeg', quality = 
   });
 }
 
+/**
+ * Encodes a canvas trying WebP first and falling back to JPEG whenever the browser
+ * does not support WebP encoding (e.g., Safari silently falls back to PNG).
+ */
+async function encodeCanvasWithFallback(
+  canvas: HTMLCanvasElement,
+  preferredMime: 'image/webp' | 'image/jpeg' = 'image/webp',
+  quality = 0.84,
+): Promise<{ blob: Blob; mime: string }> {
+  if (preferredMime === 'image/webp') {
+    try {
+      const webpBlob = await canvasToBlob(canvas, 'image/webp', quality);
+      if (webpBlob.type === 'image/webp') {
+        return { blob: webpBlob, mime: 'image/webp' };
+      }
+    } catch {
+      /* fallback to JPEG below */
+    }
+  }
+  const jpegBlob = await canvasToBlob(canvas, 'image/jpeg', quality);
+  return { blob: jpegBlob, mime: jpegBlob.type || 'image/jpeg' };
+}
+
 function drawScaled(source: CanvasImageSource, sw: number, sh: number, maxSide: number): HTMLCanvasElement {
   const scale = Math.min(1, maxSide / Math.max(sw, sh));
   const w = Math.max(1, Math.round(sw * scale));
@@ -75,12 +98,82 @@ function drawScaled(source: CanvasImageSource, sw: number, sh: number, maxSide: 
   return canvas;
 }
 
+export interface ProcessedImageResult {
+  primaryBlob: Blob;
+  primaryMime: string;
+  thumbBlob: Blob;
+  thumbMime: string;
+  width: number;
+  height: number;
+  compressed: boolean;
+}
+
+/**
+ * Shared client-side Canvas image processor:
+ * - Resizes and compresses the primary image (default max 1600px longest edge) using WebP with automatic JPEG fallback.
+ * - Generates a lightweight thumbnail (default max 380px longest edge).
+ */
+export async function processImageForUpload(
+  blob: Blob,
+  opts?: {
+    maxSide?: number;
+    thumbMaxSide?: number;
+    quality?: number;
+    thumbQuality?: number;
+  },
+): Promise<ProcessedImageResult> {
+  const maxSide = opts?.maxSide ?? 1600;
+  const thumbMaxSide = opts?.thumbMaxSide ?? 380;
+  const quality = opts?.quality ?? 0.84;
+  const thumbQuality = opts?.thumbQuality ?? 0.74;
+
+  const img = await loadImage(blob);
+  const naturalW = img.naturalWidth || 1;
+  const naturalH = img.naturalHeight || 1;
+
+  const primaryCanvas = drawScaled(img, naturalW, naturalH, maxSide);
+  const primary = await encodeCanvasWithFallback(primaryCanvas, 'image/webp', quality);
+
+  const thumbCanvas = drawScaled(img, naturalW, naturalH, thumbMaxSide);
+  const thumb = await encodeCanvasWithFallback(thumbCanvas, 'image/webp', thumbQuality);
+
+  return {
+    primaryBlob: primary.blob,
+    primaryMime: primary.mime,
+    thumbBlob: thumb.blob,
+    thumbMime: thumb.mime,
+    width: primaryCanvas.width,
+    height: primaryCanvas.height,
+    compressed: true,
+  };
+}
+
+/**
+ * Resizes and compresses an image specifically before sending to the AI document reader.
+ * Uses WebP with automatic JPEG fallback and returns clean base64 (without `data:` prefix).
+ */
+export async function compressImageForAI(
+  file: Blob,
+  maxSide = 1400,
+  quality = 0.8,
+): Promise<{ mimeType: string; base64: string; bytes: number }> {
+  const img = await loadImage(file);
+  const canvas = drawScaled(img, img.naturalWidth || 1, img.naturalHeight || 1, maxSide);
+  const encoded = await encodeCanvasWithFallback(canvas, 'image/webp', quality);
+  const base64 = await blobToBase64(encoded.blob);
+  return {
+    mimeType: encoded.mime,
+    base64,
+    bytes: encoded.blob.size,
+  };
+}
+
 /** Redimensiona uma imagem mantendo a proporção. */
 export async function resizeImage(blob: Blob, maxSide: number, quality = 0.85): Promise<{ blob: Blob; width: number; height: number }> {
   const img = await loadImage(blob);
   const canvas = drawScaled(img, img.naturalWidth, img.naturalHeight, maxSide);
-  const out = await canvasToBlob(canvas, 'image/jpeg', quality);
-  return { blob: out, width: canvas.width, height: canvas.height };
+  const out = await encodeCanvasWithFallback(canvas, 'image/webp', quality);
+  return { blob: out.blob, width: canvas.width, height: canvas.height };
 }
 
 /* ------------------------------------------------------------------ */
@@ -94,7 +187,10 @@ function loadVideo(blob: Blob): Promise<{ video: HTMLVideoElement; url: string }
     video.preload = 'auto';
     video.muted = true;
     video.playsInline = true;
-    const timer = setTimeout(() => reject(new Error('Tempo esgotado ao ler o vídeo.')), 20000);
+    const timer = setTimeout(() => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Tempo esgotado ao ler o vídeo.'));
+    }, 20000);
     video.onloadeddata = () => {
       clearTimeout(timer);
       resolve({ video, url });
@@ -197,30 +293,50 @@ export async function addMediaFiles(files: File[] | FileList, opts: AddMediaOpti
       let height: number | null = null;
       let duration: number | null = null;
       let thumb: Blob | null = null;
+      let thumbMime: string | undefined;
+      let compressed = false;
       let mime = file.type || 'application/octet-stream';
 
       if (kind === 'image') {
         try {
-          const img = await loadImage(file);
-          width = img.naturalWidth;
-          height = img.naturalHeight;
-          const big = Math.max(width, height) > 2560 || file.size > 3 * 1024 * 1024;
-          if (settings.optimizeImages && big && mime !== 'image/gif') {
-            const r = await resizeImage(file, 2560, 0.88);
-            if (r.blob.size < file.size) {
-              blob = r.blob;
-              width = r.width;
-              height = r.height;
-              mime = 'image/jpeg';
+          if (mime !== 'image/gif') {
+            const processed = await processImageForUpload(file, {
+              maxSide: 1600,
+              thumbMaxSide: 380,
+              quality: 0.84,
+              thumbQuality: 0.74,
+            });
+            width = processed.width;
+            height = processed.height;
+            thumb = processed.thumbBlob;
+            thumbMime = processed.thumbMime;
+            if (settings.optimizeImages !== false) {
+              const resized = processed.primaryBlob.size < file.size || file.size > 250 * 1024;
+              if (resized) {
+                blob = processed.primaryBlob;
+                mime = processed.primaryMime;
+                compressed = processed.compressed;
+              }
             }
+          } else {
+            const img = await loadImage(file);
+            width = img.naturalWidth;
+            height = img.naturalHeight;
+            const thumbEncoded = await encodeCanvasWithFallback(
+              drawScaled(img, img.naturalWidth, img.naturalHeight, 380),
+              'image/webp',
+              0.74,
+            );
+            thumb = thumbEncoded.blob;
+            thumbMime = thumbEncoded.mime;
           }
-          thumb = await canvasToBlob(drawScaled(img, img.naturalWidth, img.naturalHeight, 400), 'image/jpeg', 0.75);
         } catch {
           // Formato que o navegador não decodifica (ex.: HEIC em alguns aparelhos): guarda o original sem miniatura.
         }
       } else if (kind === 'video') {
         const info = await videoInfo(file);
         thumb = info.thumb;
+        thumbMime = info.thumb ? info.thumb.type || 'image/jpeg' : undefined;
         width = info.width;
         height = info.height;
         duration = info.duration;
@@ -244,6 +360,8 @@ export async function addMediaFiles(files: File[] | FileList, opts: AddMediaOpti
         categoryId: opts.categoryId || '',
         refs: [...new Set(opts.refs || [])],
         hasThumb: !!thumb,
+        ...(thumbMime ? { thumbnailMime: thumbMime } : {}),
+        ...(compressed ? { compressed: true } : {}),
         createdAt: now,
         updatedAt: now,
       };

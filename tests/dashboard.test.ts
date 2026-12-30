@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, newCategory, newExpense, newInspectionItem, newProjectItem, newReminder, newVehicle } from '../src/db/repo';
-import { computeDashboardMetrics } from '../src/lib/dashboard';
+import { computeDashboardMetrics, groupRecentActivities } from '../src/lib/dashboard';
 
 describe('computeDashboardMetrics', () => {
   it('lida corretamente com um banco recém-criado (sem dados fictícios)', () => {
@@ -113,5 +113,67 @@ describe('computeDashboardMetrics', () => {
     expect(m.maintenance.items[0].reminder.title).toBe('Troca de óleo');
 
     expect(m.recentActivity[0].text).toBe('Recente');
+  });
+
+  it('orders areas by risk priority with stacked counts and sorts critical items first', () => {
+    const v = newVehicle();
+    const catExt = newCategory(v.id, { group: 'exterior', name: 'Carroceria' });
+    const catMech = newCategory(v.id, { group: 'mecanica', name: 'Motor' });
+    const catSafety = newCategory(v.id, { group: 'seguranca', name: 'Freios', key: 'freios' });
+
+    const items = [
+      // Exterior: 1 attention
+      newInspectionItem(v.id, catExt.id, { name: 'Pintura', status: 'limpeza', priority: 'baixa' }),
+      // Mecânica: 2 ok, 1 uninspected
+      newInspectionItem(v.id, catMech.id, { name: 'Óleo', status: 'bom' }),
+      newInspectionItem(v.id, catMech.id, { name: 'Velas', status: 'bom' }),
+      newInspectionItem(v.id, catMech.id, { name: 'Correia', status: 'nao-avaliado' }),
+      // Segurança: 1 critical
+      newInspectionItem(v.id, catSafety.id, { name: 'Pastilhas de freio', status: 'substituir', priority: 'critica' }),
+    ];
+
+    const m = computeDashboardMetrics({
+      vehicle: v,
+      categories: [catExt, catMech, catSafety],
+      items,
+      projectItems: [],
+      expenses: [],
+      reminders: [],
+      activities: [],
+      settings: { ...DEFAULT_SETTINGS },
+      today: '2026-12-20',
+    });
+
+    // Critical area comes first, then attention, then clean areas
+    expect(m.inspection.byGroup.map((g) => g.group)).toEqual(['seguranca', 'exterior', 'mecanica']);
+    expect(m.inspection.byGroup[0].critical).toBe(1);
+    expect(m.inspection.byGroup[1].attention).toBe(1);
+    expect(m.inspection.byGroup[2].ok).toBe(2);
+    expect(m.inspection.byGroup[2].uninspected).toBe(1);
+
+    // Risk-first pending list
+    expect(m.inspection.pendingTriage[0].severity).toBe('critical');
+    expect(m.inspection.pendingTriage[0].item.name).toBe('Pastilhas de freio');
+    expect(m.inspection.pendingTriage[1].severity).toBe('attention');
+  });
+
+  it('groups sequential same-day BRT activity updates without hiding different events', () => {
+    const grouped = groupRecentActivities([
+      { id: '1', vehicleId: 'v1', icon: 'checkCircle', text: 'Inspeção: "Farol esquerdo"', at: '2026-12-20T18:00:00Z', link: '' },
+      { id: '2', vehicleId: 'v1', icon: 'checkCircle', text: 'Inspeção: "Farol direito"', at: '2026-12-20T17:50:00Z', link: '' },
+      { id: '3', vehicleId: 'v1', icon: 'checkCircle', text: 'Inspeção: "Lanterna"', at: '2026-12-20T17:40:00Z', link: '' },
+      { id: '4', vehicleId: 'v1', icon: 'money', text: 'Gasto: "Óleo 5W30"', at: '2026-12-20T16:00:00Z', link: '' },
+      // Previous day in BRT (2026-12-20T01:00Z = 2026-12-19 22:00 BRT)
+      { id: '5', vehicleId: 'v1', icon: 'checkCircle', text: 'Inspeção: "Pneu dianteiro"', at: '2026-12-20T01:00:00Z', link: '' },
+    ]);
+
+    expect(grouped.length).toBe(3);
+    expect(grouped[0].count).toBe(3);
+    expect(grouped[0].title).toBe('Inspeção: 3 itens atualizados');
+    expect(grouped[0].subtitle).toContain('Farol esquerdo');
+    expect(grouped[1].count).toBe(1);
+    expect(grouped[1].title).toBe('Gasto: "Óleo 5W30"');
+    expect(grouped[2].count).toBe(1);
+    expect(grouped[2].title).toBe('Inspeção: "Pneu dianteiro"');
   });
 });

@@ -97,7 +97,15 @@ function OriginalMediaView({ media, zoom = 1 }: { media: MediaRecord; zoom?: num
       </Alert>
     );
   }
-  if (!blobUrl) return <p class="muted">Carregando mídia original…</p>;
+  if (!blobUrl) {
+    return (
+      <div
+        class="photo-skeleton photo-skeleton-viewer"
+        role="status"
+        aria-label="Carregando mídia original"
+      />
+    );
+  }
   if (media.kind === 'video') {
     return <video class="media-viewer-el" src={blobUrl} controls playsInline preload="metadata" />;
   }

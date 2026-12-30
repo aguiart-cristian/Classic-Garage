@@ -1997,9 +1997,66 @@ export function newReminder(vehicleId: ID, partial: Partial<Reminder> = {}): Rem
 }
 
 export async function saveReminder(r: Reminder): Promise<Reminder> {
-  const next = { ...r, updatedAt: nowISO() };
+  const hasHistory = Boolean(r.lastDate || (r.lastKm !== null && r.lastKm !== undefined));
+  const next: Reminder = {
+    ...r,
+    unknownHistory: hasHistory ? false : Boolean(r.unknownHistory),
+    updatedAt: nowISO(),
+  };
   await putOne('reminders', next);
   return next;
+}
+
+export async function activatePreventiveStarterPack(
+  vehicleId: ID,
+  drafts: {
+    title: string;
+    type: MaintenanceType;
+    component?: string;
+    intervalKm: number | null;
+    intervalMonths: number | null;
+    lastDate?: string;
+    lastKm?: number | null;
+    unknownHistory?: boolean;
+    notes?: string;
+  }[],
+): Promise<Reminder[]> {
+  const existing = await getByVehicle<Reminder>('reminders', vehicleId);
+  const existingTitles = new Set(existing.map((r) => normalize(r.title)));
+  const created: Reminder[] = [];
+
+  for (const d of drafts) {
+    const cleanTitle = d.title.trim();
+    if (!cleanTitle || existingTitles.has(normalize(cleanTitle))) continue;
+    const hasHistory = Boolean(d.lastDate || (d.lastKm !== null && d.lastKm !== undefined));
+    const rec = newReminder(vehicleId, {
+      title: cleanTitle,
+      type: d.type,
+      component: (d.component || '').trim(),
+      intervalKm: d.intervalKm,
+      intervalMonths: d.intervalMonths,
+      lastDate: hasHistory ? d.lastDate || '' : '',
+      lastKm: hasHistory ? (d.lastKm ?? null) : null,
+      unknownHistory: hasHistory ? false : Boolean(d.unknownHistory ?? true),
+      source: 'dono',
+      sourceNote: 'Pacote inicial de manutenção preventiva',
+      notes: (d.notes || '').trim(),
+      active: true,
+    });
+    await putOne('reminders', rec);
+    existingTitles.add(normalize(cleanTitle));
+    created.push(rec);
+  }
+
+  if (created.length > 0) {
+    await logActivity(
+      vehicleId,
+      `Manutenção preventiva: pacote inicial ativado (${created.length} itens)`,
+      'clock',
+      '#/manutencao',
+    );
+  }
+  return created;
 }
 
 export async function deleteReminder(id: ID): Promise<void> {

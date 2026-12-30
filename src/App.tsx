@@ -1,4 +1,4 @@
-import { useMemo } from 'preact/hooks';
+import { useEffect, useMemo } from 'preact/hooks';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
@@ -43,6 +43,10 @@ function Workspace() {
   const route = useRoute();
   const activeNav = findNavByPath(route.path);
   const { vehicle, settings } = useApp();
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [route.path]);
 
   const categories = useCollection<InspectionCategory>('inspectionCategories', vehicle.id);
   const items = useCollection<InspectionItem>('inspectionItems', vehicle.id);

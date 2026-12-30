@@ -48,7 +48,7 @@ import {
   sendAIRequest,
   type AIImageAttachment,
 } from '../services/ai';
-import { blobToBase64, extractVideoFrames, getMediaBlob, mediaUrl, resizeImage } from '../services/media';
+import { blobToBase64, extractVideoFrames, getMediaBlob, getThumbBlob, resizeImage } from '../services/media';
 import { useApp, useCollection } from '../state/hooks';
 import type {
   AIProviderId,
@@ -80,13 +80,35 @@ interface SessionMessage {
 
 function SmallThumb({ mediaId, alt }: { mediaId: ID; alt: string }) {
   const [src, setSrc] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
   useEffect(() => {
     let alive = true;
-    mediaUrl(mediaId, 'thumb').then((u) => alive && setSrc(u));
+    let createdUrl: string | null = null;
+    setLoading(true);
+    setSrc(null);
+
+    getThumbBlob(mediaId)
+      .then((b) => b ?? getMediaBlob(mediaId))
+      .then((blob) => {
+        if (!alive) return;
+        if (blob) {
+          createdUrl = URL.createObjectURL(blob);
+          setSrc(createdUrl);
+        }
+        setLoading(false);
+      })
+      .catch(() => {
+        if (alive) setLoading(false);
+      });
+
     return () => {
       alive = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
   }, [mediaId]);
+
+  if (loading) return <div class="photo-skeleton" aria-label="Carregando foto" />;
   if (!src) return <Icon name="image" size={16} />;
   return <img src={src} alt={alt} loading="lazy" />;
 }
@@ -344,8 +366,8 @@ export function AssistantPage() {
     setExtractingVideo(true);
     setMediaError(null);
     setPendingFrames([]);
+    const url = URL.createObjectURL(file);
     try {
-      const url = URL.createObjectURL(file);
       const video = document.createElement('video');
       video.preload = 'auto';
       video.muted = true;
@@ -391,11 +413,11 @@ export function AssistantPage() {
           time: times[i],
         });
       }
-      URL.revokeObjectURL(url);
       setPendingFrames(extracted);
     } catch (err) {
       setMediaError((err as Error)?.message || 'Falha ao extrair quadros do vídeo.');
     } finally {
+      URL.revokeObjectURL(url);
       setExtractingVideo(false);
       if (videoInputRef.current) videoInputRef.current.value = '';
     }

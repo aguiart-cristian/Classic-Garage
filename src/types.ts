@@ -589,6 +589,8 @@ export interface Reminder extends BaseRecord {
   nextDueDate?: ISODate | '';
   nextDueKm?: number | null;
   completedAt?: ISODate | '';
+  /** Quando verdadeiro, mantém o alerta ativo imediatamente até o primeiro registro de manutenção. */
+  unknownHistory?: boolean;
   source: ReminderSource;
   sourceNote: string;
   active: boolean;
@@ -622,6 +624,10 @@ export interface MediaRecord extends BaseRecord {
   categoryId: ID | '';
   refs: RefKey[];
   hasThumb: boolean;
+  /** Formato MIME da miniatura salva em `mediaThumbs` (opcional para compatibilidade com registros antigos). */
+  thumbnailMime?: string;
+  /** Indica se a imagem principal foi redimensionada/comprimida no envio (opcional). */
+  compressed?: boolean;
 }
 
 /** Comparação salva entre duas fotos originais (não duplica Blobs). */

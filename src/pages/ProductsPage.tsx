@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   COMPATIBILITY,
   EXPENSE_CATEGORY,
@@ -33,6 +33,7 @@ import {
   type ProductSort,
 } from '../lib/products';
 import { formatBRL, formatDate, todayISO, uid } from '../lib/utils';
+import { extractDocumentFromImage } from '../services/documentExtract';
 import { navigate, useApp, useCollection } from '../state/hooks';
 import type {
   Compatibility,
@@ -200,6 +201,103 @@ function ProductsOverview({
   const [newCatName, setNewCatName] = useState('');
   const [catError, setCatError] = useState<string | null>(null);
 
+  // Modal rápido em duas camadas (Novo / Editar produto)
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickDraft, setQuickDraft] = useState<Purchase | null>(null);
+  const [quickIsNew, setQuickIsNew] = useState(true);
+  const [quickDetailsOpen, setQuickDetailsOpen] = useState(false);
+  const [quickSaving, setQuickSaving] = useState(false);
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [quickScanning, setQuickScanning] = useState(false);
+  const [quickScanNotice, setQuickScanNotice] = useState<{ tone: 'info' | 'warning'; text: string } | null>(null);
+  const quickScanRef = useRef<HTMLInputElement>(null);
+
+  function openQuickNew() {
+    setQuickIsNew(true);
+    setQuickDraft(newPurchase(vehicle.id));
+    setQuickDetailsOpen(false);
+    setQuickError(null);
+    setQuickScanNotice(null);
+    setQuickOpen(true);
+  }
+
+  function openQuickEdit(product: Purchase) {
+    setQuickIsNew(false);
+    setQuickDraft({ ...product });
+    setQuickDetailsOpen(false);
+    setQuickError(null);
+    setQuickScanNotice(null);
+    setQuickOpen(true);
+  }
+
+  async function handleQuickScan(files: FileList | null) {
+    const file = files?.[0];
+    if (!file || !quickDraft) return;
+    setQuickScanning(true);
+    setQuickScanNotice(null);
+    setQuickError(null);
+    try {
+      const res = await extractDocumentFromImage(file, 'product');
+      if (!res.ok) {
+        setQuickScanNotice({ tone: 'warning', text: res.reason });
+        return;
+      }
+      const d = res.data;
+      setQuickDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              name: d.name || prev.name,
+              category: d.productCategoryKey || prev.category,
+              price: d.amountCents !== null ? d.amountCents : prev.price,
+              store: d.store || prev.store,
+              priceDate: d.date || prev.priceDate || todayISO(),
+            }
+          : prev,
+      );
+      setQuickScanNotice({
+        tone: 'info',
+        text: 'Dados preenchidos a partir da imagem — revise antes de salvar.',
+      });
+    } finally {
+      setQuickScanning(false);
+      if (quickScanRef.current) quickScanRef.current.value = '';
+    }
+  }
+
+  async function handleQuickSave(e: Event) {
+    e.preventDefault();
+    if (!quickDraft) return;
+    if (!quickDraft.name.trim()) {
+      setQuickError('Informe o nome do produto.');
+      return;
+    }
+    setQuickSaving(true);
+    setQuickError(null);
+    try {
+      await savePurchase({
+        ...quickDraft,
+        name: quickDraft.name.trim(),
+        brand: quickDraft.brand.trim(),
+        model: quickDraft.model.trim(),
+        store: quickDraft.store.trim(),
+        url: quickDraft.url.trim(),
+        notes: quickDraft.notes.trim(),
+        priceDate: quickDraft.price !== null ? quickDraft.priceDate || todayISO() : quickDraft.priceDate,
+      });
+      setQuickOpen(false);
+      setQuickDraft(null);
+      setFeedback({
+        tone: 'success',
+        text: quickIsNew ? 'Produto cadastrado no catálogo.' : 'Produto atualizado.',
+      });
+    } catch (err) {
+      setQuickError((err as Error).message || 'Não foi possível salvar o produto.');
+    } finally {
+      setQuickSaving(false);
+    }
+  }
+
   const catLabelMap = useMemo(() => new Map(categoryOptions.map((c) => [c.value, c.label])), [categoryOptions]);
   const projMap = useMemo(() => new Map(projects.map((p) => [p.id, p.title])), [projects]);
 
@@ -299,10 +397,9 @@ function ProductsOverview({
                 Comparar ({selectedProducts.length}/3)
               </Button>
             )}
-            <a class="btn btn-primary btn-sm" href="#/comparar/novo">
-              <Icon name="plus" size={16} />
-              <span>Novo produto</span>
-            </a>
+            <Button variant="primary" size="sm" icon="plus" onClick={openQuickNew}>
+              Novo produto
+            </Button>
           </div>
         }
       />
@@ -452,9 +549,9 @@ function ProductsOverview({
                     : 'Limpe ou ajuste os filtros.'
                 }
                 action={
-                  <a class="btn btn-primary btn-sm" href="#/comparar/novo">
+                  <Button variant="primary" size="sm" icon="plus" onClick={openQuickNew}>
                     Cadastrar primeiro produto
-                  </a>
+                  </Button>
                 }
               />
             </Card>
@@ -505,9 +602,14 @@ function ProductsOverview({
                         onChange={() => toggleCompare(p.id)}
                         label="Comparar"
                       />
-                      <a class="btn btn-secondary btn-sm" href={`#/comparar/${p.id}`}>
-                        Abrir
-                      </a>
+                      <div class="row-wrap" style={{ gap: '6px' }}>
+                        <Button variant="ghost" size="sm" icon="edit" onClick={() => openQuickEdit(p)}>
+                          Editar
+                        </Button>
+                        <a class="btn btn-secondary btn-sm" href={`#/comparar/${p.id}`}>
+                          Abrir
+                        </a>
+                      </div>
                     </div>
                   </Card>
                 );
@@ -708,6 +810,186 @@ function ProductsOverview({
           )}
         </Card>
       )}
+
+      {/* Modal rápido em duas camadas: Novo / Editar produto */}
+      <Modal
+        open={quickOpen && !!quickDraft}
+        size="md"
+        title={quickIsNew ? 'Novo produto' : 'Editar produto'}
+        subtitle="Preencha os dados essenciais ou use uma foto/print de anúncio."
+        onClose={() => !quickSaving && setQuickOpen(false)}
+        dismissable={!quickSaving}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setQuickOpen(false)} disabled={quickSaving}>
+              Cancelar
+            </Button>
+            {!quickIsNew && quickDraft && (
+              <a
+                class="btn btn-secondary btn-sm"
+                href={`#/comparar/${quickDraft.id}`}
+                onClick={() => setQuickOpen(false)}
+              >
+                Abrir ficha completa
+              </a>
+            )}
+            <Button variant="primary" type="submit" form="quick-product-form" icon="save" loading={quickSaving}>
+              {quickIsNew ? 'Salvar produto' : 'Salvar alterações'}
+            </Button>
+          </>
+        }
+      >
+        {quickDraft && (
+          <form id="quick-product-form" class="stack" onSubmit={handleQuickSave}>
+            <div class="ai-scan-bar">
+              <div class="ai-scan-bar-copy">
+                <strong>Preencher por foto ou print do anúncio</strong>
+                <span>Envie um print para sugerir nome, preço, loja e categoria.</span>
+              </div>
+              <input
+                ref={quickScanRef}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(e) => void handleQuickScan((e.currentTarget as HTMLInputElement).files)}
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="camera"
+                loading={quickScanning}
+                disabled={quickSaving}
+                onClick={() => quickScanRef.current?.click()}
+              >
+                {quickScanning ? 'Lendo imagem com IA...' : 'Ler foto ou print com IA'}
+              </Button>
+            </div>
+
+            {quickScanNotice && <Alert tone={quickScanNotice.tone}>{quickScanNotice.text}</Alert>}
+            {quickError && <Alert tone="danger">{quickError}</Alert>}
+
+            {/* Camada 1: campos essenciais sempre visíveis */}
+            <div class="form-grid">
+              <Field label="Nome" htmlFor="qp-name" full>
+                <TextInput
+                  id="qp-name"
+                  value={quickDraft.name}
+                  onInput={(v) => setQuickDraft((d) => (d ? { ...d, name: v } : d))}
+                  placeholder="Ex.: Pastilha de freio dianteira"
+                  required
+                  autoFocus
+                />
+              </Field>
+              <Field label="Categoria" htmlFor="qp-cat">
+                <Select
+                  id="qp-cat"
+                  value={quickDraft.category || ''}
+                  onChange={(v) => setQuickDraft((d) => (d ? { ...d, category: v } : d))}
+                  placeholder="Selecione…"
+                  options={categoryOptions}
+                />
+              </Field>
+              <Field label="Preço (R$)" htmlFor="qp-price">
+                <MoneyInput
+                  id="qp-price"
+                  value={quickDraft.price}
+                  onChange={(v) => setQuickDraft((d) => (d ? { ...d, price: v } : d))}
+                  placeholder="0,00"
+                />
+              </Field>
+              <Field label="Loja" htmlFor="qp-store">
+                <TextInput
+                  id="qp-store"
+                  value={quickDraft.store}
+                  onInput={(v) => setQuickDraft((d) => (d ? { ...d, store: v } : d))}
+                  placeholder="Ex.: Mercado Livre, AutoZone…"
+                />
+              </Field>
+              <Field label="Link (opcional)" htmlFor="qp-url">
+                <TextInput
+                  id="qp-url"
+                  type="url"
+                  value={quickDraft.url}
+                  onInput={(v) => setQuickDraft((d) => (d ? { ...d, url: v } : d))}
+                  placeholder="https://…"
+                />
+              </Field>
+            </div>
+
+            {/* Camada 2: detalhes técnicos e compatibilidade recolhidos por padrão */}
+            <div>
+              <button
+                type="button"
+                class="details-accordion-toggle"
+                aria-expanded={quickDetailsOpen}
+                onClick={() => setQuickDetailsOpen((v) => !v)}
+              >
+                <span>Detalhes técnicos e compatibilidade</span>
+                <Icon name={quickDetailsOpen ? 'chevronUp' : 'chevronDown'} size={16} />
+              </button>
+              {quickDetailsOpen && (
+                <div class="details-accordion-body">
+                  <div class="form-grid">
+                    <Field label="Marca">
+                      <TextInput
+                        value={quickDraft.brand}
+                        onInput={(v) => setQuickDraft((d) => (d ? { ...d, brand: v } : d))}
+                      />
+                    </Field>
+                    <Field label="Modelo">
+                      <TextInput
+                        value={quickDraft.model}
+                        onInput={(v) => setQuickDraft((d) => (d ? { ...d, model: v } : d))}
+                      />
+                    </Field>
+                    <Field label="Status">
+                      <Select
+                        value={quickDraft.status}
+                        onChange={(v) => setQuickDraft((d) => (d ? { ...d, status: v } : d))}
+                        options={PURCHASE_STATUS.map((o) => ({ value: o.value, label: o.label }))}
+                      />
+                    </Field>
+                    <Field label="Prioridade">
+                      <Select
+                        value={quickDraft.priority}
+                        onChange={(v) => setQuickDraft((d) => (d ? { ...d, priority: v } : d))}
+                        options={PRIORITY.map((o) => ({ value: o.value, label: o.label }))}
+                      />
+                    </Field>
+                    <Field label="Compatibilidade">
+                      <Select
+                        value={quickDraft.compatibility}
+                        onChange={(v) => setQuickDraft((d) => (d ? { ...d, compatibility: v } : d))}
+                        options={COMPATIBILITY.map((o) => ({ value: o.value, label: o.label }))}
+                      />
+                    </Field>
+                    <Field label="Frete (opcional)">
+                      <MoneyInput
+                        value={quickDraft.shippingCost ?? null}
+                        onChange={(v) => setQuickDraft((d) => (d ? { ...d, shippingCost: v } : d))}
+                      />
+                    </Field>
+                    <Field label="Adaptações / compatibilidade" full>
+                      <TextInput
+                        value={quickDraft.adaptations}
+                        onInput={(v) => setQuickDraft((d) => (d ? { ...d, adaptations: v } : d))}
+                        placeholder="Ex.: Confirme ano/motorização ou necessidade de moldura"
+                      />
+                    </Field>
+                    <Field label="Observações" full>
+                      <TextArea
+                        value={quickDraft.notes}
+                        onInput={(v) => setQuickDraft((d) => (d ? { ...d, notes: v } : d))}
+                        rows={2}
+                      />
+                    </Field>
+                  </div>
+                </div>
+              )}
+            </div>
+          </form>
+        )}
+      </Modal>
     </>
   );
 }
@@ -760,6 +1042,40 @@ function ProductEditor({
   const [expAccountId, setExpAccountId] = useState(accounts.find((a) => !a.archived)?.id || '');
   const [expCategory, setExpCategory] = useState<ExpenseCategory>('acessorios');
   const [expError, setExpError] = useState<string | null>(null);
+
+  const [detailsExpanded, setDetailsExpanded] = useState(!isNew);
+  const [scanningEditor, setScanningEditor] = useState(false);
+  const editorScanRef = useRef<HTMLInputElement>(null);
+
+  async function handleEditorScan(files: FileList | null) {
+    const file = files?.[0];
+    if (!file) return;
+    setScanningEditor(true);
+    setFeedback(null);
+    try {
+      const res = await extractDocumentFromImage(file, 'product');
+      if (!res.ok) {
+        setFeedback({ tone: 'warning', text: res.reason });
+        return;
+      }
+      const d = res.data;
+      setDraft((prev) => ({
+        ...prev,
+        name: d.name || prev.name,
+        category: d.productCategoryKey || prev.category,
+        price: d.amountCents !== null ? d.amountCents : prev.price,
+        store: d.store || prev.store,
+        priceDate: d.date || prev.priceDate || todayISO(),
+      }));
+      setFeedback({
+        tone: 'info',
+        text: 'Dados preenchidos pela imagem — revise todos os campos antes de salvar.',
+      });
+    } finally {
+      setScanningEditor(false);
+      if (editorScanRef.current) editorScanRef.current.value = '';
+    }
+  }
 
   useEffect(() => {
     setDraft(initial);
@@ -912,36 +1228,45 @@ function ProductEditor({
       {feedback && <Alert tone={feedback.tone} class="mb">{feedback.text}</Alert>}
 
       <form onSubmit={handleSave} class="stack">
-        <Card title="Informações básicas" icon="edit">
+        <div class="ai-scan-bar">
+          <div class="ai-scan-bar-copy">
+            <strong>Preencher por foto ou print do anúncio</strong>
+            <span>Envie um print para sugerir nome, preço, loja e categoria.</span>
+          </div>
+          <input
+            ref={editorScanRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(e) => void handleEditorScan((e.currentTarget as HTMLInputElement).files)}
+          />
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="camera"
+            loading={scanningEditor}
+            disabled={saving}
+            onClick={() => editorScanRef.current?.click()}
+          >
+            {scanningEditor ? 'Lendo imagem com IA...' : 'Ler foto ou print com IA'}
+          </Button>
+        </div>
+
+        <Card title="Informações essenciais" icon="edit">
           <div class="form-grid">
             <Field label="Nome do produto" full>
               <TextInput value={draft.name} onInput={(v) => patch('name', v)} placeholder="Ex.: Central multimídia 7 polegadas" autoFocus={isNew} />
             </Field>
-            <Field label="Marca">
-              <TextInput value={draft.brand} onInput={(v) => patch('brand', v)} />
-            </Field>
-            <Field label="Modelo">
-              <TextInput value={draft.model} onInput={(v) => patch('model', v)} />
-            </Field>
             <Field label="Categoria">
               <Select value={draft.category || ''} onChange={(v) => patch('category', v)} placeholder="Selecione…" options={categoryOptions} />
             </Field>
-            <Field label="Status">
-              <Select value={draft.status} onChange={(v) => patch('status', v)} options={PURCHASE_STATUS.map((o) => ({ value: o.value, label: o.label }))} />
+            <Field label="Preço (R$)">
+              <MoneyInput value={draft.price} onChange={(v) => patch('price', v)} />
             </Field>
-            <Field label="Fabricante (opcional)">
-              <TextInput value={draft.manufacturer || ''} onInput={(v) => patch('manufacturer', v)} />
+            <Field label="Loja / vendedor">
+              <TextInput value={draft.store} onInput={(v) => patch('store', v)} />
             </Field>
-            <Field label="SKU / código (opcional)">
-              <TextInput value={draft.sku || ''} onInput={(v) => patch('sku', v)} />
-            </Field>
-            <Field label="Prioridade">
-              <Select value={draft.priority} onChange={(v) => patch('priority', v)} options={PRIORITY.map((o) => ({ value: o.value, label: o.label }))} />
-            </Field>
-            <Field label="Garantia (opcional)">
-              <TextInput value={draft.warranty || ''} onInput={(v) => patch('warranty', v)} placeholder="Ex.: 12 meses" />
-            </Field>
-            <Field label="Site / link de compra (opcional)" full>
+            <Field label="Link de compra (opcional)">
               <div class="row-wrap">
                 <div style={{ flex: 1 }}>
                   <TextInput value={draft.url} onInput={(v) => patch('url', v)} type="url" placeholder="https://…" />
@@ -953,65 +1278,93 @@ function ProductEditor({
                 )}
               </div>
             </Field>
-            <Field full>
-              <Toggle checked={draft.chosen} onChange={(v) => patch('chosen', v)} label="Marcar como produto preferido" />
-            </Field>
-            <Field label="Motivo da escolha / descarte (opcional)" full>
-              <TextInput value={draft.decisionReason || ''} onInput={(v) => patch('decisionReason', v)} />
-            </Field>
-            <Field label="Descrição" full>
-              <TextArea value={draft.description} onInput={(v) => patch('description', v)} rows={2} />
-            </Field>
-            <Field label="Vantagens">
-              <TextArea value={draft.pros} onInput={(v) => patch('pros', v)} rows={2} />
-            </Field>
-            <Field label="Desvantagens">
-              <TextArea value={draft.cons} onInput={(v) => patch('cons', v)} rows={2} />
-            </Field>
-            <Field label="Observações gerais" full>
-              <TextArea value={draft.notes} onInput={(v) => patch('notes', v)} rows={2} />
-            </Field>
           </div>
         </Card>
 
-        <Card title="Preço e custos (R$)" subtitle="Valores registrados manualmente para acompanhamento e comparação." icon="money">
-          <div class="form-grid">
-            <Field label="Preço observado">
-              <MoneyInput value={draft.price} onChange={(v) => patch('price', v)} />
-            </Field>
-            <Field label="Preço original (opcional)">
-              <MoneyInput value={draft.originalPrice ?? null} onChange={(v) => patch('originalPrice', v)} />
-            </Field>
-            <Field label="Frete (opcional)">
-              <MoneyInput value={draft.shippingCost ?? null} onChange={(v) => patch('shippingCost', v)} />
-            </Field>
-            <Field label="Impostos / custos extras (opcional)">
-              <MoneyInput value={draft.extraCost ?? null} onChange={(v) => patch('extraCost', v)} />
-            </Field>
-            <Field label="Total estimado">
-              <div class="computed-total money">{totalEst !== null ? formatBRL(totalEst) : 'Não informado'}</div>
-            </Field>
-            <Field label="Data do registro do preço">
-              <DateInput value={draft.priceDate || ''} onChange={(v) => patch('priceDate', v)} />
-            </Field>
-            <Field label="Loja / vendedor">
-              <TextInput value={draft.store} onInput={(v) => patch('store', v)} />
-            </Field>
-            <Field label="Origem da informação">
-              <Select<'manual' | 'online'>
-                value={draft.priceSource || 'manual'}
-                onChange={(v) => patch('priceSource', v)}
-                options={[
-                  { value: 'manual', label: 'Informado manualmente' },
-                  { value: 'online', label: 'Consultado em site externo' },
-                ]}
-              />
-            </Field>
-            <Field label="Notas sobre o preço" full>
-              <TextInput value={draft.priceNotes || ''} onInput={(v) => patch('priceNotes', v)} />
-            </Field>
-          </div>
-        </Card>
+        <div>
+          <button
+            type="button"
+            class="details-accordion-toggle"
+            aria-expanded={detailsExpanded}
+            onClick={() => setDetailsExpanded((v) => !v)}
+          >
+            <span>Detalhes técnicos e compatibilidade</span>
+            <Icon name={detailsExpanded ? 'chevronUp' : 'chevronDown'} size={16} />
+          </button>
+          {detailsExpanded && (
+            <div class="details-accordion-body stack">
+              <div class="form-grid">
+                <Field label="Marca">
+                  <TextInput value={draft.brand} onInput={(v) => patch('brand', v)} />
+                </Field>
+                <Field label="Modelo">
+                  <TextInput value={draft.model} onInput={(v) => patch('model', v)} />
+                </Field>
+                <Field label="Status">
+                  <Select value={draft.status} onChange={(v) => patch('status', v)} options={PURCHASE_STATUS.map((o) => ({ value: o.value, label: o.label }))} />
+                </Field>
+                <Field label="Fabricante (opcional)">
+                  <TextInput value={draft.manufacturer || ''} onInput={(v) => patch('manufacturer', v)} />
+                </Field>
+                <Field label="SKU / código (opcional)">
+                  <TextInput value={draft.sku || ''} onInput={(v) => patch('sku', v)} />
+                </Field>
+                <Field label="Prioridade">
+                  <Select value={draft.priority} onChange={(v) => patch('priority', v)} options={PRIORITY.map((o) => ({ value: o.value, label: o.label }))} />
+                </Field>
+                <Field label="Garantia (opcional)">
+                  <TextInput value={draft.warranty || ''} onInput={(v) => patch('warranty', v)} placeholder="Ex.: 12 meses" />
+                </Field>
+                <Field label="Preço original (opcional)">
+                  <MoneyInput value={draft.originalPrice ?? null} onChange={(v) => patch('originalPrice', v)} />
+                </Field>
+                <Field label="Frete (opcional)">
+                  <MoneyInput value={draft.shippingCost ?? null} onChange={(v) => patch('shippingCost', v)} />
+                </Field>
+                <Field label="Impostos / custos extras (opcional)">
+                  <MoneyInput value={draft.extraCost ?? null} onChange={(v) => patch('extraCost', v)} />
+                </Field>
+                <Field label="Total estimado">
+                  <div class="computed-total money">{totalEst !== null ? formatBRL(totalEst) : 'Não informado'}</div>
+                </Field>
+                <Field label="Data do registro do preço">
+                  <DateInput value={draft.priceDate || ''} onChange={(v) => patch('priceDate', v)} />
+                </Field>
+                <Field label="Origem da informação">
+                  <Select<'manual' | 'online'>
+                    value={draft.priceSource || 'manual'}
+                    onChange={(v) => patch('priceSource', v)}
+                    options={[
+                      { value: 'manual', label: 'Informado manualmente' },
+                      { value: 'online', label: 'Consultado em site externo' },
+                    ]}
+                  />
+                </Field>
+                <Field label="Notas sobre o preço" full>
+                  <TextInput value={draft.priceNotes || ''} onInput={(v) => patch('priceNotes', v)} />
+                </Field>
+                <Field full>
+                  <Toggle checked={draft.chosen} onChange={(v) => patch('chosen', v)} label="Marcar como produto preferido" />
+                </Field>
+                <Field label="Motivo da escolha / descarte (opcional)" full>
+                  <TextInput value={draft.decisionReason || ''} onInput={(v) => patch('decisionReason', v)} />
+                </Field>
+                <Field label="Descrição" full>
+                  <TextArea value={draft.description} onInput={(v) => patch('description', v)} rows={2} />
+                </Field>
+                <Field label="Vantagens">
+                  <TextArea value={draft.pros} onInput={(v) => patch('pros', v)} rows={2} />
+                </Field>
+                <Field label="Desvantagens">
+                  <TextArea value={draft.cons} onInput={(v) => patch('cons', v)} rows={2} />
+                </Field>
+                <Field label="Observações gerais" full>
+                  <TextArea value={draft.notes} onInput={(v) => patch('notes', v)} rows={2} />
+                </Field>
+              </div>
+            </div>
+          )}
+        </div>
 
         <Card title="Compatibilidade com o veículo" icon="shield">
           {safetySensitive && (

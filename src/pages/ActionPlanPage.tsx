@@ -48,7 +48,7 @@ import {
   buildTriageSummary,
   computeActionPlanTotals,
   computeMonthlyBudgetIndicator,
-  currentYearMonth,
+  defaultActionPlanMonth,
   findActiveActionForInspectionItem,
   formatMonthPT,
   getActionPriorityMeta,
@@ -294,6 +294,7 @@ export function ActionPlanPage() {
         monthlyBudgetLimit: planConfig?.monthlyBudgetLimit ?? null,
         tasksPerMonth: planConfig?.tasksPerMonth ?? null,
         targetEndDate: planConfig?.targetEndDate ?? '',
+        startMonth: defaultActionPlanMonth(),
       }),
     );
     setCustomTitle('');
@@ -320,6 +321,7 @@ export function ActionPlanPage() {
         monthlyBudgetLimit: cfgMonthlyBudget,
         tasksPerMonth: cfgTasksPerMonth,
         targetEndDate: cfgTargetEndDate,
+        startMonth: defaultActionPlanMonth(),
       });
       return [...scheduled, ...unselected].sort(
         (a, b) => ACTION_PRIORITY_RANK[a.priority] - ACTION_PRIORITY_RANK[b.priority],
@@ -338,7 +340,7 @@ export function ActionPlanPage() {
       linkedInspectionItemIds: [],
       partsCost: customPartsCost ?? 0,
       laborCost: customLaborCost ?? 0,
-      scheduledMonth: currentYearMonth(),
+      scheduledMonth: defaultActionPlanMonth(),
       targetDate: '',
       source: 'manual',
     };
@@ -404,6 +406,7 @@ export function ActionPlanPage() {
         monthlyBudgetLimit: cfgMonthlyBudget,
         tasksPerMonth: cfgTasksPerMonth,
         targetEndDate: cfgTargetEndDate,
+        startMonth: defaultActionPlanMonth(),
       }),
     );
   }
@@ -555,7 +558,7 @@ export function ActionPlanPage() {
     setDraftCategory('Manutenção');
     setDraftPriority('preventive');
     setDraftStatus('pending');
-    setDraftScheduledMonth(currentYearMonth());
+    setDraftScheduledMonth(defaultActionPlanMonth());
     setDraftTargetDate('');
     setDraftPartName('');
     setDraftPartsCost(0);
@@ -1306,15 +1309,17 @@ export function ActionPlanPage() {
               <Button variant="secondary" onClick={() => setSetupOpen(false)} disabled={savingPlan || aiBusy}>
                 Cancelar
               </Button>
-              <Button
-                variant="primary"
-                icon="checkCircle"
-                loading={savingPlan}
-                disabled={aiBusy}
-                onClick={() => void handleSaveSetupPlan()}
-              >
-                {savingPlan ? 'Gerando plano de ação...' : 'Salvar Plano de Ação'}
-              </Button>
+              {setupMode === 'manual' && (
+                <Button
+                  variant="primary"
+                  icon="checkCircle"
+                  loading={savingPlan}
+                  disabled={aiBusy}
+                  onClick={() => void handleSaveSetupPlan()}
+                >
+                  {savingPlan ? 'Gerando plano de ação...' : 'Salvar Plano de Ação'}
+                </Button>
+              )}
             </div>
           </div>
         }
@@ -1557,6 +1562,17 @@ export function ActionPlanPage() {
                     </div>
                   )}
                   {renderDraftReviewList(aiDrafts, setAiDrafts)}
+                  <div class="row-end">
+                    <Button
+                      variant="primary"
+                      icon="checkCircle"
+                      loading={savingPlan}
+                      disabled={aiBusy || aiDrafts.filter((t) => t.selected).length === 0}
+                      onClick={() => void handleSaveSetupPlan()}
+                    >
+                      {savingPlan ? 'Salvando cronograma...' : 'Salvar cronograma gerado'}
+                    </Button>
+                  </div>
                 </div>
               )}
             </div>

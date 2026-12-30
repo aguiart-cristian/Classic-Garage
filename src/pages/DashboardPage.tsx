@@ -1,18 +1,19 @@
-import { useMemo } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
 import {
   CONDITION,
   EXPENSE_CATEGORY,
-  INSPECTION_STATUS,
   PRIORITY,
   PROJECT_PHASE,
   PROJECT_STATUS,
   labelOf,
 } from '../data/options';
+import { createActionFromReportItem } from '../db/repo';
 import { computeDashboardMetrics, type ReminderDueStatus } from '../lib/dashboard';
-import { formatItemDiagnosisSummary } from '../lib/inspection';
 import { formatBRL, formatDate, formatKm, relativeTime } from '../lib/utils';
+import { findActiveActionForInspectionItem, type TriageItemView } from '../lib/workflow';
 import { useApp, useCollection } from '../state/hooks';
 import type {
+  ActionItem,
   Activity,
   Expense,
   InspectionCategory,
@@ -21,9 +22,11 @@ import type {
   Reminder,
 } from '../types';
 import { Icon } from '../components/Icon';
+import { useToast } from '../components/ToastProvider';
 import {
   Alert,
   Badge,
+  Button,
   Card,
   EmptyState,
   OptionBadge,
@@ -49,6 +52,7 @@ function reminderLabel(status: ReminderDueStatus): string {
 
 export function DashboardPage() {
   const { vehicle, settings } = useApp();
+  const { showToast } = useToast();
 
   const categories = useCollection<InspectionCategory>('inspectionCategories', vehicle.id);
   const items = useCollection<InspectionItem>('inspectionItems', vehicle.id);
@@ -56,6 +60,25 @@ export function DashboardPage() {
   const expenses = useCollection<Expense>('expenses', vehicle.id);
   const reminders = useCollection<Reminder>('reminders', vehicle.id);
   const activities = useCollection<Activity>('activity', vehicle.id);
+  const actionItems = useCollection<ActionItem>('actionItems', vehicle.id);
+
+  const [promotingId, setPromotingId] = useState<string | null>(null);
+
+  async function handleAddToPlan(entry: TriageItemView) {
+    setPromotingId(entry.item.id);
+    try {
+      const res = await createActionFromReportItem(vehicle.id, entry);
+      if (res.alreadyExisted) {
+        showToast('Este item já está no Plano de Ação.', 'info');
+      } else {
+        showToast('Item enviado para o Plano de Ação.', 'success');
+      }
+    } catch {
+      showToast('Não foi possível enviar o item para o Plano de Ação.', 'error');
+    } finally {
+      setPromotingId(null);
+    }
+  }
 
   const metrics = useMemo(
     () =>
@@ -254,18 +277,51 @@ export function DashboardPage() {
             />
           ) : (
             <div class="item-list">
-              {metrics.inspection.pendingItems.map((item) => (
-                <a class="item-row item-row-link" href={`#/inspecao/item/${item.id}`} key={item.id}>
-                  <div class="item-row-main">
-                    <div class="item-row-title">{item.name}</div>
-                    <div class="item-row-sub">{formatItemDiagnosisSummary(item)}</div>
+              {metrics.inspection.pendingTriage.map((entry) => {
+                const alreadyInPlan = Boolean(
+                  findActiveActionForInspectionItem(actionItems, entry.item.id),
+                );
+                return (
+                  <div class="item-row dash-pending-row" key={entry.item.id}>
+                    <a
+                      class="dash-pending-link"
+                      href={`#/inspecao/item/${entry.item.id}`}
+                    >
+                      <div class="item-row-main">
+                        <div class="item-row-title">{entry.item.name}</div>
+                        <div class="item-row-sub">{entry.diagnosisSummary}</div>
+                      </div>
+                    </a>
+                    <div class="item-row-end dash-pending-actions">
+                      <Badge tone={entry.severity === 'critical' ? 'danger' : 'warning'}>
+                        {entry.severity === 'critical' ? 'Crítico' : 'Atenção'}
+                      </Badge>
+                      {alreadyInPlan ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon="check"
+                          disabled
+                          class="dash-plan-btn is-done"
+                          title="Já adicionado ao Plano de Ação"
+                        >
+                          No Plano
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          loading={promotingId === entry.item.id}
+                          class="dash-plan-btn"
+                          onClick={() => void handleAddToPlan(entry)}
+                        >
+                          + Ao Plano
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                  <div class="item-row-end">
-                    {item.priority && <OptionBadge options={PRIORITY} value={item.priority} />}
-                    <Icon name="right" size={15} class="muted" />
-                  </div>
-                </a>
-              ))}
+                );
+              })}
             </div>
           )}
         </Card>
@@ -418,10 +474,10 @@ export function DashboardPage() {
 
         <Card
           title="Atividade recente"
-          subtitle="Histórico automático de alterações feitas no dispositivo."
+          subtitle="Histórico automático agrupado por dia."
           icon="history"
         >
-          {metrics.recentActivity.length === 0 ? (
+          {metrics.groupedActivity.length === 0 ? (
             <EmptyState
               icon="history"
               title="Sem atividades recentes"
@@ -429,14 +485,20 @@ export function DashboardPage() {
             />
           ) : (
             <div class="activity-list">
-              {metrics.recentActivity.map((act) => (
-                <div class="activity-row" key={act.id}>
+              {metrics.groupedActivity.map((group) => (
+                <div class="activity-row" key={group.id}>
                   <div class="activity-icon" aria-hidden="true">
-                    <Icon name={act.icon} size={14} />
+                    <Icon name={group.icon} size={14} />
                   </div>
-                  <div>
-                    <div class="activity-text">{act.text}</div>
-                    <div class="activity-time">{relativeTime(act.at)}</div>
+                  <div class="activity-body">
+                    <div class="activity-title-row">
+                      <span class="activity-text">{group.title}</span>
+                      {group.count > 1 && (
+                        <Badge tone="neutral">{group.count} registros</Badge>
+                      )}
+                    </div>
+                    {group.subtitle && <div class="activity-sub muted">{group.subtitle}</div>}
+                    <div class="activity-time">{relativeTime(group.latestAt)}</div>
                   </div>
                 </div>
               ))}

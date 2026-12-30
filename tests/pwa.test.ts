@@ -115,6 +115,19 @@ describe('platform, install detection & graceful SW fallback', () => {
   it('detects platform, standalone mode, and provides tailored manual instructions', () => {
     expect(detectPlatform('Mozilla/5.0 (Linux; Android 14; Pixel 8)')).toBe('android');
     expect(detectPlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)')).toBe('ios');
+    // iPadOS Safari reports desktop MacIntel + touch points > 1
+    expect(
+      detectPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', {
+        platform: 'MacIntel',
+        maxTouchPoints: 5,
+      }),
+    ).toBe('ios');
+    expect(
+      detectPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', {
+        platform: 'MacIntel',
+        maxTouchPoints: 0,
+      }),
+    ).toBe('desktop');
     expect(detectPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')).toBe('desktop');
 
     expect(isRunningStandalone({ displayModeStandalone: true })).toBe(true);
@@ -122,7 +135,10 @@ describe('platform, install detection & graceful SW fallback', () => {
     expect(isRunningStandalone({ displayModeStandalone: false, navigatorStandalone: false })).toBe(false);
 
     expect(getInstallInstructions('android').steps.length).toBeGreaterThan(0);
-    expect(getInstallInstructions('ios').title).toContain('Safari');
+    const iosGuide = getInstallInstructions('ios');
+    expect(iosGuide.title).toContain('Safari');
+    expect(iosGuide.steps.join(' ')).toContain('Compartilhar');
+    expect(iosGuide.steps.join(' ')).toContain('Adicionar à Tela de Início');
     expect(getInstallInstructions('desktop').steps.length).toBeGreaterThan(0);
   });
 

@@ -44,7 +44,12 @@ function initialState(): PWAState {
     installed: isRunningStandalone({ displayModeStandalone, navigatorStandalone }),
     canPromptInstall: false,
     installOutcome: null,
-    platform: hasNav ? detectPlatform(navigator.userAgent) : 'other',
+    platform: hasNav
+      ? detectPlatform(navigator.userAgent, {
+          platform: navigator.platform,
+          maxTouchPoints: navigator.maxTouchPoints,
+        })
+      : 'other',
     checkingUpdate: false,
     offlineReady: false,
   };

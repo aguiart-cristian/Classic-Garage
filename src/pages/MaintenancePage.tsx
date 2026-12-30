@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { MAINTENANCE_TYPE, REMINDER_SOURCE, labelOf } from '../data/options';
 import {
+  activatePreventiveStarterPack,
   deleteMaintenance,
   deleteReminder,
   newExpense,
@@ -12,12 +13,14 @@ import {
   saveReminder,
 } from '../db/repo';
 import {
+  buildPreventiveStarterPack,
   evaluateReminder,
   filterAndSortMaintenance,
   findDuplicateReminder,
   sortEvaluatedReminders,
   validateMaintenance,
   type MaintenanceValidationErrors,
+  type PreventiveStarterDraft,
   type ReminderDueStatus,
 } from '../lib/project-maintenance';
 import { formatBRL, formatDate, formatKm, maintenanceTotalCents, todayISO } from '../lib/utils';
@@ -197,7 +200,7 @@ function MaintenanceOverview({
   const [compKm, setCompKm] = useState<number | null>(currentKm);
 
   const [deleteRemTarget, setDeleteRemTarget] = useState<Reminder | null>(null);
-  const [feedback, setFeedback] = useState<{ tone: 'success' | 'info' | 'warning'; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ tone: 'success' | 'info' | 'warning' | 'danger'; text: string } | null>(null);
 
   const filteredRecords = useMemo(
     () => filterAndSortMaintenance(records, { query: search, type: typeFilter, status: statusFilter, fromDate, toDate }),
@@ -274,6 +277,44 @@ function MaintenanceOverview({
     setFeedback({ tone: 'success', text: `Lembrete "${rescheduleTarget.title}" reagendado.` });
   }
 
+  // Pacote inicial de manutenção preventiva (quando não há lembretes cadastrados)
+  const [starterDrafts, setStarterDrafts] = useState<PreventiveStarterDraft[]>(() =>
+    buildPreventiveStarterPack(vehicle),
+  );
+  const [starterExpanded, setStarterExpanded] = useState(false);
+  const [activatingStarter, setActivatingStarter] = useState(false);
+
+  useEffect(() => {
+    setStarterDrafts(buildPreventiveStarterPack(vehicle));
+  }, [vehicle.id, vehicle.timingSystem]);
+
+  async function handleActivateStarterPack() {
+    const selected = starterDrafts.filter((d) => d.included);
+    if (selected.length === 0) return;
+    setActivatingStarter(true);
+    try {
+      const created = await activatePreventiveStarterPack(vehicle.id, selected);
+      setFeedback({
+        tone: 'success',
+        text: `Pacote preventivo ativado com ${created.length} lembrete(s). Itens com histórico desconhecido já ficam sinalizados até o 1º registro.`,
+      });
+      setTab('lembretes');
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        text: (err as Error).message || 'Não foi possível ativar o pacote preventivo.',
+      });
+    } finally {
+      setActivatingStarter(false);
+    }
+  }
+
+  function updateStarterDraft(key: string, patch: Partial<PreventiveStarterDraft>) {
+    setStarterDrafts((prev) =>
+      prev.map((d) => (d.key === key ? { ...d, ...patch } : d)),
+    );
+  }
+
   async function handleConfirmCompleteReminder() {
     if (!completeTarget) return;
     await saveReminder({
@@ -282,6 +323,7 @@ function MaintenanceOverview({
       lastKm: compKm ?? completeTarget.lastKm,
       nextDueDate: '',
       nextDueKm: null,
+      unknownHistory: false,
       completedAt: compDate || todayISO(),
     });
     const rid = completeTarget.id;
@@ -291,6 +333,119 @@ function MaintenanceOverview({
       text: `Lembrete concluído e atualizado. Se quiser registrar peças e oficina, use "#/manutencao/novo?reminderId=${rid}" no botão "+ Registrar manutenção".`,
     });
   }
+
+  const starterSelectedCount = starterDrafts.filter((d) => d.included).length;
+  const starterPackCard =
+    reminders.length === 0 ? (
+      <Card
+        class="mb starter-pack-card"
+        title="Pacote inicial de manutenção preventiva"
+        subtitle={
+          vehicle.timingSystem === 'chain'
+            ? 'Adaptado para motor com corrente de comando. Ative os lembretes essenciais com um toque.'
+            : 'Adaptado para motor com correia dentada. Ative os lembretes essenciais com um toque.'
+        }
+        icon="clock"
+        actions={
+          <Button
+            variant="primary"
+            size="sm"
+            icon="checkCircle"
+            loading={activatingStarter}
+            disabled={starterSelectedCount === 0}
+            onClick={() => void handleActivateStarterPack()}
+          >
+            Ativar pacote preventivo ({starterSelectedCount} itens)
+          </Button>
+        }
+      >
+        <div class="stack">
+          <div class="row-wrap">
+            {starterDrafts.map((d) => (
+              <Badge key={d.key} tone={d.unknownHistory ? 'warning' : 'success'}>
+                {d.title}
+              </Badge>
+            ))}
+          </div>
+
+          <p class="muted" style={{ margin: 0, fontSize: '12.5px' }}>
+            {vehicle.mileage !== null
+              ? `Quilometragem atual do veículo: ${formatKm(vehicle.mileage)}. `
+              : ''}
+            Itens marcados como <strong>"Desconheço o histórico"</strong> permanecem em alerta
+            imediato até você registrar a primeira manutenção.
+          </p>
+
+          <div>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={starterExpanded ? 'chevronUp' : 'chevronDown'}
+              onClick={() => setStarterExpanded((v) => !v)}
+            >
+              {starterExpanded
+                ? 'Ocultar datas e quilometragem'
+                : 'Personalizar datas e quilometragem'}
+            </Button>
+          </div>
+
+          {starterExpanded && (
+            <div class="starter-pack-list">
+              {starterDrafts.map((d) => (
+                <div class="starter-pack-item" key={d.key}>
+                  <div class="starter-pack-item-head">
+                    <div class="starter-pack-item-info">
+                      <Checkbox
+                        checked={d.included}
+                        onChange={(v) => updateStarterDraft(d.key, { included: v })}
+                        label={d.title}
+                      />
+                      <div class="starter-pack-item-meta">
+                        Referência editável: a cada {d.intervalMonths} meses
+                        {d.intervalKm ? ` ou ${formatKm(d.intervalKm)}` : ''}
+                      </div>
+                    </div>
+                    <Toggle
+                      checked={d.unknownHistory}
+                      onChange={(v) =>
+                        updateStarterDraft(d.key, {
+                          unknownHistory: v,
+                          ...(v ? { lastDate: '', lastKm: null } : {}),
+                        })
+                      }
+                      label="Desconheço o histórico"
+                    />
+                  </div>
+                  {!d.unknownHistory && d.included && (
+                    <div class="starter-pack-fields">
+                      <Field label="Data da última troca">
+                        <DateInput
+                          value={d.lastDate}
+                          onChange={(v) =>
+                            updateStarterDraft(d.key, { lastDate: v, unknownHistory: false })
+                          }
+                        />
+                      </Field>
+                      <Field label="Quilometragem na última troca">
+                        <NumberInput
+                          value={d.lastKm}
+                          onChange={(v) =>
+                            updateStarterDraft(d.key, { lastKm: v, unknownHistory: false })
+                          }
+                          min={0}
+                          step={1}
+                          suffix="km"
+                        />
+                      </Field>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Card>
+    ) : null;
 
   const hasFilters = !!(search.trim() || typeFilter || statusFilter || fromDate || toDate);
 
@@ -336,6 +491,7 @@ function MaintenanceOverview({
 
       {tab === 'historico' ? (
         <>
+          {starterPackCard}
           {maintenanceLogs.length > 0 && (
             <Card
               class="mb"
@@ -471,6 +627,7 @@ function MaintenanceOverview({
         </>
       ) : (
         <div class="stack">
+          {starterPackCard}
           <Alert tone="info" title="Intervalos sob seu controle">
             O Classic Garage <strong>não inventa intervalos oficiais do fabricante</strong>. Informe
             a periodicidade conforme o manual do proprietário, seu mecânico ou sua preferência.
@@ -524,7 +681,11 @@ function MaintenanceOverview({
                           </span>
                         )}
                         {!nextDate && nextKm === null && (
-                          <span class="muted">· falta informar última data/km ou intervalo</span>
+                          <span class={reminder.unknownHistory ? 'text-danger' : 'muted'}>
+                            {reminder.unknownHistory
+                              ? '· histórico desconhecido — alerta ativo até o 1º registro'
+                              : '· falta informar última data/km ou intervalo'}
+                          </span>
                         )}
                       </div>
                     </div>
@@ -650,16 +811,38 @@ function MaintenanceOverview({
                   suffix="km"
                 />
               </Field>
+              <Field full>
+                <Toggle
+                  checked={Boolean(remDraft.unknownHistory)}
+                  onChange={(v) =>
+                    setRemDraft({
+                      ...remDraft,
+                      unknownHistory: v,
+                      ...(v ? { lastDate: '', lastKm: null } : {}),
+                    })
+                  }
+                  label="Desconheço o histórico"
+                  hint="Mantém o alerta ativo imediatamente até você registrar a primeira manutenção deste item."
+                />
+              </Field>
               <Field label="Última realização (data)">
                 <DateInput
                   value={remDraft.lastDate}
-                  onChange={(v) => setRemDraft({ ...remDraft, lastDate: v })}
+                  onChange={(v) =>
+                    setRemDraft({ ...remDraft, lastDate: v, unknownHistory: v ? false : remDraft.unknownHistory })
+                  }
                 />
               </Field>
               <Field label="Última realização (km)">
                 <NumberInput
                   value={remDraft.lastKm}
-                  onChange={(v) => setRemDraft({ ...remDraft, lastKm: v })}
+                  onChange={(v) =>
+                    setRemDraft({
+                      ...remDraft,
+                      lastKm: v,
+                      unknownHistory: v !== null ? false : remDraft.unknownHistory,
+                    })
+                  }
                   min={0}
                   step={1}
                   suffix="km"

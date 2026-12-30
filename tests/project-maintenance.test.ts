@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { DB_NAME, closeDB, getAll, getOne } from '../src/db/idb';
 import {
+  activatePreventiveStarterPack,
   createVehicle,
   deleteInspectionItem,
   deleteMaintenance,
@@ -18,6 +19,7 @@ import {
   saveReminder,
 } from '../src/db/repo';
 import {
+  buildPreventiveStarterPack,
   evaluateReminder,
   filterAndSortProjects,
   findDuplicateInspectionProject,
@@ -186,5 +188,39 @@ describe('Manutenção, lembretes e vínculos entre módulos', () => {
 
     await deleteProjectItem(parent.id);
     expect((await getOne<ProjectItem>('projectItems', child.id))?.parentId).toBe('');
+  });
+
+  it('gera pacote preventivo inicial adaptado para correia ou corrente e mantém histórico desconhecido em alerta', async () => {
+    const beltCar = await createVehicle({ make: 'Chevrolet', model: 'Classic', timingSystem: 'belt' });
+    const beltPack = buildPreventiveStarterPack(beltCar);
+    expect(beltPack.length).toBe(6);
+    expect(beltPack.some((i) => i.title.includes('Correia dentada'))).toBe(true);
+    expect(beltPack.some((i) => i.title.includes('Corrente de comando'))).toBe(false);
+
+    const chainCar = await createVehicle({ make: 'Toyota', model: 'Corolla', timingSystem: 'chain' });
+    const chainPack = buildPreventiveStarterPack(chainCar);
+    expect(chainPack.length).toBe(6);
+    expect(chainPack.some((i) => i.title.includes('Corrente de comando'))).toBe(true);
+    expect(chainPack.some((i) => i.title.includes('Correia dentada'))).toBe(false);
+
+    // Ativar pacote com histórico desconhecido -> alerta imediato ('atrasado')
+    const created = await activatePreventiveStarterPack(beltCar.id, beltPack);
+    expect(created.length).toBe(6);
+    // Sem duplicar ao ativar novamente
+    const dupRun = await activatePreventiveStarterPack(beltCar.id, beltPack);
+    expect(dupRun.length).toBe(0);
+
+    const first = created[0];
+    expect(first.unknownHistory).toBe(true);
+    expect(
+      evaluateReminder(first, 120000, { reminderLeadDays: 30, reminderLeadKm: 1000 }, '2026-12-20').status,
+    ).toBe('atrasado');
+
+    // Registrar primeira manutenção limpa unknownHistory automaticamente
+    const updated = await saveReminder({ ...first, lastDate: '2026-12-20', lastKm: 120000 });
+    expect(updated.unknownHistory).toBe(false);
+    expect(
+      evaluateReminder(updated, 120000, { reminderLeadDays: 30, reminderLeadKm: 1000 }, '2026-12-20').status,
+    ).toBe('em-dia');
   });
 });

@@ -66,7 +66,13 @@ function FullMediaViewer({ media }: { media: MediaRecord }) {
     );
   }
   if (!blobUrl) {
-    return <p class="muted">Carregando mídia local…</p>;
+    return (
+      <div
+        class="photo-skeleton photo-skeleton-viewer"
+        role="status"
+        aria-label="Carregando mídia local"
+      />
+    );
   }
   if (media.kind === 'video') {
     return (
