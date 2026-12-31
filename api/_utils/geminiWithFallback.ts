@@ -57,6 +57,8 @@ export interface GeminiTextRequest extends GeminiJsonRequest {
   contextText?: string;
   history?: { role: 'user' | 'assistant'; content: string }[];
   images?: { mimeType: string; base64: string }[];
+  /** Optional short inline audio clip (e.g., engine/suspension noise recording). */
+  audio?: { mimeType: string; base64: string };
 }
 
 export type GeminiFallbackResult =
@@ -421,6 +423,14 @@ export async function callGeminiTextWithFallback(
       inlineData: {
         mimeType: img.mimeType || 'image/jpeg',
         data: img.base64,
+      },
+    });
+  }
+  if (req.audio && req.audio.base64) {
+    userParts.push({
+      inlineData: {
+        mimeType: req.audio.mimeType || 'audio/mp4',
+        data: req.audio.base64,
       },
     });
   }

@@ -40,12 +40,14 @@ import {
   type AISuggestion,
   type SuggestionKind,
 } from '../lib/ai-suggestions';
+import { consumePendingAssistantAudio } from '../lib/obd';
 import { formatDate, uid } from '../lib/utils';
 import {
   getAIProvider,
   listAIProviders,
   sendAIProxyRequest,
   sendAIRequest,
+  type AIAudioAttachment,
   type AIImageAttachment,
 } from '../services/ai';
 import { blobToBase64, extractVideoFrames, getMediaBlob, getThumbBlob, resizeImage } from '../services/media';
@@ -59,6 +61,7 @@ import type {
   InspectionItem,
   MaintenanceRecord,
   MediaRecord,
+  ObdLog,
   Priority,
   ProjectItem,
   Purchase,
@@ -125,6 +128,7 @@ export function AssistantPage() {
   const financeAccounts = useCollection<FinanceAccount>('financeAccounts', vehicle.id);
   const products = useCollection<Purchase>('purchases', vehicle.id);
   const media = useCollection<MediaRecord>('media', vehicle.id);
+  const obdLogs = useCollection<ObdLog>('obdLogs', vehicle.id);
 
   const providers = useMemo(() => listAIProviders(), []);
   const activeAdapter = getAIProvider(settings.ai.provider);
@@ -153,7 +157,23 @@ export function AssistantPage() {
   const [selectedGalleryIds, setSelectedGalleryIds] = useState<ID[]>([]);
   const [uploadedImages, setUploadedImages] = useState<AIImageAttachment[]>([]);
   const [pendingFrames, setPendingFrames] = useState<{ id: string; label: string; base64: string; time: number }[]>([]);
+  const [attachedAudio, setAttachedAudio] = useState<AIAudioAttachment | null>(null);
   const [extractingVideo, setExtractingVideo] = useState(false);
+
+  // Consume optional short audio clip handed off from the OBD-II journal (in memory only)
+  useEffect(() => {
+    const handoff = consumePendingAssistantAudio();
+    if (handoff) {
+      setAttachedAudio({
+        id: handoff.id,
+        label: handoff.label,
+        mimeType: handoff.mimeType,
+        base64: handoff.base64,
+        durationSec: handoff.durationSec,
+      });
+      if (handoff.suggestedPrompt) setDraft(handoff.suggestedPrompt);
+    }
+  }, []);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
 
@@ -213,10 +233,11 @@ export function AssistantPage() {
           expenses,
           financeAccounts,
           products,
+          obdLogs,
         },
         scope,
       ),
-    [vehicle, settings, categories, inspectionItems, projectItems, maintenance, reminders, expenses, financeAccounts, products, scope],
+    [vehicle, settings, categories, inspectionItems, projectItems, maintenance, reminders, expenses, financeAccounts, products, obdLogs, scope],
   );
 
   const totalSelectedImages = selectedGalleryIds.length + uploadedImages.length;
@@ -493,6 +514,7 @@ export function AssistantPage() {
               history: historyTurns,
               prompt,
               images: attachments,
+              audio: attachedAudio ?? undefined,
               temperature: settings.ai.temperature,
               signal: controller.signal,
             },
@@ -505,6 +527,7 @@ export function AssistantPage() {
               history: historyTurns,
               prompt,
               images: attachments,
+              audio: attachedAudio ?? undefined,
               temperature: settings.ai.temperature,
               signal: controller.signal,
             },
@@ -529,6 +552,7 @@ export function AssistantPage() {
       // Limpa anexos enviados para não reenviar automaticamente na próxima mensagem
       setSelectedGalleryIds([]);
       setUploadedImages([]);
+      setAttachedAudio(null);
     } catch (err) {
       // Preserva a mensagem do usuário no campo de entrada em caso de erro
       if (!promptOverride) setDraft(prompt);
@@ -934,15 +958,21 @@ export function AssistantPage() {
           </div>
 
           <div class="ai-chat-foot">
-            {totalSelectedImages > 0 && (
+            {(totalSelectedImages > 0 || attachedAudio) && (
               <div class="row-wrap mb-sm">
-                <Badge tone="info">{totalSelectedImages} imagem(ns) pronta(s) para envio</Badge>
+                {totalSelectedImages > 0 && (
+                  <Badge tone="info">{totalSelectedImages} imagem(ns) pronta(s) para envio</Badge>
+                )}
+                {attachedAudio && (
+                  <Badge tone="warning">Áudio anexado: {attachedAudio.label}</Badge>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
                   onClick={() => {
                     setSelectedGalleryIds([]);
                     setUploadedImages([]);
+                    setAttachedAudio(null);
                   }}
                 >
                   Limpar anexos

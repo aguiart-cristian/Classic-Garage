@@ -9,8 +9,10 @@ import {
 } from '../src/db/repo';
 import {
   filterAndSortMedia,
+  findBeforeMediaForInspection,
   findBrokenComparisonIds,
   groupMediaByTimeline,
+  resolveMediaOrigins,
   uniqueMediaById,
   validateComparisonSelection,
 } from '../src/lib/gallery';
@@ -193,5 +195,42 @@ describe('Metadados, comparações antes/depois e exclusão segura', () => {
     ]);
     const brokenPreview = await inspectBackupZip(brokenZip, 'broken-cmp.zip');
     expect(brokenPreview.warnings.some((w) => /comparação/i.test(w))).toBe(true);
+  });
+
+  it('aggregates cross-module media origins, filters by tags, and finds before-repair defect photo', () => {
+    const base: Omit<MediaRecord, 'id' | 'refs' | 'tags' | 'phase' | 'createdAt'> = {
+      vehicleId: 'v1',
+      kind: 'image',
+      mime: 'image/webp',
+      name: 'foto.webp',
+      size: 1024,
+      width: 800,
+      height: 600,
+      duration: null,
+      description: '',
+      takenAt: '2026-12-20',
+      categoryId: '',
+      hasThumb: true,
+      updatedAt: '2026-12-20T12:00:00Z',
+    };
+
+    const mVeh: MediaRecord = { ...base, id: 'm1', refs: [], tags: ['frente'], phase: 'geral', createdAt: '2026-12-01T10:00:00Z' };
+    const mInsp: MediaRecord = { ...base, id: 'm2', refs: ['inspection:i1'], tags: ['avaria'], phase: 'antes', createdAt: '2026-12-02T10:00:00Z' };
+    const mMaint: MediaRecord = { ...base, id: 'm3', refs: ['maintenance:mt1'], tags: ['peca-nova'], phase: 'depois', createdAt: '2026-12-10T10:00:00Z' };
+    const mFin: MediaRecord = { ...base, id: 'm4', refs: ['expense:e1'], tags: ['nota-fiscal'], phase: 'geral', createdAt: '2026-12-11T10:00:00Z' };
+
+    expect(resolveMediaOrigins(mVeh, 'm1')).toEqual(['vehicle']);
+    expect(resolveMediaOrigins(mInsp, 'm1')).toEqual(['inspection']);
+    expect(resolveMediaOrigins(mMaint, 'm1')).toEqual(['maintenance']);
+    expect(resolveMediaOrigins(mFin, 'm1')).toEqual(['finance']);
+
+    const list = [mVeh, mInsp, mMaint, mFin];
+    expect(filterAndSortMedia(list, { origin: 'finance' }, 'newest', 'm1').map((m) => m.id)).toEqual(['m4']);
+    expect(filterAndSortMedia(list, { origin: 'vehicle' }, 'newest', 'm1').map((m) => m.id)).toEqual(['m1']);
+    expect(filterAndSortMedia(list, { tag: 'peca-nova' }, 'newest', 'm1').map((m) => m.id)).toEqual(['m3']);
+
+    // Finds defect photo linked to inspection item for automatic Before / After pairing
+    expect(findBeforeMediaForInspection(list, ['i1'])?.id).toBe('m2');
+    expect(findBeforeMediaForInspection(list, ['non-existent'])).toBeUndefined();
   });
 });

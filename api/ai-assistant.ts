@@ -17,9 +17,11 @@ import {
   type OutgoingResponse,
 } from './_utils/requestGuard';
 
-const MAX_PAYLOAD_BYTES = 1_572_864; // 1.5 MB (supports up to 4 resized JPEG attachments)
+const MAX_PAYLOAD_BYTES = 1_572_864; // 1.5 MB (supports up to 4 resized JPEG attachments or 1 short audio clip)
 const MAX_IMAGES = 4;
 const MAX_HISTORY_TURNS = 8;
+const MAX_AUDIO_BASE64_LENGTH = 1_200_000; // ~900 KB raw audio
+const ALLOWED_AUDIO_MIME_RE = /^audio\/(mp4|webm|mpeg|ogg|wav|aac|x-m4a|m4a)(;.*)?$/i;
 
 const RATE_LIMIT_CONFIG = {
   bucket: 'ai-assistant',
@@ -62,7 +64,55 @@ function sanitizeImages(raw: unknown): { mimeType: string; base64: string }[] {
   return out;
 }
 
-export default async function handler(req: IncomingRequest, res: OutgoingResponse): Promise<void> {
+function sanitizeAudio(
+  raw: unknown,
+): { ok: true; audio?: { mimeType: string; base64: string } } | { ok: false; status: 400 | 413; reason: string } {
+  if (raw === undefined || raw === null) return { ok: true };
+  if (typeof raw !== 'object') {
+    return { ok: false, status: 400, reason: 'Formato de áudio inválido. Grave o áudio novamente.' };
+  }
+  const obj = raw as { mimeType?: unknown; base64?: unknown };
+  const rawMime = typeof obj.mimeType === 'string' ? obj.mimeType.trim().toLowerCase() : '';
+  const base64 = typeof obj.base64 === 'string' ? obj.base64.trim() : '';
+
+  if (!rawMime || !ALLOWED_AUDIO_MIME_RE.test(rawMime)) {
+    return {
+      ok: false,
+      status: 400,
+      reason: 'Formato de áudio não aceito. Grave um clipe curto pelo gravador do aplicativo.',
+    };
+  }
+  if (!base64 || !/^[A-Za-z0-9+/=]+$/.test(base64)) {
+    return {
+      ok: false,
+      status: 400,
+      reason: 'Não foi possível ler o áudio enviado. Grave novamente e tente enviar.',
+    };
+  }
+  if (base64.length > MAX_AUDIO_BASE64_LENGTH) {
+    return {
+      ok: false,
+      status: 413,
+      reason: 'O áudio está muito grande. Grave um trecho mais curto (até 18 segundos).',
+    };
+  }
+
+  // Strip codec suffix for Gemini inlineData compatibility
+  const cleanMime = rawMime.split(';')[0].trim();
+  return { ok: true, audio: { mimeType: cleanMime, base64 } };
+}
+
+export interface AssistantHandlerDeps {
+  apiKey?: string;
+  fetchImpl?: typeof fetch;
+  sleepImpl?: (ms: number) => Promise<void>;
+}
+
+export async function handleAiAssistant(
+  req: IncomingRequest,
+  res: OutgoingResponse,
+  deps: AssistantHandlerDeps = {},
+): Promise<void> {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
 
@@ -106,6 +156,16 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
+  const audioResult = sanitizeAudio(body.audio);
+  if (!audioResult.ok) {
+    res.status(audioResult.status).json({
+      ok: false,
+      httpStatus: audioResult.status,
+      reason: audioResult.reason,
+    });
+    return;
+  }
+
   const rateDecision = checkApiRateLimit(req, res, RATE_LIMIT_CONFIG);
   if (!rateDecision.allowed) {
     res.status(429).json({
@@ -117,7 +177,7 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = (deps.apiKey ?? process.env.GEMINI_API_KEY ?? '').trim();
   if (!apiKey) {
     res.status(200).json({
       ok: false,
@@ -149,7 +209,10 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     systemInstruction,
     history,
     images,
+    audio: audioResult.audio,
     temperature,
+    fetchImpl: deps.fetchImpl,
+    sleepImpl: deps.sleepImpl,
   });
 
   if (!gemini.ok) {
@@ -168,4 +231,8 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     model: gemini.model,
     usedFallback: gemini.usedFallback,
   });
+}
+
+export default async function handler(req: IncomingRequest, res: OutgoingResponse): Promise<void> {
+  return handleAiAssistant(req, res);
 }

@@ -1,17 +1,22 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { MAINTENANCE_TYPE, REMINDER_SOURCE, labelOf } from '../data/options';
+import { getByVehicle } from '../db/idb';
 import {
   activatePreventiveStarterPack,
   deleteMaintenance,
   deleteReminder,
   newExpense,
   newMaintenance,
+  newMediaComparison,
   newReminder,
   saveExpense,
   saveMaintenance,
+  saveMediaComparison,
   saveProjectItem,
   saveReminder,
 } from '../db/repo';
+import { findBeforeMediaForInspection } from '../lib/gallery';
+import { addMediaFiles } from '../services/media';
 import {
   buildPreventiveStarterPack,
   evaluateReminder,
@@ -27,15 +32,18 @@ import { formatBRL, formatDate, formatKm, maintenanceTotalCents, todayISO } from
 import { navigate, useApp, useCollection } from '../state/hooks';
 import type {
   Expense,
+  FuelLog,
   InspectionItem,
   MaintenanceLogEntry,
   MaintenanceRecord,
   MaintenanceStatus,
   MaintenanceType,
+  MediaRecord,
   ProjectItem,
   Reminder,
   ReminderSource,
 } from '../types';
+import { FuelSection } from '../components/FuelSection';
 import { Icon } from '../components/Icon';
 import { MediaAttachments } from '../components/MediaAttachments';
 import {
@@ -142,9 +150,16 @@ export function MaintenancePage({ routeParts, query }: { routeParts: string[]; q
     );
   }
 
+  const initialTab =
+    query.get('tab') === 'lembretes'
+      ? 'lembretes'
+      : query.get('tab') === 'abastecimento'
+        ? 'abastecimento'
+        : 'historico';
+
   return (
     <MaintenanceOverview
-      initialTab={query.get('tab') === 'lembretes' ? 'lembretes' : 'historico'}
+      initialTab={initialTab}
       records={records}
       maintenanceLogs={maintenanceLogs}
       reminders={reminders}
@@ -168,7 +183,7 @@ function MaintenanceOverview({
   leadDays,
   leadKm,
 }: {
-  initialTab: 'historico' | 'lembretes';
+  initialTab: 'historico' | 'lembretes' | 'abastecimento';
   records: MaintenanceRecord[];
   maintenanceLogs: MaintenanceLogEntry[];
   reminders: Reminder[];
@@ -177,7 +192,11 @@ function MaintenanceOverview({
   leadKm: number;
 }) {
   const { vehicle } = useApp();
-  const [tab, setTab] = useState<'historico' | 'lembretes'>(initialTab);
+  const fuelLogs = useCollection<FuelLog>('fuelLogs', vehicle.id);
+  const [tab, setTab] = useState<'historico' | 'lembretes' | 'abastecimento'>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<MaintenanceType | ''>('');
   const [statusFilter, setStatusFilter] = useState<MaintenanceStatus | ''>('');
@@ -486,10 +505,13 @@ function MaintenanceOverview({
             count: records.length + maintenanceLogs.length,
           },
           { value: 'lembretes', label: 'Lembretes', icon: 'clock', count: activeReminders.length },
+          { value: 'abastecimento', label: 'Abastecimento', icon: 'oil', count: fuelLogs.length },
         ]}
       />
 
-      {tab === 'historico' ? (
+      {tab === 'abastecimento' ? (
+        <FuelSection />
+      ) : tab === 'historico' ? (
         <>
           {starterPackCard}
           {maintenanceLogs.length > 0 && (
@@ -1202,6 +1224,60 @@ function MaintenanceEditor({
               title="Comprovantes, notas fiscais e fotos"
               subtitle="Armazenados localmente no dispositivo para consulta offline."
               icon="camera"
+              actions={
+                draft.inspectionItemId ? (
+                  <label class="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+                    <Icon name="camera" size={14} />
+                    <span>Foto do Depois (Antes/Depois)</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      hidden
+                      onChange={async (e) => {
+                        const file = (e.currentTarget as HTMLInputElement).files?.[0];
+                        if (!file) return;
+                        const up = await addMediaFiles([file], {
+                          vehicleId: draft.vehicleId,
+                          refs: [`maintenance:${draft.id}`, `inspection:${draft.inspectionItemId}`],
+                          phase: 'depois',
+                          tags: ['peca-nova'],
+                          description: `Reparo concluído — ${draft.description || draft.component || 'Serviço'}`,
+                        });
+                        const after = up.added[0];
+                        if (after && draft.inspectionItemId) {
+                          const allMedia = await getByVehicle<MediaRecord>('media', draft.vehicleId);
+                          const before = findBeforeMediaForInspection(
+                            allMedia.filter((m) => m.id !== after.id),
+                            [draft.inspectionItemId],
+                          );
+                          if (before) {
+                            await saveMediaComparison(
+                              newMediaComparison(draft.vehicleId, {
+                                title: draft.description || draft.component || 'Reparo concluído',
+                                beforeMediaId: before.id,
+                                afterMediaId: after.id,
+                                inspectionItemId: draft.inspectionItemId,
+                                maintenanceId: draft.id,
+                              }),
+                            );
+                            setFeedback({
+                              tone: 'success',
+                              text: 'Foto salva e par Antes / Depois criado automaticamente na Galeria!',
+                            });
+                          } else {
+                            setFeedback({
+                              tone: 'success',
+                              text: 'Foto do reparo concluído salva na Galeria.',
+                            });
+                          }
+                        }
+                        (e.currentTarget as HTMLInputElement).value = '';
+                      }}
+                    />
+                  </label>
+                ) : undefined
+              }
             >
               <MediaAttachments vehicleId={draft.vehicleId} refKey={`maintenance:${draft.id}`} allowVideo />
             </Card>

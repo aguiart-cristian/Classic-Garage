@@ -4,10 +4,10 @@ import { formatVehicleTitle } from '../lib/catalog-filter';
 import { buildTriageSummary } from '../lib/workflow';
 import { formatKm } from '../lib/utils';
 import { useApp, useCollection } from '../state/hooks';
-import type { ActionItem, AnalysisSession, InspectionCategory, InspectionItem } from '../types';
+import type { ActionItem, AnalysisSession, InspectionCategory, InspectionItem, ObdLog } from '../types';
 import { Icon } from './Icon';
 
-export type WorkflowStepKey = 'report' | 'analysis' | 'action';
+export type WorkflowStepKey = 'report' | 'analysis' | 'action' | 'obd';
 
 export interface WorkflowHeaderProps {
   activeStep: WorkflowStepKey;
@@ -15,7 +15,7 @@ export interface WorkflowHeaderProps {
 }
 
 /**
- * Shared sticky workflow header across Relatório, Central de Análise, and Plano de Ação.
+ * Shared sticky workflow header across Relatório, Central de Análise, Plano de Ação, and OBD-II.
  * Shows active vehicle, current mileage (km), and step tabs with live pending counters.
  */
 export function WorkflowHeader({ activeStep, actions }: WorkflowHeaderProps) {
@@ -24,6 +24,7 @@ export function WorkflowHeader({ activeStep, actions }: WorkflowHeaderProps) {
   const items = useCollection<InspectionItem>('inspectionItems', vehicle.id);
   const sessions = useCollection<AnalysisSession>('analysisSessions', vehicle.id);
   const actionItems = useCollection<ActionItem>('actionItems', vehicle.id);
+  const obdLogs = useCollection<ObdLog>('obdLogs', vehicle.id);
 
   const reportPendingCount = useMemo(() => {
     const triage = buildTriageSummary(categories, items);
@@ -39,6 +40,11 @@ export function WorkflowHeader({ activeStep, actions }: WorkflowHeaderProps) {
   const actionPendingCount = useMemo(
     () => actionItems.filter((a) => a.status !== 'done').length,
     [actionItems],
+  );
+
+  const obdActiveCount = useMemo(
+    () => obdLogs.filter((l) => l.status === 'ativo').length,
+    [obdLogs],
   );
 
   const vehicleTitle = formatVehicleTitle(vehicle);
@@ -76,6 +82,14 @@ export function WorkflowHeader({ activeStep, actions }: WorkflowHeaderProps) {
       icon: 'roadmap',
       count: actionPendingCount,
       countTitle: `${actionPendingCount} tarefa(s) em aberto`,
+    },
+    {
+      key: 'obd',
+      label: 'OBD-II e Sintomas',
+      href: '#/obd',
+      icon: 'bolt',
+      count: obdActiveCount,
+      countTitle: `${obdActiveCount} código(s) ou sintoma(s) ativo(s)`,
     },
   ];
 

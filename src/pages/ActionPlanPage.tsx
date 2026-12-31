@@ -2,7 +2,7 @@
  * Plano de Ação — Configuração (Montar Manualmente ou Recomendar com IA),
  * execução com cronograma mensal, controle financeiro em R$ e fechamento de ciclo.
  */
-import { useMemo, useState } from 'preact/hooks';
+import { useMemo, useRef, useState } from 'preact/hooks';
 import { Icon } from '../components/Icon';
 import {
   GenerationFeedbackModal,
@@ -15,6 +15,7 @@ import {
   Badge,
   Button,
   Card,
+  Checkbox,
   ConfirmDialog,
   DateInput,
   EmptyState,
@@ -34,9 +35,12 @@ import {
   deleteActionItem,
   inferExpenseCategoryFromAction,
   newActionItem,
+  pinConfirmedPart,
   saveActionItem,
   saveGeneratedActionPlan,
 } from '../db/repo';
+import { findBeforeMediaForInspection } from '../lib/gallery';
+import { addMediaFiles } from '../services/media';
 import {
   ACTION_PRIORITY_OPTIONS,
   ACTION_PRIORITY_RANK,
@@ -73,6 +77,8 @@ import type {
   ExpenseCategory,
   InspectionCategory,
   InspectionItem,
+  MediaRecord,
+  Purchase,
 } from '../types';
 
 function normalizeExternalUrl(raw?: string): string | null {
@@ -98,6 +104,8 @@ export function ActionPlanPage() {
   const categories = useCollection<InspectionCategory>('inspectionCategories', vehicle.id);
   const inspectionItems = useCollection<InspectionItem>('inspectionItems', vehicle.id);
   const analysisSessions = useCollection<AnalysisSession>('analysisSessions', vehicle.id);
+  const products = useCollection<Purchase>('purchases', vehicle.id);
+  const vehicleMedia = useCollection<MediaRecord>('media', vehicle.id);
 
   const planConfig = planConfigs[0] ?? null;
   const actions = useMemo(() => sortActionItems(rawActions), [rawActions]);
@@ -169,6 +177,9 @@ export function ActionPlanPage() {
   const [draftScheduledMonth, setDraftScheduledMonth] = useState('');
   const [draftTargetDate, setDraftTargetDate] = useState('');
   const [draftPartName, setDraftPartName] = useState('');
+  const [draftPartBrand, setDraftPartBrand] = useState('');
+  const [draftPartCode, setDraftPartCode] = useState('');
+  const [draftLinkedProductId, setDraftLinkedProductId] = useState('');
   const [draftPartsCost, setDraftPartsCost] = useState<Cents | null>(0);
   const [draftLaborCost, setDraftLaborCost] = useState<Cents | null>(0);
   const [draftPartUrl, setDraftPartUrl] = useState('');
@@ -184,8 +195,14 @@ export function ActionPlanPage() {
   const [completeCategory, setCompleteCategory] = useState<ExpenseCategory>('manutencao');
   const [completeWorkshop, setCompleteWorkshop] = useState('');
   const [completeNotes, setCompleteNotes] = useState('');
+  const [completeAfterPhoto, setCompleteAfterPhoto] = useState<File | null>(null);
+  const [completePinEnabled, setCompletePinEnabled] = useState(false);
+  const [completePinBrand, setCompletePinBrand] = useState('');
+  const [completePinOem, setCompletePinOem] = useState('');
+  const [completePinAlt, setCompletePinAlt] = useState('');
   const [completeError, setCompleteError] = useState<string | null>(null);
   const [completing, setCompleting] = useState(false);
+  const afterPhotoInputRef = useRef<HTMLInputElement>(null);
 
   // Delete confirmation state
   const [deleteTarget, setDeleteTarget] = useState<ActionItem | null>(null);
@@ -561,6 +578,9 @@ export function ActionPlanPage() {
     setDraftScheduledMonth(defaultActionPlanMonth());
     setDraftTargetDate('');
     setDraftPartName('');
+    setDraftPartBrand('');
+    setDraftPartCode('');
+    setDraftLinkedProductId('');
     setDraftPartsCost(0);
     setDraftLaborCost(0);
     setDraftPartUrl('');
@@ -579,6 +599,9 @@ export function ActionPlanPage() {
     setDraftScheduledMonth(item.scheduledMonth || '');
     setDraftTargetDate(item.targetDate || '');
     setDraftPartName(item.partName || '');
+    setDraftPartBrand(item.partBrand || '');
+    setDraftPartCode(item.partCode || '');
+    setDraftLinkedProductId(item.linkedProductId || '');
     setDraftPartsCost(item.partsCost);
     setDraftLaborCost(item.laborCost);
     setDraftPartUrl(item.partUrl || '');
@@ -595,7 +618,44 @@ export function ActionPlanPage() {
     setCompleteCategory(inferExpenseCategoryFromAction(item));
     setCompleteWorkshop(item.workshopName || '');
     setCompleteNotes(item.notes || '');
+    setCompleteAfterPhoto(null);
+    setCompletePinEnabled(Boolean(item.partCode || item.partBrand));
+    setCompletePinBrand(item.partBrand || '');
+    setCompletePinOem('');
+    setCompletePinAlt(item.partCode || '');
     setCompleteError(null);
+  }
+
+  function applyLinkedProduct(productId: string) {
+    setDraftLinkedProductId(productId);
+    const p = products.find((x) => x.id === productId);
+    if (!p) return;
+    if (p.name) setDraftPartName(p.name);
+    if (p.brand) setDraftPartBrand(p.brand);
+    if (p.sku) setDraftPartCode(p.sku);
+    if (p.price !== null) setDraftPartsCost(p.price);
+    if (p.url) setDraftPartUrl(p.url);
+  }
+
+  async function handlePinCardPart(item: ActionItem) {
+    try {
+      const res = await pinConfirmedPart(vehicle.id, {
+        system: item.category,
+        partName: item.partName || item.title,
+        brand: item.partBrand || '',
+        aftermarketCode: item.partCode || '',
+        sourceActionId: item.id,
+        sourceProductId: item.linkedProductId || '',
+      });
+      showToast(
+        res.alreadyExisted
+          ? 'Este código já está fixado em Meu veículo.'
+          : 'Código fixado na ficha do carro!',
+        res.alreadyExisted ? 'info' : 'success',
+      );
+    } catch {
+      showToast('Não foi possível fixar a peça agora.', 'error');
+    }
   }
 
   async function handleStatusChange(item: ActionItem, nextStatus: ActionStatus) {
@@ -647,6 +707,9 @@ export function ActionPlanPage() {
         scheduledMonth: normalizedMonth || undefined,
         targetDate: draftTargetDate.trim() || undefined,
         partName: draftPartName.trim() || undefined,
+        partBrand: draftPartBrand.trim() || undefined,
+        partCode: draftPartCode.trim() || undefined,
+        linkedProductId: draftLinkedProductId || undefined,
         partsCost: draftPartsCost ?? 0,
         laborCost: draftLaborCost ?? 0,
         partUrl: draftPartUrl.trim() || undefined,
@@ -680,14 +743,40 @@ export function ActionPlanPage() {
     setCompleteError(null);
     setCompleting(true);
     try {
+      let afterMediaId: string | null = null;
+      if (completeAfterPhoto) {
+        const up = await addMediaFiles([completeAfterPhoto], {
+          vehicleId: vehicle.id,
+          refs: completeTarget.linkedInspectionItemIds.map((id) => `inspection:${id}` as const),
+          phase: 'depois',
+          tags: ['peca-nova'],
+          description: `Reparo concluído — ${completeTarget.title}`,
+        });
+        afterMediaId = up.added[0]?.id ?? null;
+      }
+
       const res = await completeActionItem(completeTarget.id, {
         completedMileageKm: completeKm,
         finalPaidCents: completePaid ?? 0,
         expenseCategory: completeCategory,
         workshopName: completeWorkshop,
         notes: completeNotes,
+        afterMediaId,
+        pinPart:
+          completePinEnabled && (completeTarget.partName || completeTarget.title)
+            ? {
+                system: completeTarget.category,
+                partName: completeTarget.partName || completeTarget.title,
+                brand: completePinBrand,
+                oemCode: completePinOem,
+                aftermarketCode: completePinAlt,
+                notes: completeNotes,
+                sourceProductId: completeTarget.linkedProductId || '',
+              }
+            : null,
       });
       setCompleteTarget(null);
+      setCompleteAfterPhoto(null);
       showToast('Tarefa concluída e registrada no histórico', 'success');
       const parts: string[] = [
         res.expenseRecord
@@ -696,6 +785,12 @@ export function ActionPlanPage() {
       ];
       if (res.resolvedInspectionIds.length > 0) {
         parts.push(`${res.resolvedInspectionIds.length} item(ns) da vistoria marcado(s) como íntegro(s) automaticamente.`);
+      }
+      if (res.pairedComparison) {
+        parts.push('Par Antes / Depois criado automaticamente na Galeria.');
+      }
+      if (res.pinnedPart) {
+        parts.push(`Peça "${res.pinnedPart.partName}" fixada em Meu veículo.`);
       }
       if (res.vehicleMileageUpdated && res.logEntry.mileageKm !== null) {
         parts.push(`Quilometragem atualizada para ${formatKm(res.logEntry.mileageKm)}.`);
@@ -964,6 +1059,16 @@ export function ActionPlanPage() {
             <Button variant="secondary" size="sm" icon="edit" onClick={() => openEditModal(item)}>
               Editar
             </Button>
+            {item.status === 'done' && (item.partName || item.partCode || item.partBrand) && (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="gear"
+                onClick={() => void handlePinCardPart(item)}
+              >
+                Fixar código na ficha do carro
+              </Button>
+            )}
             {item.status !== 'done' && (
               <Button
                 variant="primary"
@@ -1660,12 +1765,45 @@ export function ActionPlanPage() {
               />
             </Field>
 
+            {products.length > 0 && (
+              <Field label="Vincular produto salvo (opcional)" htmlFor="act-product" class="span-2">
+                <Select
+                  id="act-product"
+                  value={draftLinkedProductId}
+                  onChange={applyLinkedProduct}
+                  placeholder="Selecionar de Comparar produtos…"
+                  options={products.map((p) => ({
+                    value: p.id,
+                    label: `${p.name}${p.brand ? ` (${p.brand})` : ''}${p.price ? ` — ${formatBRL(p.price)}` : ''}`,
+                  }))}
+                />
+              </Field>
+            )}
+
             <Field label="Peça" htmlFor="act-part">
               <TextInput
                 id="act-part"
                 value={draftPartName}
                 onInput={setDraftPartName}
                 placeholder="Ex.: Jogo de pastilhas Cobreq / Disco Fremax"
+              />
+            </Field>
+
+            <Field label="Marca da peça (opcional)" htmlFor="act-part-brand">
+              <TextInput
+                id="act-part-brand"
+                value={draftPartBrand}
+                onInput={setDraftPartBrand}
+                placeholder="Ex.: Bosch, Cobreq, Cofap"
+              />
+            </Field>
+
+            <Field label="Código da peça (opcional)" htmlFor="act-part-code">
+              <TextInput
+                id="act-part-code"
+                value={draftPartCode}
+                onInput={setDraftPartCode}
+                placeholder="Ex.: N-1402 ou código original"
               />
             </Field>
 
@@ -1788,6 +1926,72 @@ export function ActionPlanPage() {
               placeholder="Garantia, marca da peça aplicada ou observações."
             />
           </Field>
+
+          <Field
+            label="Foto da peça instalada / reparo concluído (Depois)"
+            hint={
+              completeTarget && findBeforeMediaForInspection(vehicleMedia, completeTarget.linkedInspectionItemIds)
+                ? 'Será pareada automaticamente como Antes / Depois na Galeria com a foto original da vistoria.'
+                : 'Opcional — salva localmente na Galeria com etiqueta Peça nova.'
+            }
+          >
+            <input
+              ref={afterPhotoInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              onChange={(e) => setCompleteAfterPhoto((e.currentTarget as HTMLInputElement).files?.[0] ?? null)}
+            />
+            <div class="row-wrap">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="camera"
+                onClick={() => afterPhotoInputRef.current?.click()}
+              >
+                {completeAfterPhoto ? `Trocar foto (${completeAfterPhoto.name})` : 'Anexar foto do Depois'}
+              </Button>
+              {completeAfterPhoto && (
+                <Button variant="ghost" size="sm" icon="x" onClick={() => setCompleteAfterPhoto(null)}>
+                  Remover
+                </Button>
+              )}
+            </div>
+          </Field>
+
+          <div class="pin-part-box">
+            <Checkbox
+              checked={completePinEnabled}
+              onChange={setCompletePinEnabled}
+              label="Fixar código na ficha do carro (Meu veículo)"
+            />
+            {completePinEnabled && (
+              <div class="form-grid mt-sm">
+                <Field label="Marca">
+                  <TextInput
+                    value={completePinBrand}
+                    onInput={setCompletePinBrand}
+                    placeholder="Ex.: Bosch, Cofap"
+                  />
+                </Field>
+                <Field label="Código original">
+                  <TextInput
+                    value={completePinOem}
+                    onInput={setCompletePinOem}
+                    placeholder="Opcional"
+                  />
+                </Field>
+                <Field label="Código paralelo" class="span-2">
+                  <TextInput
+                    value={completePinAlt}
+                    onInput={setCompletePinAlt}
+                    placeholder="Ex.: Wega WO-130"
+                  />
+                </Field>
+              </div>
+            )}
+          </div>
 
           <Alert tone="info" title="Sincronização automática ao concluir">
             Ao confirmar, o serviço será salvo em <strong>Manutenção</strong>

@@ -28,6 +28,7 @@ import {
 import { inferActionPriorityFromTriage, type TriageItemView } from '../lib/workflow';
 import { assertCents, formatBRL, maintenanceTotalCents, normalize, nowISO, todayISO, uid } from '../lib/utils';
 import { addCycleMonth, computeCardCycleMonth, nextRecurringDate, splitCents } from '../lib/finance';
+import { findBeforeMediaForInspection } from '../lib/gallery';
 import {
   diffInspectionHistory,
   deriveStatusFromDiagnostics,
@@ -47,11 +48,13 @@ import type {
   AnalysisSession,
   AppSettings,
   Cents,
+  ConfirmedPart,
   CreditCard,
   Expense,
   ExpenseCategory,
   FinanceAccount,
   FinanceCategory,
+  FuelLog,
   ID,
   InspectionCategory,
   InspectionItem,
@@ -61,6 +64,7 @@ import type {
   MaintenanceType,
   MediaComparison,
   MediaRecord,
+  ObdLog,
   ProductCategory,
   ProductComparison,
   ProjectItem,
@@ -1474,7 +1478,7 @@ export async function saveTransfer(input: {
 /** Exclui um gasto e limpa vínculos de mídia e produto em uma única transação atômica. */
 export async function deleteExpense(id: ID): Promise<void> {
   const ref: RefKey = `expense:${id}`;
-  await atomic(['expenses', 'purchases', 'media'], (os) => {
+  await atomic(['expenses', 'purchases', 'media', 'fuelLogs'], (os) => {
     const req = os('expenses').get(id);
     req.onsuccess = () => {
       const e = req.result as Expense | undefined;
@@ -1485,6 +1489,9 @@ export async function deleteExpense(id: ID): Promise<void> {
       );
       txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', e.vehicleId, (m) =>
         m.refs.includes(ref) ? { ...m, refs: m.refs.filter((r) => r !== ref), updatedAt: now } : null,
+      );
+      txUpdateRecords<FuelLog>(os('fuelLogs'), 'vehicleId', e.vehicleId, (f) =>
+        f.expenseId === id ? { ...f, expenseId: '', updatedAt: now } : null,
       );
       os('expenses').delete(id);
     };
@@ -2709,6 +2716,16 @@ export async function completeActionItem(
     maintenanceType?: MaintenanceType;
     workshopName?: string;
     notes?: string;
+    afterMediaId?: ID | null;
+    pinPart?: {
+      system: string;
+      partName: string;
+      oemCode?: string;
+      aftermarketCode?: string;
+      brand?: string;
+      notes?: string;
+      sourceProductId?: ID | '';
+    } | null;
   },
 ): Promise<{
   action: ActionItem;
@@ -2717,6 +2734,8 @@ export async function completeActionItem(
   expenseRecord: Expense | null;
   resolvedInspectionIds: ID[];
   vehicleMileageUpdated: boolean;
+  pairedComparison: MediaComparison | null;
+  pinnedPart: ConfirmedPart | null;
 }> {
   const existing = await getOne<ActionItem>('actionItems', actionId);
   if (!existing) throw new Error('Tarefa do Plano de Ação não encontrada.');
@@ -2842,8 +2861,26 @@ export async function completeActionItem(
     });
   }
 
+  let pairedComparison: MediaComparison | null = null;
+  if (params.afterMediaId) {
+    const vehicleMedia = await getByVehicle<MediaRecord>('media', existing.vehicleId);
+    const afterMedia = vehicleMedia.find((m) => m.id === params.afterMediaId);
+    const beforeMedia = findBeforeMediaForInspection(vehicleMedia, existing.linkedInspectionItemIds);
+    if (afterMedia && beforeMedia && beforeMedia.id !== afterMedia.id) {
+      pairedComparison = newMediaComparison(existing.vehicleId, {
+        title: existing.title,
+        beforeMediaId: beforeMedia.id,
+        afterMediaId: afterMedia.id,
+        inspectionItemId: primaryInspectionId,
+        maintenanceId: maintenanceRecord.id,
+        actionItemId: existing.id,
+        notes: notes || 'Comparação registrada automaticamente ao concluir o reparo.',
+      });
+    }
+  }
+
   await atomic(
-    ['actionItems', 'vehicles', 'maintenanceLogs', 'maintenance', 'expenses', 'inspectionItems'],
+    ['actionItems', 'vehicles', 'maintenanceLogs', 'maintenance', 'expenses', 'inspectionItems', 'mediaComparisons', 'media'],
     (os) => {
       os('actionItems').put(updatedAction);
       if (updatedVehicle) os('vehicles').put(updatedVehicle);
@@ -2851,8 +2888,37 @@ export async function completeActionItem(
       os('maintenance').put(maintenanceRecord);
       if (expenseRecord) os('expenses').put(expenseRecord);
       itemsToResolve.forEach((it) => os('inspectionItems').put(it));
+      if (pairedComparison) os('mediaComparisons').put(pairedComparison);
+      if (params.afterMediaId) {
+        const mediaReq = os('media').get(params.afterMediaId);
+        mediaReq.onsuccess = () => {
+          const m = mediaReq.result as MediaRecord | undefined;
+          if (!m) return;
+          const nextRefs = new Set<RefKey>(m.refs);
+          nextRefs.add(`maintenance:${maintenanceRecord.id}`);
+          if (primaryInspectionId) nextRefs.add(`inspection:${primaryInspectionId}`);
+          const nextTags = new Set(m.tags ?? []);
+          nextTags.add('peca-nova');
+          os('media').put({
+            ...m,
+            phase: 'depois',
+            refs: [...nextRefs],
+            tags: [...nextTags],
+            updatedAt: now,
+          });
+        };
+      }
     },
   );
+
+  let pinnedPart: ConfirmedPart | null = null;
+  if (params.pinPart && params.pinPart.partName.trim()) {
+    const pinned = await pinConfirmedPart(existing.vehicleId, {
+      ...params.pinPart,
+      sourceActionId: existing.id,
+    });
+    pinnedPart = pinned.part;
+  }
 
   await logActivity(
     existing.vehicleId,
@@ -2870,5 +2936,309 @@ export async function completeActionItem(
     expenseRecord,
     resolvedInspectionIds: itemsToResolve.map((i) => i.id),
     vehicleMileageUpdated,
+    pairedComparison,
+    pinnedPart,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Peças confirmadas na prática (`confirmedParts`)                     */
+/* ------------------------------------------------------------------ */
+
+export function newConfirmedPart(vehicleId: ID, partial: Partial<ConfirmedPart> = {}): ConfirmedPart {
+  const now = nowISO();
+  return {
+    id: uid(),
+    vehicleId,
+    system: '',
+    partName: '',
+    oemCode: '',
+    aftermarketCode: '',
+    brand: '',
+    notes: '',
+    sourceProductId: '',
+    sourceActionId: '',
+    createdAt: now,
+    updatedAt: now,
+    ...partial,
+  };
+}
+
+export async function saveConfirmedPart(part: ConfirmedPart): Promise<ConfirmedPart> {
+  const next: ConfirmedPart = {
+    ...part,
+    system: part.system.trim(),
+    partName: part.partName.trim(),
+    oemCode: part.oemCode.trim(),
+    aftermarketCode: part.aftermarketCode.trim(),
+    brand: part.brand.trim(),
+    notes: part.notes.trim(),
+    updatedAt: nowISO(),
+  };
+  await putOne('confirmedParts', next);
+  return next;
+}
+
+export async function deleteConfirmedPart(id: ID): Promise<void> {
+  await deleteOne('confirmedParts', id);
+}
+
+/**
+ * Pins a confirmed part into `confirmedParts` without creating duplicate entries.
+ * Duplicates match by normalized part name + brand + (OEM code or aftermarket code).
+ */
+export async function pinConfirmedPart(
+  vehicleId: ID,
+  input: {
+    system?: string;
+    partName: string;
+    oemCode?: string;
+    aftermarketCode?: string;
+    brand?: string;
+    notes?: string;
+    sourceProductId?: ID | '';
+    sourceActionId?: ID | '';
+  },
+): Promise<{ part: ConfirmedPart; alreadyExisted: boolean }> {
+  const partName = input.partName.trim();
+  if (!partName) throw new Error('Informe o nome da peça para fixar na ficha do veículo.');
+
+  const brand = (input.brand || '').trim();
+  const oemCode = (input.oemCode || '').trim();
+  const aftermarketCode = (input.aftermarketCode || '').trim();
+
+  const existing = await getByVehicle<ConfirmedPart>('confirmedParts', vehicleId);
+  const normName = normalize(partName);
+  const normBrand = normalize(brand);
+  const normOem = normalize(oemCode);
+  const normAlt = normalize(aftermarketCode);
+
+  const match = existing.find((p) => {
+    const pOem = normalize(p.oemCode);
+    const pAlt = normalize(p.aftermarketCode);
+    const sameCode =
+      (normOem && (pOem === normOem || pAlt === normOem)) ||
+      (normAlt && (pOem === normAlt || pAlt === normAlt));
+    const sameNameBrand = normalize(p.partName) === normName && normalize(p.brand) === normBrand;
+    if (normOem || normAlt) {
+      return sameCode && normalize(p.partName) === normName;
+    }
+    return sameNameBrand;
+  });
+
+  if (match) {
+    return { part: match, alreadyExisted: true };
+  }
+
+  const created = await saveConfirmedPart(
+    newConfirmedPart(vehicleId, {
+      system: (input.system || '').trim() || 'Geral',
+      partName,
+      oemCode,
+      aftermarketCode,
+      brand,
+      notes: (input.notes || '').trim(),
+      sourceProductId: input.sourceProductId || '',
+      sourceActionId: input.sourceActionId || '',
+    }),
+  );
+
+  await logActivity(
+    vehicleId,
+    `Peça confirmada fixada na ficha: "${created.partName}"${created.brand ? ` (${created.brand})` : ''}`,
+    'gear',
+    '#/veiculo',
+  );
+
+  return { part: created, alreadyExisted: false };
+}
+
+/* ------------------------------------------------------------------ */
+/* OBD-II e Diário de Sintomas (`obdLogs`)                             */
+/* ------------------------------------------------------------------ */
+
+export function newObdLog(vehicleId: ID, partial: Partial<ObdLog> = {}): ObdLog {
+  const now = nowISO();
+  return {
+    id: uid(),
+    vehicleId,
+    dtcCode: '',
+    title: '',
+    date: todayISO(),
+    mileageKm: null,
+    condition: 'intermitente',
+    status: 'ativo',
+    notes: '',
+    source: 'manual',
+    createdAt: now,
+    updatedAt: now,
+    ...partial,
+  };
+}
+
+export async function saveObdLog(log: ObdLog): Promise<ObdLog> {
+  const next: ObdLog = {
+    ...log,
+    dtcCode: log.dtcCode.trim().toUpperCase(),
+    title: log.title.trim(),
+    notes: log.notes.trim(),
+    updatedAt: nowISO(),
+  };
+  await putOne('obdLogs', next);
+  return next;
+}
+
+export async function deleteObdLog(id: ID): Promise<void> {
+  await deleteOne('obdLogs', id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Abastecimento e consumo real (`fuelLogs`)                           */
+/* ------------------------------------------------------------------ */
+
+export function newFuelLog(vehicleId: ID, partial: Partial<FuelLog> = {}): FuelLog {
+  const now = nowISO();
+  return {
+    id: uid(),
+    vehicleId,
+    date: todayISO(),
+    mileageKm: 0,
+    liters: 0,
+    totalPaidCents: 0,
+    pricePerLiterCents: 0,
+    fuelType: 'gasolina-comum',
+    fullTank: true,
+    station: '',
+    notes: '',
+    expenseId: '',
+    createdAt: now,
+    updatedAt: now,
+    ...partial,
+  };
+}
+
+const FUEL_LABEL_MAP: Record<FuelLog['fuelType'], string> = {
+  'gasolina-comum': 'Gasolina comum',
+  'gasolina-aditivada': 'Gasolina aditivada',
+  etanol: 'Etanol',
+  diesel: 'Diesel',
+  gnv: 'GNV',
+};
+
+/**
+ * Atomically saves a fill-up record:
+ * 1. Computes `pricePerLiterCents` in integer BRL cents.
+ * 2. Creates or updates the linked paid Expense in Financeiro under category `'combustivel'`.
+ * 3. Updates `vehicle.mileage` if the logged odometer is higher.
+ */
+export async function saveFuelLogAtomic(log: FuelLog): Promise<{
+  fuelLog: FuelLog;
+  expense: Expense;
+  vehicleMileageUpdated: boolean;
+}> {
+  if (!Number.isFinite(log.liters) || log.liters <= 0) {
+    throw new Error('Informe uma quantidade de litros maior que zero.');
+  }
+  if (!Number.isInteger(log.mileageKm) || log.mileageKm < 0) {
+    throw new Error('Informe uma quilometragem inteira válida.');
+  }
+  const totalPaidCents = assertCents(log.totalPaidCents, 'Valor total pago') ?? 0;
+  if (totalPaidCents <= 0) {
+    throw new Error('Informe um valor total pago maior que zero.');
+  }
+
+  const pricePerLiterCents = Math.round(totalPaidCents / log.liters);
+  const now = nowISO();
+  const existingExpense = log.expenseId ? await getOne<Expense>('expenses', log.expenseId) : undefined;
+  const vehicle = await getOne<Vehicle>('vehicles', log.vehicleId);
+  const station = log.station.trim();
+  const fuelLabel = FUEL_LABEL_MAP[log.fuelType] || 'Combustível';
+  const litersStr = log.liters.toFixed(2).replace('.', ',');
+  const desc = station
+    ? `Abastecimento (${fuelLabel} · ${litersStr} L) — ${station}`
+    : `Abastecimento (${fuelLabel} · ${litersStr} L)`;
+
+  const expense: Expense = existingExpense
+    ? {
+        ...existingExpense,
+        description: desc,
+        category: 'combustivel',
+        date: log.date || todayISO(),
+        paidDate: log.date || todayISO(),
+        amount: totalPaidCents,
+        paymentStatus: 'pago',
+        store: station,
+        notes: log.notes.trim(),
+        fuelLogId: log.id,
+        updatedAt: now,
+      }
+    : newExpense(log.vehicleId, {
+        kind: 'expense',
+        description: desc,
+        category: 'combustivel',
+        date: log.date || todayISO(),
+        paidDate: log.date || todayISO(),
+        amount: totalPaidCents,
+        paymentStatus: 'pago',
+        store: station,
+        notes: log.notes.trim(),
+        fuelLogId: log.id,
+      });
+
+  const fuelLog: FuelLog = {
+    ...log,
+    totalPaidCents,
+    pricePerLiterCents,
+    station,
+    notes: log.notes.trim(),
+    expenseId: expense.id,
+    updatedAt: now,
+  };
+
+  let vehicleMileageUpdated = false;
+  let updatedVehicle: Vehicle | null = null;
+  if (vehicle && (vehicle.mileage === null || log.mileageKm > vehicle.mileage)) {
+    vehicleMileageUpdated = true;
+    updatedVehicle = { ...vehicle, mileage: log.mileageKm, updatedAt: now };
+  }
+
+  await atomic(['fuelLogs', 'expenses', 'vehicles'], (os) => {
+    os('fuelLogs').put(fuelLog);
+    os('expenses').put(expense);
+    if (updatedVehicle) os('vehicles').put(updatedVehicle);
+  });
+
+  await logActivity(
+    log.vehicleId,
+    `Abastecimento: ${fuelLabel} · ${litersStr} L (${formatBRL(totalPaidCents)})`,
+    'oil',
+    '#/manutencao?tab=abastecimento',
+  );
+
+  return { fuelLog, expense, vehicleMileageUpdated };
+}
+
+/**
+ * Atomically removes a fuel fill-up AND its linked Financeiro expense (preventing orphans).
+ */
+export async function deleteFuelLogAtomic(id: ID): Promise<void> {
+  await atomic(['fuelLogs', 'expenses', 'purchases', 'media'], (os) => {
+    const req = os('fuelLogs').get(id);
+    req.onsuccess = () => {
+      const f = req.result as FuelLog | undefined;
+      if (!f) return;
+      if (f.expenseId) {
+        const expRef: RefKey = `expense:${f.expenseId}`;
+        const now = nowISO();
+        txUpdateRecords<Purchase>(os('purchases'), 'vehicleId', f.vehicleId, (p) =>
+          p.expenseId === f.expenseId ? { ...p, expenseId: '', updatedAt: now } : null,
+        );
+        txUpdateRecords<MediaRecord>(os('media'), 'vehicleId', f.vehicleId, (m) =>
+          m.refs.includes(expRef) ? { ...m, refs: m.refs.filter((r) => r !== expRef), updatedAt: now } : null,
+        );
+        os('expenses').delete(f.expenseId);
+      }
+      os('fuelLogs').delete(id);
+    };
+  });
 }

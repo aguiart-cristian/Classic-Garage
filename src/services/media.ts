@@ -5,7 +5,7 @@
 import { atomic, getAll, getAllByIndex, getByVehicle, getOne, putOne, txUpdateRecords } from '../db/idb';
 import { getSettings, logActivity } from '../db/repo';
 import { formatBytes, nowISO, todayISO, uid } from '../lib/utils';
-import type { AIAnalysis, ChatThread, ID, MediaBlob, MediaComparison, MediaKind, MediaPhase, MediaRecord, RefKey, Vehicle } from '../types';
+import type { AIAnalysis, ChatThread, ID, MediaBlob, MediaComparison, MediaKind, MediaPhase, MediaRecord, MediaTag, RefKey, Vehicle } from '../types';
 
 export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'image/avif', 'image/bmp'];
 export const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/3gpp', 'video/x-matroska', 'video/ogg'];
@@ -24,6 +24,7 @@ export interface AddMediaOptions {
   vehicleId: ID;
   refs?: RefKey[];
   phase?: MediaPhase;
+  tags?: MediaTag[];
   categoryId?: ID | '';
   description?: string;
   takenAt?: string;
@@ -360,6 +361,7 @@ export async function addMediaFiles(files: File[] | FileList, opts: AddMediaOpti
         categoryId: opts.categoryId || '',
         refs: [...new Set(opts.refs || [])],
         hasThumb: !!thumb,
+        ...(opts.tags && opts.tags.length > 0 ? { tags: [...new Set(opts.tags)] } : {}),
         ...(thumbMime ? { thumbnailMime: thumbMime } : {}),
         ...(compressed ? { compressed: true } : {}),
         createdAt: now,

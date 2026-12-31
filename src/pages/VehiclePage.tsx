@@ -1,12 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { CONDITION, PROJECT_PHASE } from '../data/options';
 import {
+  deleteConfirmedPart,
   deleteVehicle,
   logActivity,
+  newConfirmedPart,
+  pinConfirmedPart,
+  saveConfirmedPart,
   saveSettings,
   saveVehicle,
   saveVehicleEquipment,
 } from '../db/repo';
+import { WORKSHOP_SPEC_FIELDS, resolveWorkshopSpecs } from '../lib/vehicle-specs';
 import { formatVehicleTitle } from '../lib/catalog-filter';
 import { UNIFIED_EQUIPMENT_REGISTRY, resolveVehicleEquipmentFlags } from '../lib/equipment';
 import { computeSimpleExpensesSummary } from '../lib/finance';
@@ -19,6 +24,7 @@ import {
 } from '../services/media';
 import { useApp, useCollection } from '../state/hooks';
 import type {
+  ConfirmedPart,
   Expense,
   InspectionCategory,
   InspectionItem,
@@ -27,6 +33,7 @@ import type {
   Vehicle,
   VehicleEquipmentFlags,
   VehicleEquipmentRecord,
+  VehicleWorkshopSpecs,
 } from '../types';
 import { Icon } from '../components/Icon';
 import { MediaAttachments } from '../components/MediaAttachments';
@@ -41,6 +48,7 @@ import {
   DateInput,
   EmptyState,
   Field,
+  Modal,
   MoneyInput,
   NumberInput,
   OptionBadge,
@@ -88,6 +96,96 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
   const expenses = useCollection<Expense>('expenses', emptyGarage ? null : vehicle.id);
   const media = useCollection<MediaRecord>('media', emptyGarage ? null : vehicle.id);
   const equipmentRecords = useCollection<VehicleEquipmentRecord>('vehicleEquipment', emptyGarage ? null : vehicle.id);
+  const confirmedParts = useCollection<ConfirmedPart>('confirmedParts', emptyGarage ? null : vehicle.id);
+
+  // Ficha rápida de oficina (especificações de consulta rápida)
+  const [specsDraft, setSpecsDraft] = useState<VehicleWorkshopSpecs>(() => resolveWorkshopSpecs(vehicle));
+  const [savingSpecs, setSavingSpecs] = useState(false);
+  const [specsSaved, setSpecsSaved] = useState(false);
+
+  // Peças confirmadas na prática
+  const [partModalOpen, setPartModalOpen] = useState(false);
+  const [editingPart, setEditingPart] = useState<ConfirmedPart | null>(null);
+  const [partDraft, setPartDraft] = useState<ConfirmedPart>(() => newConfirmedPart(vehicle.id));
+  const [partError, setPartError] = useState<string | null>(null);
+  const [savingPart, setSavingPart] = useState(false);
+  const [deletePartTarget, setDeletePartTarget] = useState<ConfirmedPart | null>(null);
+
+  useEffect(() => {
+    setSpecsDraft(resolveWorkshopSpecs(vehicle));
+    setSpecsSaved(false);
+  }, [vehicle.id, vehicle.workshopSpecs]);
+
+  async function handleSaveWorkshopSpecs() {
+    setSavingSpecs(true);
+    setSpecsSaved(false);
+    try {
+      const cleaned: VehicleWorkshopSpecs = {
+        oilViscosity: specsDraft.oilViscosity.trim(),
+        oilCapacity: specsDraft.oilCapacity.trim(),
+        frontTirePsi: specsDraft.frontTirePsi.trim(),
+        rearTirePsi: specsDraft.rearTirePsi.trim(),
+        frontWiperSize: specsDraft.frontWiperSize.trim(),
+        rearWiperSize: specsDraft.rearWiperSize.trim(),
+        headlightBulb: specsDraft.headlightBulb.trim(),
+        tailBulb: specsDraft.tailBulb.trim(),
+        coolantSpec: specsDraft.coolantSpec.trim(),
+        sparkPlugSpec: specsDraft.sparkPlugSpec.trim(),
+      };
+      await saveVehicle({ ...vehicle, workshopSpecs: cleaned });
+      setSpecsSaved(true);
+    } finally {
+      setSavingSpecs(false);
+    }
+  }
+
+  function openNewPart() {
+    setEditingPart(null);
+    setPartDraft(newConfirmedPart(vehicle.id));
+    setPartError(null);
+    setPartModalOpen(true);
+  }
+
+  function openEditPart(part: ConfirmedPart) {
+    setEditingPart(part);
+    setPartDraft({ ...part });
+    setPartError(null);
+    setPartModalOpen(true);
+  }
+
+  async function handleSavePart(e: Event) {
+    e.preventDefault();
+    if (!partDraft.partName.trim()) {
+      setPartError('Informe o nome da peça.');
+      return;
+    }
+    setSavingPart(true);
+    setPartError(null);
+    try {
+      if (editingPart) {
+        await saveConfirmedPart(partDraft);
+      } else {
+        const res = await pinConfirmedPart(vehicle.id, {
+          system: partDraft.system,
+          partName: partDraft.partName,
+          oemCode: partDraft.oemCode,
+          aftermarketCode: partDraft.aftermarketCode,
+          brand: partDraft.brand,
+          notes: partDraft.notes,
+        });
+        if (res.alreadyExisted) {
+          setPartError('Essa peça e código já estão cadastrados na ficha do veículo.');
+          setSavingPart(false);
+          return;
+        }
+      }
+      setPartModalOpen(false);
+    } catch (err) {
+      setPartError((err as Error).message || 'Não foi possível salvar a peça.');
+    } finally {
+      setSavingPart(false);
+    }
+  }
 
   const equipmentFlags = useMemo(
     () => resolveVehicleEquipmentFlags(vehicle, equipmentRecords[0]),
@@ -599,6 +697,97 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
         </Card>
       </form>
 
+      {/* Ficha rápida de oficina */}
+      <Card
+        title="Ficha rápida de oficina"
+        subtitle="Consulte rapidamente óleo, pneus, palhetas, lâmpadas e velas confirmados para este veículo."
+        icon="wrench"
+        class="mt"
+        actions={
+          <div class="row-wrap">
+            {specsSaved && <Badge tone="success">Salvo</Badge>}
+            <Button
+              variant="primary"
+              size="sm"
+              icon="save"
+              loading={savingSpecs}
+              onClick={() => void handleSaveWorkshopSpecs()}
+            >
+              Salvar ficha rápida
+            </Button>
+          </div>
+        }
+      >
+        <div class="workshop-specs-grid">
+          {WORKSHOP_SPEC_FIELDS.map((field) => (
+            <Field key={field.key} label={field.label}>
+              <TextInput
+                value={specsDraft[field.key]}
+                onInput={(val) => {
+                  setSpecsSaved(false);
+                  setSpecsDraft((prev) => ({ ...prev, [field.key]: val }));
+                }}
+                placeholder={field.placeholder}
+              />
+            </Field>
+          ))}
+        </div>
+      </Card>
+
+      {/* Peças confirmadas na prática */}
+      <Card
+        title="Peças confirmadas na prática"
+        subtitle="Códigos originais e paralelos que serviram perfeitamente neste veículo."
+        icon="gear"
+        class="mt"
+        actions={
+          <Button variant="secondary" size="sm" icon="plus" onClick={openNewPart}>
+            Adicionar peça
+          </Button>
+        }
+      >
+        {confirmedParts.length === 0 ? (
+          <EmptyState
+            icon="gear"
+            title="Nenhuma peça confirmada ainda"
+            text="Adicione códigos que funcionaram na prática ou fixe automaticamente ao concluir uma tarefa no Plano de Ação."
+            action={
+              <Button variant="secondary" size="sm" icon="plus" onClick={openNewPart}>
+                Registrar primeira peça
+              </Button>
+            }
+          />
+        ) : (
+          <div class="item-list">
+            {confirmedParts.map((part) => (
+              <div class="item-row" key={part.id}>
+                <div class="item-row-main">
+                  <div class="item-row-title">
+                    {part.partName}
+                    {part.system && <Badge tone="neutral">{part.system}</Badge>}
+                    {part.brand && <Badge tone="info">{part.brand}</Badge>}
+                  </div>
+                  <div class="item-row-sub">
+                    {part.oemCode ? `Original: ${part.oemCode}` : ''}
+                    {part.oemCode && part.aftermarketCode ? ' · ' : ''}
+                    {part.aftermarketCode ? `Paralelo: ${part.aftermarketCode}` : ''}
+                    {part.notes ? ` — ${part.notes}` : ''}
+                  </div>
+                </div>
+                <div class="row-wrap">
+                  <Button variant="ghost" size="sm" icon="edit" onClick={() => openEditPart(part)}>
+                    Editar
+                  </Button>
+                  <Button variant="ghost" size="sm" icon="trash" onClick={() => setDeletePartTarget(part)}>
+                    Excluir
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
       {/* Fotos adicionais */}
       <Card
         title="Fotos adicionais do veículo"
@@ -652,6 +841,87 @@ export function VehiclePage({ emptyGarage = false }: { emptyGarage?: boolean }) 
         loading={photoBusy}
         onCancel={() => setRemoveMainOpen(false)}
         onConfirm={confirmRemoveMainPhoto}
+      />
+
+      <Modal
+        open={partModalOpen}
+        size="md"
+        title={editingPart ? 'Editar peça confirmada' : 'Nova peça confirmada'}
+        subtitle="Salve códigos testados e aprovados neste veículo."
+        onClose={() => !savingPart && setPartModalOpen(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPartModalOpen(false)} disabled={savingPart}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" form="confirmed-part-form" icon="save" loading={savingPart}>
+              Salvar peça
+            </Button>
+          </>
+        }
+      >
+        <form id="confirmed-part-form" class="stack" onSubmit={handleSavePart}>
+          {partError && <Alert tone="danger">{partError}</Alert>}
+          <div class="form-grid">
+            <Field label="Peça / componente *" full>
+              <TextInput
+                value={partDraft.partName}
+                onInput={(v) => setPartDraft((p) => ({ ...p, partName: v }))}
+                placeholder="Ex.: Filtro de óleo do motor"
+                required
+              />
+            </Field>
+            <Field label="Sistema">
+              <TextInput
+                value={partDraft.system}
+                onInput={(v) => setPartDraft((p) => ({ ...p, system: v }))}
+                placeholder="Ex.: Motor, Freios, Suspensão"
+              />
+            </Field>
+            <Field label="Marca">
+              <TextInput
+                value={partDraft.brand}
+                onInput={(v) => setPartDraft((p) => ({ ...p, brand: v }))}
+                placeholder="Ex.: Bosch, Cobreq, Cofap"
+              />
+            </Field>
+            <Field label="Código original">
+              <TextInput
+                value={partDraft.oemCode}
+                onInput={(v) => setPartDraft((p) => ({ ...p, oemCode: v }))}
+                placeholder="Ex.: 93380421"
+              />
+            </Field>
+            <Field label="Código paralelo / fabricante">
+              <TextInput
+                value={partDraft.aftermarketCode}
+                onInput={(v) => setPartDraft((p) => ({ ...p, aftermarketCode: v }))}
+                placeholder="Ex.: Wega WO-130"
+              />
+            </Field>
+            <Field label="Notas de encaixe (opcional)" full>
+              <TextArea
+                rows={2}
+                value={partDraft.notes}
+                onInput={(v) => setPartDraft((p) => ({ ...p, notes: v }))}
+                placeholder="Observações práticas sobre encaixe, medidas ou adaptação."
+              />
+            </Field>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={!!deletePartTarget}
+        title={`Remover "${deletePartTarget?.partName || ''}"?`}
+        message="O registro será removido da lista de peças confirmadas deste veículo."
+        confirmLabel="Remover"
+        onCancel={() => setDeletePartTarget(null)}
+        onConfirm={async () => {
+          if (!deletePartTarget) return;
+          await deleteConfirmedPart(deletePartTarget.id);
+          setDeletePartTarget(null);
+        }}
       />
 
       <ConfirmDialog

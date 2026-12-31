@@ -28,6 +28,7 @@ import { computeDashboardMetrics } from './dashboard';
 import { resolveEquipmentDisplayLists } from './equipment';
 import { computeConsolidatedBalance, computeFinancialSummary, kindOfOp } from './finance';
 import { classifyInspectionItem, formatItemDiagnosisSummary } from './inspection';
+import { formatObdLogsForContext } from './obd';
 import { totalEstimatedProductCents } from './products';
 import { evaluateReminder, sortEvaluatedReminders } from './project-maintenance';
 import { formatBRL, formatDate, formatKm, maintenanceTotalCents, todayISO } from './utils';
@@ -38,6 +39,7 @@ import type {
   InspectionCategory,
   InspectionItem,
   MaintenanceRecord,
+  ObdLog,
   ProjectItem,
   Purchase,
   Reminder,
@@ -76,6 +78,7 @@ export interface AIContextInput {
   expenses: Expense[];
   financeAccounts: FinanceAccount[];
   products: Purchase[];
+  obdLogs?: ObdLog[];
   today?: string;
 }
 
@@ -233,6 +236,11 @@ export function buildAIContext(input: AIContextInput, scope: AIContextScope): Bu
       }
     }
     blocks.push(`## Manutenção e lembretes\n${lines.join('\n')}`);
+  }
+
+  if ((scope.inspections || scope.maintenance) && input.obdLogs && input.obdLogs.length > 0) {
+    includedSections.push('OBD-II e sintomas');
+    blocks.push(`## Códigos OBD-II e sintomas registrados\n${formatObdLogsForContext(input.obdLogs)}`);
   }
 
   if (scope.projects) {

@@ -45,6 +45,7 @@ import {
   getScopeLabel,
   parseAndValidateAnalysisJson,
 } from '../lib/workflow';
+import { formatObdLogsForContext } from '../lib/obd';
 import { formatBRL, formatDateTime, nowISO, sumCents, uid } from '../lib/utils';
 import { runDirectVehicleAnalysis } from '../services/vehicleAnalysis';
 import { navigate, useApp, useCollection } from '../state/hooks';
@@ -57,6 +58,7 @@ import type {
   ID,
   InspectionCategory,
   InspectionItem,
+  ObdLog,
 } from '../types';
 
 export function AnalysisCenterPage() {
@@ -66,6 +68,7 @@ export function AnalysisCenterPage() {
   const categories = useCollection<InspectionCategory>('inspectionCategories', vehicle.id);
   const inspectionItems = useCollection<InspectionItem>('inspectionItems', vehicle.id);
   const sessions = useCollection<AnalysisSession>('analysisSessions', vehicle.id);
+  const obdLogs = useCollection<ObdLog>('obdLogs', vehicle.id);
 
   // Configurator state
   const [scope, setScope] = useState<AnalysisScope>('complete');
@@ -73,6 +76,12 @@ export function AnalysisCenterPage() {
   const [budgetLimit, setBudgetLimit] = useState<Cents | null>(null);
   const [includeObdData, setIncludeObdData] = useState(false);
   const [obdNotes, setObdNotes] = useState('');
+
+  const formattedObdLogs = useMemo(() => formatObdLogsForContext(obdLogs), [obdLogs]);
+  const combinedObdNotes = useMemo(() => {
+    const parts = [formattedObdLogs, obdNotes.trim()].filter(Boolean);
+    return parts.join('\n');
+  }, [formattedObdLogs, obdNotes]);
 
   // Engine & feedback state
   const [runningApi, setRunningApi] = useState(false);
@@ -140,9 +149,9 @@ export function AnalysisCenterPage() {
         flaggedItems: filteredItems,
         budgetLimit,
         includeObdData,
-        obdNotes,
+        obdNotes: combinedObdNotes,
       }),
-    [vehicle, scope, severityFilter, filteredItems, budgetLimit, includeObdData, obdNotes],
+    [vehicle, scope, severityFilter, filteredItems, budgetLimit, includeObdData, combinedObdNotes],
   );
 
   async function handleCopyPrompt() {
@@ -185,7 +194,7 @@ export function AnalysisCenterPage() {
       severityFilter,
       budgetLimit: budgetLimit ?? null,
       includedObdData: includeObdData,
-      obdNotes: includeObdData && obdNotes.trim() ? obdNotes.trim() : undefined,
+      obdNotes: includeObdData && combinedObdNotes ? combinedObdNotes : undefined,
       source,
       summary,
       generatedPrompt,
@@ -434,13 +443,32 @@ export function AnalysisCenterPage() {
                 <Toggle
                   checked={includeObdData}
                   onChange={setIncludeObdData}
-                  label="Incluir leituras OBD-II"
-                  hint="Adiciona códigos de falha (DTC) ou leituras do scanner ao contexto, quando disponíveis."
+                  label="Incluir leituras OBD-II e sintomas"
+                  hint={
+                    obdLogs.length > 0
+                      ? `${obdLogs.length} registro(s) salvo(s) no diário OBD-II serão incluídos automaticamente.`
+                      : 'Adiciona códigos de falha e sintomas registrados no diário ao contexto.'
+                  }
                 />
                 {includeObdData && (
-                  <div class="mt-sm">
+                  <div class="mt-sm stack-sm">
+                    {obdLogs.length > 0 ? (
+                      <div class="row-wrap" style={{ justifyContent: 'space-between' }}>
+                        <Badge tone="info">{obdLogs.length} leitura(s) carregada(s) do diário</Badge>
+                        <a class="btn btn-ghost btn-sm" href="#/obd">
+                          Abrir diário OBD-II
+                        </a>
+                      </div>
+                    ) : (
+                      <div class="row-wrap" style={{ justifyContent: 'space-between' }}>
+                        <span class="field-hint">Nenhum código salvo ainda no diário.</span>
+                        <a class="btn btn-ghost btn-sm" href="#/obd">
+                          Registrar códigos
+                        </a>
+                      </div>
+                    )}
                     <Field
-                      label="Leituras / códigos OBD-II (opcional)"
+                      label="Observações extras de scanner (opcional)"
                       htmlFor="analysis-obd-notes"
                     >
                       <TextArea
@@ -448,7 +476,7 @@ export function AnalysisCenterPage() {
                         rows={2}
                         value={obdNotes}
                         onInput={setObdNotes}
-                        placeholder="Ex.: P0171 mistura pobre, temperatura estável em 92 °C (ou deixe em branco se não houver leitura)."
+                        placeholder="Ex.: temperatura estável em 92 °C, mistura pobre em marcha lenta."
                       />
                     </Field>
                   </div>

@@ -18,6 +18,7 @@ import { FinancePage } from './pages/FinancePage';
 import { GalleryPage } from './pages/GalleryPage';
 import { InspectionPage } from './pages/InspectionPage';
 import { MaintenancePage } from './pages/MaintenancePage';
+import { ObdJournalPage } from './pages/ObdJournalPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { ProjectPage } from './pages/ProjectPage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -41,7 +42,8 @@ import type {
 
 function Workspace() {
   const route = useRoute();
-  const activeNav = findNavByPath(route.path);
+  const isFuelShortcut = route.path === '/combustivel';
+  const activeNav = findNavByPath(isFuelShortcut ? '/manutencao' : route.path);
   const { vehicle, settings } = useApp();
 
   useEffect(() => {
@@ -232,7 +234,12 @@ function Workspace() {
   } else if (activeNav.id === 'projeto') {
     content = <ProjectPage routeParts={route.parts} query={route.query} />;
   } else if (activeNav.id === 'manutencao') {
-    content = <MaintenancePage routeParts={route.parts} query={route.query} />;
+    content = (
+      <MaintenancePage
+        routeParts={isFuelShortcut ? ['manutencao'] : route.parts}
+        query={isFuelShortcut ? new URLSearchParams('tab=abastecimento') : route.query}
+      />
+    );
   } else if (activeNav.id === 'financeiro') {
     content = <FinancePage query={route.query} />;
   } else if (activeNav.id === 'galeria') {
@@ -245,6 +252,8 @@ function Workspace() {
     content = <AnalysisCenterPage />;
   } else if (activeNav.id === 'plano-de-acao') {
     content = <ActionPlanPage />;
+  } else if (activeNav.id === 'obd') {
+    content = <ObdJournalPage />;
   } else if (activeNav.id === 'assistente') {
     content = <AssistantPage />;
   } else if (activeNav.id === 'configuracoes') {

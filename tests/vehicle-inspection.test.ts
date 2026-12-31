@@ -22,10 +22,12 @@ import {
   computeInspectionProgress,
   deriveStatusFromDiagnostics,
   diffInspectionHistory,
+  filterByUnevaluated,
   filterInspectionItems,
   formatItemDiagnosisSummary,
   getComparablePhotos,
   sanitizeDiagnostics,
+  selectQuickCheckupItems,
   toggleDiagnosticOption,
   validateVehicle,
 } from '../src/lib/inspection';
@@ -469,5 +471,32 @@ describe('Contador centralizado e exclusividade mútua estrita', () => {
     expect(saved.diagnostics).toEqual([definition.issues[0], definition.issues[1]]);
     expect(saved.status).not.toBe('bom');
     expect(saved.status).not.toBe('nao-avaliado');
+  });
+
+  it('maps Quick Check-up strictly to existing canonical items without duplicates and filters unevaluated items', async () => {
+    const v = await createVehicle();
+    const cats = await getByVehicle<InspectionCategory>('inspectionCategories', v.id);
+    const items = await getByVehicle<InspectionItem>('inspectionItems', v.id);
+
+    const quick = selectQuickCheckupItems(items, cats);
+    expect(quick.length).toBeGreaterThanOrEqual(20);
+    expect(quick.length).toBeLessThanOrEqual(30);
+    // Zero duplicates
+    const quickIds = new Set(quick.map((i) => i.id));
+    expect(quickIds.size).toBe(quick.length);
+    // Every quick item exists in canonical items list
+    const canonicalIds = new Set(items.map((i) => i.id));
+    for (const q of quick) {
+      expect(canonicalIds.has(q.id)).toBe(true);
+    }
+
+    // Initially all unevaluated
+    expect(filterByUnevaluated(quick, cats).length).toBe(quick.length);
+
+    // Evaluate first item and confirm it disappears from unevaluated filter
+    await saveInspectionItem({ ...quick[0], status: 'bom' });
+    const refreshed = await getByVehicle<InspectionItem>('inspectionItems', v.id);
+    const quickAfter = selectQuickCheckupItems(refreshed, cats);
+    expect(filterByUnevaluated(quickAfter, cats).length).toBe(quick.length - 1);
   });
 });

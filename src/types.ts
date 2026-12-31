@@ -130,6 +130,8 @@ export interface Vehicle {
   lookupSummary?: string;
   /** Indica se o perfil técnico/equipamentos já passou pela tela de confirmação. */
   profileConfirmed?: boolean;
+  /** Ficha rápida de manutenção/oficina editável pelo dono (óleo, pneus, palhetas, lâmpadas...). */
+  workshopSpecs?: VehicleWorkshopSpecs;
   mainPhotoId: ID | null;
   /** Campos confirmados pelo dono (versão, motor...), para a IA saber o que é fato. */
   confirmed: Record<string, boolean>;
@@ -424,6 +426,7 @@ export type ExpenseCategory =
   | 'mao-de-obra'
   | 'reparos'
   | 'manutencao'
+  | 'combustivel'
   | 'instalacao'
   | 'personalizacao'
   | 'limpeza'
@@ -526,6 +529,7 @@ export interface Expense extends BaseRecord {
   purchaseId: ID | '';
   maintenanceId: ID | '';
   inspectionItemId?: ID | '';
+  fuelLogId?: ID | '';
 }
 
 /* ------------------------------------------------------------------ */
@@ -603,6 +607,15 @@ export interface Reminder extends BaseRecord {
 
 export type MediaKind = 'image' | 'video' | 'file';
 export type MediaPhase = 'geral' | 'original' | 'antes' | 'durante' | 'depois';
+export type MediaTag =
+  | 'frente'
+  | 'traseira'
+  | 'lateral'
+  | 'motor'
+  | 'interior'
+  | 'avaria'
+  | 'nota-fiscal'
+  | 'peca-nova';
 
 /** Referência de vínculo: 'tipo:id' (ex.: 'inspection:abc'). */
 export type RefType = 'vehicle' | 'inspection' | 'project' | 'recommendation' | 'maintenance' | 'expense' | 'purchase' | 'analysis' | 'category';
@@ -628,6 +641,8 @@ export interface MediaRecord extends BaseRecord {
   thumbnailMime?: string;
   /** Indica se a imagem principal foi redimensionada/comprimida no envio (opcional). */
   compressed?: boolean;
+  /** Etiquetas de ângulo/categoria (opcional para compatibilidade retroativa). */
+  tags?: MediaTag[];
 }
 
 /** Comparação salva entre duas fotos originais (não duplica Blobs). */
@@ -638,6 +653,8 @@ export interface MediaComparison extends BaseRecord {
   categoryId: ID | '';
   inspectionItemId: ID | '';
   projectItemId: ID | '';
+  maintenanceId?: ID | '';
+  actionItemId?: ID | '';
   notes: string;
 }
 
@@ -955,6 +972,9 @@ export interface ActionItem {
   /** Optional target completion date in 'YYYY-MM-DD' format. */
   targetDate?: ISODate | '';
   partName?: string;
+  partBrand?: string;
+  partCode?: string;
+  linkedProductId?: ID | '';
   partUrl?: string;
   workshopName?: string;
   /** Stored as integer BRL cents. */
@@ -997,4 +1017,83 @@ export interface AnalysisJsonContract {
     scheduledMonth?: string;
     targetDate?: string;
   }[];
+}
+
+/* ------------------------------------------------------------------ */
+/* Ficha rápida de oficina & peças confirmadas na prática              */
+/* ------------------------------------------------------------------ */
+
+export interface VehicleWorkshopSpecs {
+  oilViscosity: string;
+  oilCapacity: string;
+  frontTirePsi: string;
+  rearTirePsi: string;
+  frontWiperSize: string;
+  rearWiperSize: string;
+  headlightBulb: string;
+  tailBulb: string;
+  coolantSpec: string;
+  sparkPlugSpec: string;
+}
+
+export interface ConfirmedPart extends BaseRecord {
+  system: string;
+  partName: string;
+  oemCode: string;
+  aftermarketCode: string;
+  brand: string;
+  notes: string;
+  sourceProductId?: ID | '';
+  sourceActionId?: ID | '';
+}
+
+/* ------------------------------------------------------------------ */
+/* OBD-II e Diário de Sintomas                                         */
+/* ------------------------------------------------------------------ */
+
+export type ObdCondition =
+  | 'partida-fria'
+  | 'marcha-lenta-quente'
+  | 'aceleracao'
+  | 'velocidade-constante'
+  | 'ao-frear'
+  | 'intermitente';
+
+export type ObdLogStatus = 'ativo' | 'resolvido';
+
+export interface ObdLog extends BaseRecord {
+  dtcCode: string;
+  title: string;
+  date: ISODate;
+  mileageKm: number | null;
+  condition: ObdCondition;
+  status: ObdLogStatus;
+  notes: string;
+  source: 'manual' | 'bluetooth';
+}
+
+/* ------------------------------------------------------------------ */
+/* Abastecimento e consumo real                                        */
+/* ------------------------------------------------------------------ */
+
+export type FuelType =
+  | 'gasolina-comum'
+  | 'gasolina-aditivada'
+  | 'etanol'
+  | 'diesel'
+  | 'gnv';
+
+export interface FuelLog extends BaseRecord {
+  date: ISODate;
+  mileageKm: number;
+  liters: number;
+  /** Stored as integer BRL cents. */
+  totalPaidCents: Cents;
+  /** Stored as integer BRL cents per liter. */
+  pricePerLiterCents: Cents;
+  fuelType: FuelType;
+  fullTank: boolean;
+  station: string;
+  notes: string;
+  expenseId: ID | '';
 }

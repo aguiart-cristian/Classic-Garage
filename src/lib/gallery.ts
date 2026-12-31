@@ -3,7 +3,7 @@
  * Trabalha exclusivamente sobre os registros de mídia existentes (sem duplicar Blobs).
  */
 import { matches, toLocalISODate } from './utils';
-import type { ID, MediaComparison, MediaKind, MediaPhase, MediaRecord, RefKey } from '../types';
+import type { ID, MediaComparison, MediaKind, MediaPhase, MediaRecord, MediaTag, RefKey } from '../types';
 
 export interface ParsedMediaRefs {
   vehicleIds: ID[];
@@ -14,6 +14,56 @@ export interface ParsedMediaRefs {
   expenseIds: ID[];
   purchaseIds: ID[];
   analysisIds: ID[];
+}
+
+export type MediaOrigin = '' | 'vehicle' | 'inspection' | 'maintenance' | 'finance' | 'other';
+
+export const MEDIA_ORIGIN_OPTIONS: { value: Exclude<MediaOrigin, ''>; label: string }[] = [
+  { value: 'vehicle', label: 'Veículo' },
+  { value: 'inspection', label: 'Inspeções' },
+  { value: 'maintenance', label: 'Manutenção' },
+  { value: 'finance', label: 'Financeiro' },
+  { value: 'other', label: 'Outras' },
+];
+
+export function resolveMediaOrigins(
+  media: MediaRecord,
+  mainPhotoId?: ID | null,
+): Exclude<MediaOrigin, ''>[] {
+  const origins = new Set<Exclude<MediaOrigin, ''>>();
+  const refs = parseMediaRefs(media.refs);
+  if (media.id === mainPhotoId || refs.vehicleIds.length > 0) origins.add('vehicle');
+  if (refs.inspectionIds.length > 0) origins.add('inspection');
+  if (refs.maintenanceIds.length > 0) origins.add('maintenance');
+  if (refs.expenseIds.length > 0) origins.add('finance');
+  if (origins.size === 0) origins.add('other');
+  return [...origins];
+}
+
+export function findBeforeMediaForInspection(
+  media: MediaRecord[],
+  inspectionItemIds: ID[],
+): MediaRecord | undefined {
+  if (inspectionItemIds.length === 0) return undefined;
+  const targetRefs = new Set(inspectionItemIds.map((id) => `inspection:${id}`));
+  const candidates = media.filter(
+    (m) => m.kind === 'image' && m.refs.some((r) => targetRefs.has(r)),
+  );
+  if (candidates.length === 0) return undefined;
+
+  const priorityRank = (m: MediaRecord): number => {
+    if (m.phase === 'antes') return 0;
+    if (m.tags?.includes('avaria')) return 1;
+    if (m.phase === 'original') return 2;
+    if (m.phase === 'depois') return 9;
+    return 3;
+  };
+
+  return [...candidates].sort((a, b) => {
+    const pr = priorityRank(a) - priorityRank(b);
+    if (pr !== 0) return pr;
+    return a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0;
+  })[0];
 }
 
 export function parseMediaRefs(refs: RefKey[]): ParsedMediaRefs {
@@ -49,6 +99,8 @@ export type GallerySort = 'newest' | 'oldest';
 
 export interface GalleryFilter {
   query?: string;
+  origin?: MediaOrigin;
+  tag?: MediaTag | '';
   kind?: MediaKind | '';
   phase?: MediaPhase | '';
   categoryId?: ID | '';
@@ -75,9 +127,15 @@ export function filterAndSortMedia(
   media: MediaRecord[],
   filter: GalleryFilter,
   sort: GallerySort = 'newest',
+  mainPhotoId?: ID | null,
 ): MediaRecord[] {
   const unique = uniqueMediaById(media);
   const filtered = unique.filter((m) => {
+    if (filter.origin) {
+      const origins = resolveMediaOrigins(m, mainPhotoId);
+      if (!origins.includes(filter.origin)) return false;
+    }
+    if (filter.tag && !(m.tags ?? []).includes(filter.tag)) return false;
     if (filter.kind && m.kind !== filter.kind) return false;
     if (filter.phase && m.phase !== filter.phase) return false;
     if (filter.categoryId && m.categoryId !== filter.categoryId && !m.refs.includes(`category:${filter.categoryId}`)) {
@@ -88,7 +146,7 @@ export function filterAndSortMedia(
     if (filter.maintenanceId && !m.refs.includes(`maintenance:${filter.maintenanceId}`)) return false;
     if (filter.fromDate && m.takenAt < filter.fromDate) return false;
     if (filter.toDate && m.takenAt > filter.toDate) return false;
-    if (filter.query && !matches(filter.query, m.description, m.notes, m.name)) return false;
+    if (filter.query && !matches(filter.query, m.description, m.notes, m.name, ...(m.tags ?? []))) return false;
     return true;
   });
 

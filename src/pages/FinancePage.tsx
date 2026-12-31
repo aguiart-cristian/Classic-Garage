@@ -18,6 +18,7 @@ import {
 } from '../lib/finance';
 import { formatBRL, formatDate, sumCents, todayISO } from '../lib/utils';
 import { extractDocumentFromImage } from '../services/documentExtract';
+import { addMediaFiles } from '../services/media';
 import { useApp, useCollection } from '../state/hooks';
 import type {
   Expense,
@@ -95,7 +96,9 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
   const [saving, setSaving] = useState(false);
   const [scanningImage, setScanningImage] = useState(false);
   const [scanNotice, setScanNotice] = useState<{ tone: 'info' | 'warning'; text: string } | null>(null);
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const scanInputRef = useRef<HTMLInputElement>(null);
+  const receiptGalleryRef = useRef<HTMLInputElement>(null);
 
   // Confirmação de "Marcar como pago"
   const [markPaidTarget, setMarkPaidTarget] = useState<Expense | null>(null);
@@ -110,6 +113,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
     setForm({ date: todayISO(), description: '', category: 'manutencao', amount: null });
     setFormError(null);
     setScanNotice(null);
+    setReceiptFile(null);
     setModalOpen(true);
   }
 
@@ -123,6 +127,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
     });
     setFormError(null);
     setScanNotice(null);
+    setReceiptFile(null);
     setModalOpen(true);
   }
 
@@ -139,6 +144,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
         return;
       }
       const d = res.data;
+      setReceiptFile(file);
       const combinedDesc =
         d.name && d.store && !d.name.toLowerCase().includes(d.store.toLowerCase())
           ? `${d.name} — ${d.store}`
@@ -186,6 +192,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
     setSaving(true);
     setFormError(null);
     try {
+      let savedId = '';
       if (editing) {
         // Preserva todos os campos existentes (vínculos, notas, parcelamento, etc.)
         const updated: Expense = {
@@ -197,6 +204,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
           paidDate: editing.paymentStatus === 'pago' ? date : editing.paidDate,
         };
         await saveExpense(updated);
+        savedId = updated.id;
         setFeedback({ tone: 'success', text: 'Gasto atualizado.' });
       } else {
         const created = newExpense(vehicle.id, {
@@ -209,8 +217,19 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
           amount: form.amount,
         });
         await saveExpense(created);
+        savedId = created.id;
         setFeedback({ tone: 'success', text: 'Gasto adicionado.' });
       }
+      if (receiptFile && savedId) {
+        await addMediaFiles([receiptFile], {
+          vehicleId: vehicle.id,
+          refs: [`expense:${savedId}`],
+          tags: ['nota-fiscal'],
+          description: `Comprovante — ${desc}`,
+          takenAt: date,
+        });
+      }
+      setReceiptFile(null);
       setModalOpen(false);
       setEditing(null);
     } catch (err) {
@@ -332,9 +351,14 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
         title="Financeiro"
         subtitle={`Gastos registrados para ${vehicleLabel}`}
         actions={
-          <Button variant="primary" icon="plus" onClick={openNew}>
-            Adicionar gasto
-          </Button>
+          <div class="row-wrap">
+            <a class="btn btn-secondary btn-sm" href="#/manutencao?tab=abastecimento">
+              Abastecimento
+            </a>
+            <Button variant="primary" icon="plus" onClick={openNew}>
+              Adicionar gasto
+            </Button>
+          </div>
         }
       />
 
@@ -573,6 +597,38 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
               onChange={(amount) => setForm((f) => ({ ...f, amount }))}
               placeholder="0,00"
             />
+          </Field>
+
+          <Field
+            label="Foto do comprovante na Galeria (opcional)"
+            hint={receiptFile ? `Selecionado: ${receiptFile.name} (salvo em Galeria → Financeiro)` : 'Salva localmente na Galeria com etiqueta Nota fiscal.'}
+          >
+            <input
+              ref={receiptGalleryRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              onChange={(e) => {
+                const f = (e.currentTarget as HTMLInputElement).files?.[0] ?? null;
+                setReceiptFile(f);
+              }}
+            />
+            <div class="row-wrap">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="camera"
+                onClick={() => receiptGalleryRef.current?.click()}
+              >
+                {receiptFile ? 'Trocar foto do comprovante' : 'Anexar comprovante'}
+              </Button>
+              {receiptFile && (
+                <Button variant="ghost" size="sm" icon="x" onClick={() => setReceiptFile(null)}>
+                  Remover
+                </Button>
+              )}
+            </div>
           </Field>
         </form>
       </Modal>

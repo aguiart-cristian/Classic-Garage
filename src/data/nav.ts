@@ -111,6 +111,15 @@ export const NAV_ITEMS: NavItem[] = [
     description: 'Execução de serviços, controle financeiro e fechamento automático da vistoria.',
   },
   {
+    id: 'obd',
+    path: '/obd',
+    label: 'OBD-II e Sintomas',
+    shortLabel: 'OBD-II',
+    icon: 'bolt',
+    section: 'sistema',
+    description: 'Diário de códigos de falha, sintomas e gravação curta de ruídos.',
+  },
+  {
     id: 'assistente',
     path: '/assistente',
     label: 'Assistente IA',
@@ -154,7 +163,7 @@ export interface SidebarNavLink {
 
 export type SidebarNavEntry = SidebarNavLink | SidebarNavGroup;
 
-const GROUPED_WORKFLOW_IDS = new Set(['relatorios', 'analises', 'plano-de-acao']);
+const GROUPED_WORKFLOW_IDS = new Set(['relatorios', 'analises', 'plano-de-acao', 'obd']);
 
 /**
  * Grouped sidebar navigation tree (11 top-level items instead of 13) so all primary

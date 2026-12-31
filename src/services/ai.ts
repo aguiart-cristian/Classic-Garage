@@ -40,6 +40,15 @@ export interface AIProviderInfo {
   keyPlaceholder: string;
 }
 
+export interface AIAudioAttachment {
+  id: string;
+  label: string;
+  mimeType: string;
+  /** Pure base64 without data: prefix — kept in memory only. */
+  base64: string;
+  durationSec?: number;
+}
+
 export interface AIRequestPayload {
   apiKey: string;
   model: string;
@@ -48,6 +57,7 @@ export interface AIRequestPayload {
   history: AIChatTurn[];
   prompt: string;
   images?: AIImageAttachment[];
+  audio?: AIAudioAttachment;
   temperature?: number;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -207,6 +217,14 @@ const geminiAdapter: AIProviderAdapter = {
         inlineData: {
           mimeType: img.mimeType || 'image/jpeg',
           data: img.base64,
+        },
+      });
+    }
+    if (req.audio && req.audio.base64) {
+      userParts.push({
+        inlineData: {
+          mimeType: req.audio.mimeType || 'audio/mp4',
+          data: req.audio.base64,
         },
       });
     }
@@ -493,6 +511,14 @@ export async function sendAIProxyRequest(
           mimeType: img.mimeType || 'image/jpeg',
           base64: img.base64,
         })),
+        ...(payload.audio
+          ? {
+              audio: {
+                mimeType: payload.audio.mimeType || 'audio/mp4',
+                base64: payload.audio.base64,
+              },
+            }
+          : {}),
         temperature: payload.temperature ?? 0.3,
       }),
     };

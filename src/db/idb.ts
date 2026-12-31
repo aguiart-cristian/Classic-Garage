@@ -9,12 +9,15 @@ import { MONEY_STORES, convertRecordMoneyToCents } from './migrations';
 import type { SchemaMeta, Vehicle, VehicleEquipmentRecord } from '../types';
 
 export const DB_NAME = 'classic-garage';
-export const DB_VERSION = 9;
+export const DB_VERSION = 10;
 
 export const STORES = [
   'meta',
   'vehicles',
   'vehicleEquipment',
+  'confirmedParts',
+  'obdLogs',
+  'fuelLogs',
   'settings',
   'inspectionCategories',
   'inspectionItems',
@@ -51,6 +54,9 @@ export type StoreName = (typeof STORES)[number];
 /** Stores que pertencem a um veículo (possuem índice vehicleId). */
 export const VEHICLE_STORES: StoreName[] = [
   'vehicleEquipment',
+  'confirmedParts',
+  'obdLogs',
+  'fuelLogs',
   'inspectionCategories',
   'inspectionItems',
   'inspectionSnapshots',
@@ -299,6 +305,32 @@ function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
         };
         cursor.continue();
       };
+    }
+
+    const metaStore = tx.objectStore('meta');
+    const getMeta = metaStore.get('schema');
+    getMeta.onsuccess = () => {
+      const prev = getMeta.result as SchemaMeta | undefined;
+      metaStore.put({
+        key: 'schema',
+        version: DB_VERSION,
+        moneyUnit: 'cents',
+        migratedFrom: prev ? prev.migratedFrom : oldVersion,
+        migratedAt: new Date().toISOString(),
+        convertedRecords: prev?.convertedRecords ?? 0,
+        warnings: prev?.warnings ?? [],
+      } satisfies SchemaMeta);
+    };
+  }
+
+  if (oldVersion < 10) {
+    // v10: strictly additive stores for confirmed parts registry, OBD-II/symptom logs, and fuel tracking.
+    const v10Stores: StoreName[] = ['confirmedParts', 'obdLogs', 'fuelLogs'];
+    for (const name of v10Stores) {
+      if (!db.objectStoreNames.contains(name)) {
+        const s = db.createObjectStore(name, { keyPath: 'id' });
+        s.createIndex('vehicleId', 'vehicleId', { unique: false });
+      }
     }
 
     const metaStore = tx.objectStore('meta');

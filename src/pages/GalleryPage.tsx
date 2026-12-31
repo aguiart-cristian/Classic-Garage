@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { MEDIA_PHASE, labelOf } from '../data/options';
+import { MEDIA_PHASE, MEDIA_TAGS, labelOf } from '../data/options';
 import {
   deleteMediaComparison,
   newMediaComparison,
   saveMediaComparison,
 } from '../db/repo';
 import {
+  MEDIA_ORIGIN_OPTIONS,
   filterAndSortMedia,
   groupMediaByTimeline,
   parseMediaRefs,
+  resolveMediaOrigins,
   validateComparisonSelection,
   type GallerySort,
+  type MediaOrigin,
 } from '../lib/gallery';
 import { formatBytes, formatDate, formatDateTime, formatDuration, pct } from '../lib/utils';
 import {
@@ -24,6 +27,7 @@ import {
 } from '../services/media';
 import { useApp, useCollection } from '../state/hooks';
 import type {
+  Expense,
   ID,
   InspectionCategory,
   InspectionItem,
@@ -32,6 +36,7 @@ import type {
   MediaKind,
   MediaPhase,
   MediaRecord,
+  MediaTag,
   ProjectItem,
   RefKey,
 } from '../types';
@@ -130,6 +135,7 @@ export function GalleryPage() {
   const inspectionItems = useCollection<InspectionItem>('inspectionItems', vehicle.id);
   const projectItems = useCollection<ProjectItem>('projectItems', vehicle.id);
   const maintenance = useCollection<MaintenanceRecord>('maintenance', vehicle.id);
+  const expenses = useCollection<Expense>('expenses', vehicle.id);
 
   const [tab, setTab] = useState<GalleryTab>('grade');
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
@@ -138,6 +144,8 @@ export function GalleryPage() {
 
   // Filtros
   const [query, setQuery] = useState('');
+  const [originFilter, setOriginFilter] = useState<MediaOrigin>('');
+  const [tagFilter, setTagFilter] = useState<MediaTag | ''>('');
   const [kindFilter, setKindFilter] = useState<MediaKind | ''>('');
   const [phaseFilter, setPhaseFilter] = useState<MediaPhase | ''>('');
   const [categoryFilter, setCategoryFilter] = useState('');
@@ -149,11 +157,15 @@ export function GalleryPage() {
   const [sort, setSort] = useState<GallerySort>('newest');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
+  // Lightbox em tela cheia
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
   // Upload
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [upPhase, setUpPhase] = useState<MediaPhase>('geral');
+  const [upTags, setUpTags] = useState<MediaTag[]>([]);
   const [upCategoryId, setUpCategoryId] = useState('');
   const [upInspId, setUpInspId] = useState('');
   const [upProjId, setUpProjId] = useState('');
@@ -169,6 +181,7 @@ export function GalleryPage() {
   const [editNotes, setEditNotes] = useState('');
   const [editDate, setEditDate] = useState('');
   const [editPhase, setEditPhase] = useState<MediaPhase>('geral');
+  const [editTags, setEditTags] = useState<MediaTag[]>([]);
   const [editCatId, setEditCatId] = useState('');
   const [savingMeta, setSavingMeta] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<MediaRecord | null>(null);
@@ -195,6 +208,7 @@ export function GalleryPage() {
       setEditNotes(selected.notes || '');
       setEditDate(selected.takenAt);
       setEditPhase(selected.phase);
+      setEditTags(selected.tags ?? []);
       setEditCatId(selected.categoryId);
     }
   }, [selected]);
@@ -203,6 +217,23 @@ export function GalleryPage() {
   const inspMap = useMemo(() => new Map(inspectionItems.map((i) => [i.id, i.name])), [inspectionItems]);
   const projMap = useMemo(() => new Map(projectItems.map((p) => [p.id, p.title])), [projectItems]);
   const maintMap = useMemo(() => new Map(maintenance.map((m) => [m.id, m.description || m.component || 'Manutenção'])), [maintenance]);
+  const expMap = useMemo(() => new Map(expenses.map((e) => [e.id, e.description])), [expenses]);
+
+  const originCounts = useMemo(() => {
+    const counts: Record<Exclude<MediaOrigin, ''>, number> = {
+      vehicle: 0,
+      inspection: 0,
+      maintenance: 0,
+      finance: 0,
+      other: 0,
+    };
+    for (const m of media) {
+      for (const o of resolveMediaOrigins(m, vehicle.mainPhotoId)) {
+        counts[o] += 1;
+      }
+    }
+    return counts;
+  }, [media, vehicle.mainPhotoId]);
 
   const filtered = useMemo(
     () =>
@@ -210,6 +241,8 @@ export function GalleryPage() {
         media,
         {
           query,
+          origin: originFilter,
+          tag: tagFilter,
           kind: kindFilter,
           phase: phaseFilter,
           categoryId: categoryFilter,
@@ -220,9 +253,28 @@ export function GalleryPage() {
           toDate,
         },
         sort,
+        vehicle.mainPhotoId,
       ),
-    [media, query, kindFilter, phaseFilter, categoryFilter, inspFilter, projFilter, maintFilter, fromDate, toDate, sort],
+    [media, query, originFilter, tagFilter, kindFilter, phaseFilter, categoryFilter, inspFilter, projFilter, maintFilter, fromDate, toDate, sort, vehicle.mainPhotoId],
   );
+
+  // Atalhos de teclado no Lightbox (Esc fecha, setas navegam)
+  useEffect(() => {
+    if (lightboxIndex === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxIndex(null);
+      } else if (e.key === 'ArrowRight') {
+        setLightboxIndex((idx) => (idx === null ? null : (idx + 1) % Math.max(1, filtered.length)));
+      } else if (e.key === 'ArrowLeft') {
+        setLightboxIndex((idx) =>
+          idx === null ? null : (idx - 1 + filtered.length) % Math.max(1, filtered.length),
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxIndex, filtered.length]);
 
   const visibleGridItems = filtered.slice(0, visibleLimit);
   const timelineGroups = useMemo(() => groupMediaByTimeline(filtered), [filtered]);
@@ -232,7 +284,11 @@ export function GalleryPage() {
   const beforePhoto = allPhotos.find((m) => m.id === beforeId);
   const afterPhoto = allPhotos.find((m) => m.id === afterId);
 
-  const hasFilters = !!(query.trim() || kindFilter || phaseFilter || categoryFilter || inspFilter || projFilter || maintFilter || fromDate || toDate);
+  const hasFilters = !!(query.trim() || originFilter || tagFilter || kindFilter || phaseFilter || categoryFilter || inspFilter || projFilter || maintFilter || fromDate || toDate);
+
+  function toggleTag(list: MediaTag[], tag: MediaTag): MediaTag[] {
+    return list.includes(tag) ? list.filter((t) => t !== tag) : [...list, tag];
+  }
 
   async function handleUploadFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -251,6 +307,7 @@ export function GalleryPage() {
         refs,
         categoryId: upCategoryId,
         phase: upPhase,
+        tags: upTags,
         description: upDesc.trim(),
       });
 
@@ -267,6 +324,7 @@ export function GalleryPage() {
           setUploadOpen(false);
           setUpDesc('');
           setUpNotes('');
+          setUpTags([]);
         }
       }
     } catch (err) {
@@ -288,6 +346,7 @@ export function GalleryPage() {
         notes: editNotes.trim(),
         takenAt: editDate || selected.takenAt,
         phase: editPhase,
+        tags: editTags,
         categoryId: editCatId,
       });
       setSelected(updated);
@@ -344,6 +403,8 @@ export function GalleryPage() {
 
   function clearFilters() {
     setQuery('');
+    setOriginFilter('');
+    setTagFilter('');
     setKindFilter('');
     setPhaseFilter('');
     setCategoryFilter('');
@@ -413,8 +474,36 @@ export function GalleryPage() {
 
       {tab !== 'comparar' && (
         <div class="stack mb">
+          {/* Filtro unificado por origem (sem duplicar arquivos no banco) */}
+          <div class="chips" role="group" aria-label="Filtrar mídia por origem">
+            <button
+              type="button"
+              class={`chip ${originFilter === '' ? 'active' : ''}`}
+              onClick={() => setOriginFilter('')}
+            >
+              Todas ({media.length})
+            </button>
+            {MEDIA_ORIGIN_OPTIONS.filter((o) => o.value !== 'other' || originCounts.other > 0).map((o) => (
+              <button
+                key={o.value}
+                type="button"
+                class={`chip ${originFilter === o.value ? 'active' : ''}`}
+                onClick={() => setOriginFilter(originFilter === o.value ? '' : o.value)}
+              >
+                {o.label} ({originCounts[o.value]})
+              </button>
+            ))}
+          </div>
+
           <div class="toolbar insp-toolbar" style={{ marginBottom: 0 }}>
-            <SearchInput value={query} onInput={setQuery} placeholder="Buscar por descrição, nota ou arquivo…" />
+            <SearchInput value={query} onInput={setQuery} placeholder="Buscar por descrição, etiqueta, nota ou arquivo…" />
+            <Select<MediaTag | ''>
+              value={tagFilter}
+              onChange={(v) => setTagFilter(v || '')}
+              placeholder="Todas as etiquetas"
+              options={MEDIA_TAGS.map((t) => ({ value: t.value, label: t.label }))}
+              aria-label="Etiqueta da foto"
+            />
             <Select
               value={kindFilter}
               onChange={setKindFilter}
@@ -520,16 +609,18 @@ export function GalleryPage() {
         ) : (
           <>
             <div class="media-grid">
-              {visibleGridItems.map((m) => {
+              {visibleGridItems.map((m, idx) => {
                 const parsed = parseMediaRefs(m.refs);
-                const areaLabel = m.categoryId ? catMap.get(m.categoryId) : parsed.vehicleIds.length ? 'Veículo' : '';
+                const origins = resolveMediaOrigins(m, vehicle.mainPhotoId);
+                const originLabel = MEDIA_ORIGIN_OPTIONS.find((o) => o.value === origins[0])?.label || 'Galeria';
+                const areaLabel = m.categoryId ? catMap.get(m.categoryId) : parsed.vehicleIds.length ? 'Veículo' : originLabel;
                 return (
                   <figure class="media-card" key={m.id}>
                     <button
                       type="button"
                       class="media-thumb-btn"
-                      onClick={() => setSelected(m)}
-                      aria-label={`Abrir ${m.description || m.name}`}
+                      onClick={() => setLightboxIndex(idx)}
+                      aria-label={`Ampliar ${m.description || m.name}`}
                     >
                       {m.kind === 'video' ? (
                         <div class="media-video-thumb">
@@ -546,14 +637,25 @@ export function GalleryPage() {
                     <figcaption class="media-card-body">
                       <div class="media-card-badges">
                         <Badge tone={m.kind === 'video' ? 'info' : 'neutral'}>
-                          <Icon name={m.kind === 'video' ? 'video' : 'image'} size={11} />
-                          {m.kind === 'video' ? 'Vídeo' : 'Foto'}
+                          {originLabel}
                         </Badge>
                         <OptionBadge options={MEDIA_PHASE} value={m.phase} />
                       </div>
-                      <div class="media-card-title" title={m.description || m.name}>
+                      <button
+                        type="button"
+                        class="media-card-title media-card-title-btn"
+                        title={m.description || m.name}
+                        onClick={() => setSelected(m)}
+                      >
                         {m.description || m.name}
-                      </div>
+                      </button>
+                      {(m.tags ?? []).length > 0 && (
+                        <div class="row-wrap" style={{ gap: '4px' }}>
+                          {(m.tags ?? []).slice(0, 3).map((t) => (
+                            <span class="gallery-tag-pill" key={t}>{labelOf(MEDIA_TAGS, t)}</span>
+                          ))}
+                        </div>
+                      )}
                       <div class="media-card-meta">
                         <span>{formatDate(m.takenAt)}</span>
                         <span>{areaLabel || formatBytes(m.size)}</span>
@@ -748,36 +850,47 @@ export function GalleryPage() {
           </Card>
 
           {comparisons.length > 0 && (
-            <Card title="Comparações salvas" icon="bookmark">
-              <div class="item-list">
+            <Card title="Comparações Antes / Depois salvas" subtitle="Pares vinculados a reparos e seleções manuais." icon="bookmark">
+              <div class="compare-saved-grid">
                 {comparisons.map((cmp) => {
                   const b = media.find((m) => m.id === cmp.beforeMediaId);
                   const a = media.find((m) => m.id === cmp.afterMediaId);
                   return (
-                    <div class="item-row" key={cmp.id}>
-                      <div class="item-row-main">
-                        <div class="item-row-title">{cmp.title}</div>
+                    <div class="compare-saved-card" key={cmp.id}>
+                      <div class="compare-saved-pair">
+                        <div class="compare-saved-slot">
+                          <span class="compare-saved-label tone-warning">Antes</span>
+                          <VehiclePhoto mediaId={cmp.beforeMediaId} alt={`Antes — ${cmp.title}`} variant="thumb" />
+                        </div>
+                        <div class="compare-saved-slot">
+                          <span class="compare-saved-label tone-success">Depois</span>
+                          <VehiclePhoto mediaId={cmp.afterMediaId} alt={`Depois — ${cmp.title}`} variant="thumb" />
+                        </div>
+                      </div>
+                      <div class="compare-saved-body">
+                        <div class="item-row-title">{cmp.title || 'Comparação de reparo'}</div>
                         <div class="item-row-sub">
                           {b ? formatDate(b.takenAt) : 'Foto ausente'} → {a ? formatDate(a.takenAt) : 'Foto ausente'}
                           {cmp.inspectionItemId && inspMap.get(cmp.inspectionItemId) ? ` · ${inspMap.get(cmp.inspectionItemId)}` : ''}
+                          {cmp.maintenanceId && maintMap.get(cmp.maintenanceId) ? ` · ${maintMap.get(cmp.maintenanceId)}` : ''}
                           {cmp.projectItemId && projMap.get(cmp.projectItemId) ? ` · ${projMap.get(cmp.projectItemId)}` : ''}
                         </div>
-                      </div>
-                      <div class="row-wrap">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => {
-                            setBeforeId(cmp.beforeMediaId);
-                            setAfterId(cmp.afterMediaId);
-                            setZoom(1);
-                          }}
-                        >
-                          Visualizar
-                        </Button>
-                        <Button variant="ghost" size="sm" icon="trash" onClick={() => deleteMediaComparison(cmp.id)}>
-                          Excluir
-                        </Button>
+                        <div class="row-wrap mt-sm">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setBeforeId(cmp.beforeMediaId);
+                              setAfterId(cmp.afterMediaId);
+                              setZoom(1);
+                            }}
+                          >
+                            Ampliar par
+                          </Button>
+                          <Button variant="ghost" size="sm" icon="trash" onClick={() => deleteMediaComparison(cmp.id)}>
+                            Excluir
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -823,6 +936,23 @@ export function GalleryPage() {
             </Field>
             <Field label="Notas (opcional)" full>
               <TextArea value={upNotes} onInput={setUpNotes} rows={2} placeholder="Anotações adicionais sobre a imagem ou vídeo" />
+            </Field>
+            <Field label="Etiquetas (opcional)" full>
+              <div class="chips">
+                {MEDIA_TAGS.map((t) => {
+                  const active = upTags.includes(t.value);
+                  return (
+                    <button
+                      type="button"
+                      key={t.value}
+                      class={`chip ${active ? 'active' : ''}`}
+                      onClick={() => setUpTags((prev) => toggleTag(prev, t.value))}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
             </Field>
           </div>
 
@@ -882,7 +1012,7 @@ export function GalleryPage() {
                 <OriginalMediaView media={selected} />
               </div>
 
-              {(parsed.inspectionIds.length > 0 || parsed.projectIds.length > 0 || parsed.maintenanceIds.length > 0) && (
+              {(parsed.inspectionIds.length > 0 || parsed.projectIds.length > 0 || parsed.maintenanceIds.length > 0 || parsed.expenseIds.length > 0) && (
                 <div class="row-wrap">
                   {parsed.inspectionIds.map((id) => (
                     <a class="badge tone-info" href={`#/inspecao/item/${id}`} key={`i-${id}`}>
@@ -897,6 +1027,11 @@ export function GalleryPage() {
                   {parsed.maintenanceIds.map((id) => (
                     <a class="badge tone-success" href={`#/manutencao/${id}`} key={`m-${id}`}>
                       Manutenção: {maintMap.get(id) || id.slice(0, 6)}
+                    </a>
+                  ))}
+                  {parsed.expenseIds.map((id) => (
+                    <a class="badge tone-warning" href="#/financeiro" key={`e-${id}`}>
+                      Financeiro: {expMap.get(id) || 'Comprovante'}
                     </a>
                   ))}
                 </div>
@@ -916,6 +1051,23 @@ export function GalleryPage() {
                     placeholder="Nenhuma"
                     options={categories.map((c) => ({ value: c.id, label: c.name }))}
                   />
+                </Field>
+                <Field label="Etiquetas" full>
+                  <div class="chips">
+                    {MEDIA_TAGS.map((t) => {
+                      const active = editTags.includes(t.value);
+                      return (
+                        <button
+                          type="button"
+                          key={t.value}
+                          class={`chip ${active ? 'active' : ''}`}
+                          onClick={() => setEditTags((prev) => toggleTag(prev, t.value))}
+                        >
+                          {t.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </Field>
                 <Field label="Descrição" full>
                   <TextInput value={editDesc} onInput={setEditDesc} />
@@ -944,6 +1096,91 @@ export function GalleryPage() {
         onCancel={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
       />
+
+      {/* Lightbox em tela cheia com navegação por teclado e toque */}
+      {lightboxIndex !== null && filtered[lightboxIndex] && (() => {
+        const current = filtered[lightboxIndex];
+        const origins = resolveMediaOrigins(current, vehicle.mainPhotoId);
+        return (
+          <div
+            class="gallery-lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label={current.description || current.name}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setLightboxIndex(null);
+            }}
+          >
+            <div class="gallery-lightbox-top">
+              <div class="gallery-lightbox-meta">
+                <strong>{current.description || current.name}</strong>
+                <span>
+                  {formatDate(current.takenAt)} · {origins.map((o) => MEDIA_ORIGIN_OPTIONS.find((x) => x.value === o)?.label || 'Galeria').join(', ')}
+                  {' '}· {lightboxIndex + 1}/{filtered.length}
+                </span>
+              </div>
+              <div class="row-wrap">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="edit"
+                  onClick={() => {
+                    const target = current;
+                    setLightboxIndex(null);
+                    setSelected(target);
+                  }}
+                >
+                  Detalhes
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="x"
+                  aria-label="Fechar visualização"
+                  onClick={() => setLightboxIndex(null)}
+                >
+                  Fechar
+                </Button>
+              </div>
+            </div>
+
+            <div class="gallery-lightbox-stage">
+              {filtered.length > 1 && (
+                <button
+                  type="button"
+                  class="lightbox-nav-btn is-prev"
+                  aria-label="Foto anterior"
+                  onClick={() =>
+                    setLightboxIndex((lightboxIndex - 1 + filtered.length) % filtered.length)
+                  }
+                >
+                  <Icon name="left" size={22} />
+                </button>
+              )}
+              <OriginalMediaView media={current} />
+              {filtered.length > 1 && (
+                <button
+                  type="button"
+                  class="lightbox-nav-btn is-next"
+                  aria-label="Próxima foto"
+                  onClick={() => setLightboxIndex((lightboxIndex + 1) % filtered.length)}
+                >
+                  <Icon name="right" size={22} />
+                </button>
+              )}
+            </div>
+
+            {((current.tags ?? []).length > 0 || current.notes) && (
+              <div class="gallery-lightbox-foot">
+                {(current.tags ?? []).map((t) => (
+                  <Badge key={t} tone="neutral">{labelOf(MEDIA_TAGS, t)}</Badge>
+                ))}
+                {current.notes && <span class="muted">{current.notes}</span>}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </>
   );
 }

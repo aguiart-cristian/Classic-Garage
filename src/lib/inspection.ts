@@ -407,6 +407,78 @@ export function filterInspectionItems(items: InspectionItem[], filter: Inspectio
     });
 }
 
+/**
+ * Curated safety & essential items for Quick Check-up mode (~26 canonical names matching
+ * `src/data/inspectionCatalog.ts`). Maps directly to existing checklist items — zero duplicates.
+ */
+export const QUICK_CHECKUP_CANONICAL_NAMES: readonly string[] = [
+  'Pastilhas de freio',
+  'Discos de freio',
+  'Fluido de freio',
+  'Freio de mão (funcionamento)',
+  'Eficiência de frenagem',
+  'Estado dos pneus',
+  'Calibragem',
+  'Desgaste dos pneus',
+  'Estepe',
+  'Faróis',
+  'Farol baixo',
+  'Luzes de freio',
+  'Setas (piscas)',
+  'Óleo do motor',
+  'Sistema de arrefecimento',
+  'Correias',
+  'Mangueiras',
+  'Vazamentos',
+  'Folga na direção',
+  'Amortecedores',
+  'Ruídos na suspensão',
+  'Bateria',
+  'Luzes de alerta do painel',
+  'Palhetas do limpador',
+  'Buzina',
+  'Cintos de segurança',
+];
+
+const QUICK_CHECKUP_NORM_SET = new Set(QUICK_CHECKUP_CANONICAL_NAMES.map((n) => normalize(n)));
+
+export function isQuickCheckupItem(item: Pick<InspectionItem, 'name'>): boolean {
+  return QUICK_CHECKUP_NORM_SET.has(normalize(item.name));
+}
+
+export function selectQuickCheckupItems(
+  items: InspectionItem[],
+  categories?: Pick<InspectionCategory, 'id' | 'key'>[],
+): InspectionItem[] {
+  const catKeyMap = new Map<string, string>();
+  if (categories) {
+    for (const c of categories) catKeyMap.set(c.id, c.key);
+  }
+  const orderIndex = new Map(QUICK_CHECKUP_CANONICAL_NAMES.map((n, idx) => [normalize(n), idx]));
+  const seen = new Set<string>();
+  return items
+    .filter((item) => {
+      const norm = normalize(item.name);
+      if (!QUICK_CHECKUP_NORM_SET.has(norm) || seen.has(norm)) return false;
+      const cls = classifyInspectionItem(item, catKeyMap.get(item.categoryId));
+      if (cls.bucket === 'na') return false;
+      seen.add(norm);
+      return true;
+    })
+    .sort((a, b) => (orderIndex.get(normalize(a.name)) ?? 999) - (orderIndex.get(normalize(b.name)) ?? 999));
+}
+
+export function filterByUnevaluated(
+  items: InspectionItem[],
+  categories?: Pick<InspectionCategory, 'id' | 'key'>[],
+): InspectionItem[] {
+  const catKeyMap = new Map<string, string>();
+  if (categories) {
+    for (const c of categories) catKeyMap.set(c.id, c.key);
+  }
+  return items.filter((item) => classifyInspectionItem(item, catKeyMap.get(item.categoryId)).bucket === 'uninspected');
+}
+
 export function makeHistoryEntry(kind: InspectionHistoryKind, summary: string, at = nowISO()): InspectionHistoryEntry {
   return { id: uid(), at, kind, summary };
 }

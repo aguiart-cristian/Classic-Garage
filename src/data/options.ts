@@ -223,6 +223,7 @@ export const EXPENSE_CATEGORY: Option<ExpenseCategory>[] = [
   { value: 'mao-de-obra', label: 'Mão de obra', icon: 'wrench' },
   { value: 'reparos', label: 'Reparos', icon: 'tool' },
   { value: 'manutencao', label: 'Manutenção', icon: 'oil' },
+  { value: 'combustivel', label: 'Combustível', icon: 'oil' },
   { value: 'instalacao', label: 'Instalações', icon: 'plug' },
   { value: 'personalizacao', label: 'Personalização', icon: 'brush' },
   { value: 'limpeza', label: 'Produtos de limpeza', icon: 'sparkle' },
@@ -292,6 +293,17 @@ export const MEDIA_PHASE: Option<MediaPhase>[] = [
   { value: 'antes', label: 'Antes', tone: 'warning' },
   { value: 'durante', label: 'Durante o serviço', tone: 'accent' },
   { value: 'depois', label: 'Depois', tone: 'success' },
+];
+
+export const MEDIA_TAGS: Option<import('../types').MediaTag>[] = [
+  { value: 'frente', label: 'Frente', tone: 'neutral' },
+  { value: 'traseira', label: 'Traseira', tone: 'neutral' },
+  { value: 'lateral', label: 'Lateral', tone: 'neutral' },
+  { value: 'motor', label: 'Motor', tone: 'info' },
+  { value: 'interior', label: 'Interior', tone: 'info' },
+  { value: 'avaria', label: 'Avaria', tone: 'danger' },
+  { value: 'nota-fiscal', label: 'Nota fiscal', tone: 'warning' },
+  { value: 'peca-nova', label: 'Peça nova', tone: 'success' },
 ];
 
 /* Preferências -------------------------------------------------------- */

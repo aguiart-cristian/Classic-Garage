@@ -68,7 +68,7 @@ describe('Closed-loop workflow: Report -> Analysis Center -> Action Plan -> Main
   it('opens IndexedDB at v9 with all 5 additive workflow stores and unified vehicleEquipment store', async () => {
     const db = await openDB();
     expect(db.version).toBe(DB_VERSION);
-    expect(DB_VERSION).toBe(9);
+    expect(DB_VERSION).toBe(10);
     expect(db.objectStoreNames.contains('vehicleEquipment')).toBe(true);
     expect(db.objectStoreNames.contains('inspectionSnapshots')).toBe(true);
     expect(db.objectStoreNames.contains('analysisSessions')).toBe(true);
