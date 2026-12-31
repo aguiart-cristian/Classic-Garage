@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_COOKIE_NAME, createSessionToken } from '../api/_utils/auth';
 import { handleAiAssistant, resetAssistantRateLimit } from '../api/ai-assistant';
 import { newObdLog, newVehicle } from '../src/db/repo';
 import { formatObdLogsForContext, normalizeDtcCode } from '../src/lib/obd';
@@ -24,8 +25,27 @@ function createMockRes() {
   };
 }
 
+const nodeEnv = (globalThis as { process?: { env: Record<string, string | undefined> } }).process
+  ?.env;
+const TEST_SESSION_SECRET = 'd'.repeat(64);
+let prevSessionSecret: string | undefined;
+
+function authCookieHeader(): string {
+  const { token } = createSessionToken(TEST_SESSION_SECRET);
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`;
+}
+
 beforeEach(() => {
+  prevSessionSecret = nodeEnv?.SESSION_SECRET;
+  if (nodeEnv) nodeEnv.SESSION_SECRET = TEST_SESSION_SECRET;
   resetAssistantRateLimit();
+});
+
+afterEach(() => {
+  if (nodeEnv) {
+    if (prevSessionSecret === undefined) delete nodeEnv.SESSION_SECRET;
+    else nodeEnv.SESSION_SECRET = prevSessionSecret;
+  }
 });
 
 describe('OBD-II journal & AI short audio endpoint', () => {
@@ -64,7 +84,7 @@ describe('OBD-II journal & AI short audio endpoint', () => {
     await handleAiAssistant(
       {
         method: 'POST',
-        headers: { 'x-forwarded-for': '192.168.1.10' },
+        headers: { 'x-forwarded-for': '192.168.1.10', 'content-type': 'application/json', cookie: authCookieHeader() },
         body: {
           prompt: 'Ouça este ruído',
           audio: { mimeType: 'application/octet-stream', base64: 'aGVsbG8=' },
@@ -83,7 +103,7 @@ describe('OBD-II journal & AI short audio endpoint', () => {
     await handleAiAssistant(
       {
         method: 'POST',
-        headers: { 'x-forwarded-for': '192.168.1.11' },
+        headers: { 'x-forwarded-for': '192.168.1.11', 'content-type': 'application/json', cookie: authCookieHeader() },
         body: {
           prompt: 'Ouça este ruído',
           audio: { mimeType: 'audio/mp4', base64: 'A'.repeat(1_300_000) },
@@ -124,7 +144,7 @@ describe('OBD-II journal & AI short audio endpoint', () => {
     await handleAiAssistant(
       {
         method: 'POST',
-        headers: { 'x-forwarded-for': '192.168.1.12' },
+        headers: { 'x-forwarded-for': '192.168.1.12', 'content-type': 'application/json', cookie: authCookieHeader() },
         body: {
           prompt: 'Analise este barulho',
           audio: { mimeType: 'audio/webm;codecs=opus', base64: 'aGVsbG8=' },

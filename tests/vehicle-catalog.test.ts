@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_COOKIE_NAME, createSessionToken } from '../api/_utils/auth';
 import handler, {
   parseJsonFromGemini,
   resetServerLookupState,
@@ -62,7 +63,19 @@ function collectFilteredNames(profile: VProfile): string[] {
   );
 }
 
+const nodeEnv = (globalThis as { process?: { env: Record<string, string | undefined> } }).process
+  ?.env;
+const TEST_SESSION_SECRET = '9'.repeat(64);
+let prevSessionSecret: string | undefined;
+
+function authCookieHeader(): string {
+  const { token } = createSessionToken(TEST_SESSION_SECRET);
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`;
+}
+
 beforeEach(async () => {
+  prevSessionSecret = nodeEnv?.SESSION_SECRET;
+  if (nodeEnv) nodeEnv.SESSION_SECRET = TEST_SESSION_SECRET;
   clearCarLookupCache();
   resetServerLookupState();
   await closeDB();
@@ -70,6 +83,10 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  if (nodeEnv) {
+    if (prevSessionSecret === undefined) delete nodeEnv.SESSION_SECRET;
+    else nodeEnv.SESSION_SECRET = prevSessionSecret;
+  }
   vi.restoreAllMocks();
 });
 
@@ -124,21 +141,30 @@ describe('Normalização, parse de IA e cache de ficha técnica', () => {
     try {
       const r1 = makeRes();
       await handler(
-        { method: 'POST', body: JSON.stringify({ query: 'Fiat Uno Mille 2010' }), headers: { 'x-real-ip': '1.1.1.1' } },
+        {
+          method: 'POST',
+          body: JSON.stringify({ query: 'Fiat Uno Mille 2010' }),
+          headers: { 'x-real-ip': '1.1.1.1', 'content-type': 'application/json', cookie: authCookieHeader() },
+        },
         r1.res,
       );
-      expect(r1.getResult().statusCode).toBe(200);
+      expect(r1.getResult().statusCode).toBe(503);
       expect(r1.getResult().payload.fallbackManual).toBe(true);
-      expect(r1.getResult().payload.code).toBe('missing_api_key');
+      expect(r1.getResult().payload.code).toBeUndefined();
       expect(String(r1.getResult().payload.reason)).not.toContain('GEMINI_API_KEY');
       expect(String(r1.getResult().payload.reason)).not.toContain('Vercel');
 
       // Segunda chamada continua indo ao fluxo normal (não devolve cached: true para erro)
       const r2 = makeRes();
       await handler(
-        { method: 'POST', body: { query: 'Fiat Uno Mille 2010' }, headers: { 'x-real-ip': '1.1.1.1' } },
+        {
+          method: 'POST',
+          body: { query: 'Fiat Uno Mille 2010' },
+          headers: { 'x-real-ip': '1.1.1.1', 'content-type': 'application/json', cookie: authCookieHeader() },
+        },
         r2.res,
       );
+      expect(r2.getResult().statusCode).toBe(503);
       expect(r2.getResult().payload.fallbackManual).toBe(true);
       expect(r2.getResult().payload.cached).toBeUndefined();
     } finally {

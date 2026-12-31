@@ -5,6 +5,7 @@
  * Nunca armazena erros ou respostas `fallbackManual: true` no cache.
  */
 import type { CarLookupResponse, CarLookupResult, VehicleEquipmentFlags } from '../types';
+import { postProtectedAiJson } from './apiClient';
 
 const STORAGE_KEY = 'classic-garage:car-lookup-cache:v1';
 const CACHE_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 dias
@@ -158,96 +159,65 @@ export async function lookupCarSpec(
     }
   }
 
-  const doFetch = opts.fetchImpl ?? (typeof fetch !== 'undefined' ? fetch : undefined);
-  if (!doFetch) {
-    return {
-      fallbackManual: true,
-      source: 'manual',
-      reason: 'Consulta de rede indisponível neste ambiente. Preencha os dados manualmente.',
-    };
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-
-  try {
-    const res = await doFetch('/api/car-lookup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: query.trim() }),
-      signal: controller.signal,
-    });
-
-    const contentType = res.headers?.get?.('content-type') || '';
-    if (!contentType.includes('application/json')) {
-      return {
-        fallbackManual: true,
-        source: 'manual',
-        httpStatus: res.status,
-        reason:
-          'A busca automática está indisponível neste momento. Preencha os dados do veículo manualmente.',
-      };
-    }
-
-    const body = (await res.json()) as Partial<CarLookupResult> & {
+  const apiRes = await postProtectedAiJson<
+    Partial<CarLookupResult> & {
       fallbackManual?: boolean;
       reason?: string;
       cached?: boolean;
       httpStatus?: number;
-    };
-
-    if (!res.ok || body.fallbackManual || !body.brand || !body.model || !body.equipment) {
-      const status = body.httpStatus ?? (!res.ok ? res.status : undefined);
-      const defaultReason =
-        'Não foi possível completar a pesquisa automática agora. Preencha os dados manualmente.';
-      return {
-        fallbackManual: true,
-        source: 'manual',
-        httpStatus: status,
-        reason: body.reason || defaultReason,
-      };
     }
+  >(
+    '/api/car-lookup',
+    { query: query.trim() },
+    { timeoutMs: 15_000, fetchImpl: opts.fetchImpl },
+  );
 
-    const yearParsed =
-      typeof body.year === 'number'
-        ? body.year
-        : typeof body.year === 'string' && String(body.year).trim()
-          ? Number.parseInt(String(body.year).trim(), 10)
-          : null;
-
-    const result: CarLookupResult = {
-      brand: body.brand.trim(),
-      model: body.model.trim(),
-      version: (body.version || '').trim(),
-      year: yearParsed !== null && Number.isInteger(yearParsed) ? yearParsed : null,
-      engine: (body.engine || '').trim(),
-      fuel: (body.fuel || '').trim(),
-      transmission: body.transmission === 'automatic' ? 'automatic' : 'manual',
-      timingSystem: body.timingSystem === 'chain' ? 'chain' : 'belt',
-      equipment: normalizeEquipmentFlags(body.equipment),
-      summary: (body.summary || '').trim(),
-    };
-
-    setCachedCarLookup(normalized, result);
-    return {
-      fallbackManual: false,
-      cached: Boolean(body.cached),
-      source: body.cached ? 'server-cache' : 'api',
-      data: result,
-    };
-  } catch (err) {
-    const isAbort = err instanceof Error && err.name === 'AbortError';
-    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (!apiRes.ok) {
     return {
       fallbackManual: true,
       source: 'manual',
-      reason: isOffline
-        ? 'Sem conexão com a internet no momento. Preencha os dados manualmente — o app funciona 100% offline.'
-        : isAbort
-          ? 'A consulta automática excedeu o tempo limite (15s). Tente novamente ou preencha manualmente.'
-          : 'Não foi possível conectar à rota /api/car-lookup. Continue preenchendo os dados manualmente.',
+      httpStatus: apiRes.status || undefined,
+      reason: apiRes.reason,
     };
-  } finally {
-    clearTimeout(timer);
   }
+
+  const body = apiRes.data;
+  if (body.fallbackManual || !body.brand || !body.model || !body.equipment) {
+    return {
+      fallbackManual: true,
+      source: 'manual',
+      httpStatus: body.httpStatus,
+      reason:
+        body.reason ||
+        'Não foi possível completar a pesquisa automática agora. Preencha os dados manualmente.',
+    };
+  }
+
+  const yearParsed =
+    typeof body.year === 'number'
+      ? body.year
+      : typeof body.year === 'string' && String(body.year).trim()
+        ? Number.parseInt(String(body.year).trim(), 10)
+        : null;
+
+  const result: CarLookupResult = {
+    brand: body.brand.trim(),
+    model: body.model.trim(),
+    version: (body.version || '').trim(),
+    year: yearParsed !== null && Number.isInteger(yearParsed) ? yearParsed : null,
+    engine: (body.engine || '').trim(),
+    fuel: (body.fuel || '').trim(),
+    transmission: body.transmission === 'automatic' ? 'automatic' : 'manual',
+    timingSystem: body.timingSystem === 'chain' ? 'chain' : 'belt',
+    equipment: normalizeEquipmentFlags(body.equipment),
+    summary: (body.summary || '').trim(),
+  };
+
+  setCachedCarLookup(normalized, result);
+  return {
+    fallbackManual: false,
+    cached: Boolean(body.cached),
+    source: body.cached ? 'server-cache' : 'api',
+    data: result,
+  };
 }

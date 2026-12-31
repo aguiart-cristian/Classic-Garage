@@ -22,6 +22,13 @@ import {
   promptInstall,
   subscribePWAState,
 } from '../services/pwa';
+import {
+  checkAiSession,
+  getAiAuthState,
+  logoutAiSession,
+  openAiAuthModal,
+  subscribeAiAuth,
+} from '../services/auth';
 import { useApp } from '../state/hooks';
 import type { AppSettings } from '../types';
 import {
@@ -45,8 +52,56 @@ const ACCENT_SWATCHES: { value: AppSettings['accent']; label: string; color: str
 ];
 
 export function SettingsPage() {
-  const { settings } = useApp();
+  const { settings, online } = useApp();
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Autenticação centralizada de IA (cookie HttpOnly no servidor)
+  const [aiAuth, setAiAuth] = useState(getAiAuthState);
+  const [aiAuthBusy, setAiAuthBusy] = useState(false);
+  const [aiAuthMsg, setAiAuthMsg] = useState<{ tone: 'success' | 'info' | 'warning'; text: string } | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeAiAuth(setAiAuth);
+    void checkAiSession();
+    return unsub;
+  }, []);
+
+  async function handleRefreshAiSession() {
+    setAiAuthBusy(true);
+    setAiAuthMsg(null);
+    const next = await checkAiSession();
+    setAiAuthBusy(false);
+    if (!next.configured) {
+      setAiAuthMsg({
+        tone: 'warning',
+        text: 'A autenticação de IA ainda não foi configurada no servidor.',
+      });
+    } else if (next.status === 'authenticated') {
+      setAiAuthMsg({ tone: 'success', text: 'Sessão de IA ativa neste dispositivo.' });
+    } else if (!online) {
+      setAiAuthMsg({ tone: 'info', text: 'Sem conexão com a internet. Os recursos locais seguem funcionando.' });
+    } else {
+      setAiAuthMsg({ tone: 'info', text: 'Este dispositivo ainda não está autenticado para usar a IA.' });
+    }
+  }
+
+  async function handleLogoutAi() {
+    setAiAuthBusy(true);
+    setAiAuthMsg(null);
+    const res = await logoutAiSession();
+    setAiAuthBusy(false);
+    if (res.ok) {
+      setAiAuthMsg({
+        tone: 'info',
+        text: 'Sessão encerrada neste dispositivo. Os dados locais continuam intactos.',
+      });
+    } else {
+      setAiAuthMsg({
+        tone: 'warning',
+        text: res.reason,
+      });
+    }
+  }
 
   // Armazenamento local
   const [storage, setStorage] = useState<StorageInfo | null>(null);
@@ -596,6 +651,81 @@ export function SettingsPage() {
 
           <p class="field-hint mt-sm">
             Atualizações nunca apagam seus dados locais e nunca recarregam a tela enquanto você edita registros. Os recursos de IA continuam exigindo conexão com a internet.
+          </p>
+        </Card>
+
+        {/* 4.5. Acesso à Inteligência Artificial */}
+        <Card
+          title="Acesso à Inteligência Artificial"
+          subtitle="Todos os recursos de IA usam a chave protegida no servidor. Nenhuma chave pessoal é pedida ou salva neste navegador."
+          icon="shield"
+        >
+          <KeyValue
+            items={[
+              [
+                'Status neste dispositivo',
+                !online ? (
+                  <Badge tone="warning">Offline — recursos locais ativos</Badge>
+                ) : !aiAuth.configured ? (
+                  <Badge tone="warning">Autenticação não configurada no servidor</Badge>
+                ) : aiAuth.status === 'authenticated' ? (
+                  <Badge tone="success">Sessão ativa neste dispositivo</Badge>
+                ) : (
+                  <Badge tone="muted">Desbloqueio pendente</Badge>
+                ),
+              ],
+              [
+                'Validade da sessão',
+                aiAuth.status === 'authenticated' && aiAuth.expiresAt
+                  ? formatDateTime(new Date(aiAuth.expiresAt * 1000).toISOString())
+                  : 'Requer senha ao usar IA',
+              ],
+              [
+                'Chave pessoal no navegador',
+                'Não utilizada (centralizada no servidor)',
+              ],
+            ]}
+          />
+
+          <div class="row-wrap mt">
+            {aiAuth.status === 'authenticated' ? (
+              <Button
+                variant="secondary"
+                icon="shield"
+                loading={aiAuthBusy}
+                onClick={handleLogoutAi}
+              >
+                Encerrar sessão neste dispositivo
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                icon="shield"
+                disabled={!online || !aiAuth.configured || aiAuthBusy}
+                onClick={() => void openAiAuthModal('Informe a senha de acesso para liberar os recursos de IA neste dispositivo.')}
+              >
+                Autenticar este dispositivo
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              icon="refresh"
+              loading={aiAuthBusy}
+              disabled={!online}
+              onClick={handleRefreshAiSession}
+            >
+              Verificar status
+            </Button>
+          </div>
+
+          {aiAuthMsg && (
+            <Alert tone={aiAuthMsg.tone} class="mt-sm">
+              {aiAuthMsg.text}
+            </Alert>
+          )}
+
+          <p class="field-hint mt-sm">
+            Cada navegador ou celular mantém sua própria sessão independente por até 30 dias em um cookie seguro. Os recursos locais (veículos, inspeções, manutenções, financeiro e backups) continuam funcionando sem login e mesmo sem internet.
           </p>
         </Card>
 

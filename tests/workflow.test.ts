@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { SESSION_COOKIE_NAME, createSessionToken } from '../api/_utils/auth';
 import analyzeHandler, { resetAnalyzeRateLimit } from '../api/analyze-vehicle';
 import planHandler, { resetActionPlanRateLimit } from '../api/generate-action-plan';
 import { DB_NAME, DB_VERSION, closeDB, getByVehicle, getOne, openDB } from '../src/db/idb';
@@ -57,11 +58,30 @@ function deleteDatabase(): Promise<void> {
   });
 }
 
+const nodeEnv = (globalThis as { process?: { env: Record<string, string | undefined> } }).process
+  ?.env;
+const TEST_SESSION_SECRET = 'c'.repeat(64);
+let prevSessionSecret: string | undefined;
+
+function authCookieHeader(): string {
+  const { token } = createSessionToken(TEST_SESSION_SECRET);
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`;
+}
+
 beforeEach(async () => {
+  prevSessionSecret = nodeEnv?.SESSION_SECRET;
+  if (nodeEnv) nodeEnv.SESSION_SECRET = TEST_SESSION_SECRET;
   resetAnalyzeRateLimit();
   resetActionPlanRateLimit();
   await closeDB();
   await deleteDatabase();
+});
+
+afterEach(() => {
+  if (nodeEnv) {
+    if (prevSessionSecret === undefined) delete nodeEnv.SESSION_SECRET;
+    else nodeEnv.SESSION_SECRET = prevSessionSecret;
+  }
 });
 
 describe('Closed-loop workflow: Report -> Analysis Center -> Action Plan -> Maintenance History', () => {
@@ -349,13 +369,13 @@ Espero ter ajudado!
         {
           method: 'POST',
           body: JSON.stringify({ prompt: 'Contexto técnico completo do Chevrolet Classic LS 2013 com itens sinalizados.' }),
-          headers: { 'x-real-ip': '2.2.2.2' },
+          headers: { 'x-real-ip': '2.2.2.2', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         res,
       );
-      expect(statusCode).toBe(200);
+      expect(statusCode).toBe(503);
       expect(payload.ok).toBe(false);
-      expect(payload.code).toBe('missing_api_key');
+      expect(payload.code).toBeUndefined();
       expect(String(payload.reason)).not.toContain('GEMINI_API_KEY');
       expect(String(payload.reason)).not.toContain('Vercel');
     } finally {
@@ -505,13 +525,13 @@ Espero ter ajudado!
         {
           method: 'POST',
           body: JSON.stringify({ prompt: 'Monte o cronograma de manutenção do Chevrolet Classic LS 2013.' }),
-          headers: { 'x-real-ip': '3.3.3.3' },
+          headers: { 'x-real-ip': '3.3.3.3', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         res,
       );
-      expect(statusCode).toBe(200);
+      expect(statusCode).toBe(503);
       expect(payload.ok).toBe(false);
-      expect(payload.code).toBe('missing_api_key');
+      expect(payload.code).toBeUndefined();
       expect(String(payload.reason)).not.toContain('GEMINI_API_KEY');
       expect(String(payload.reason)).not.toContain('Vercel');
     } finally {

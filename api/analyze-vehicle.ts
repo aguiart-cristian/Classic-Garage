@@ -9,6 +9,7 @@
 
 declare const process: { env: Record<string, string | undefined> };
 
+import { requireApiAuth } from './_utils/auth';
 import { callGeminiJsonWithFallback } from './_utils/geminiWithFallback';
 import {
   checkApiRateLimit,
@@ -139,6 +140,9 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
+  const auth = requireApiAuth(req, res);
+  if (!auth.ok) return;
+
   const bodyResult = await readBoundedJsonBody(req, MAX_PAYLOAD_BYTES);
   if (!bodyResult.ok) {
     res.status(bodyResult.status).json({
@@ -161,7 +165,10 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  const rateDecision = checkApiRateLimit(req, res, RATE_LIMIT_CONFIG);
+  const rateDecision = checkApiRateLimit(req, res, {
+    ...RATE_LIMIT_CONFIG,
+    sessionId: auth.sessionId,
+  });
   if (!rateDecision.allowed) {
     res.status(429).json({
       ok: false,
@@ -174,11 +181,11 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
 
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    res.status(200).json({
+    res.status(503).json({
       ok: false,
-      code: 'missing_api_key',
+      httpStatus: 503,
       reason:
-        'A análise automática ainda não está ativada neste ambiente. Use o Modo Manual logo abaixo para copiar a pergunta e colar a resposta.',
+        'A análise automática não está disponível no servidor neste momento. Use o Modo Manual logo abaixo para copiar a pergunta e colar a resposta.',
     });
     return;
   }

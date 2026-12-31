@@ -120,27 +120,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 /**
- * Chave de API mantida EXCLUSIVAMENTE na memória da sessão atual.
- * Nunca é gravada em IndexedDB, localStorage, sessionStorage, URLs, logs ou backups.
+ * Legacy API key safety scrub: the application uses a centralized server-side Gemini key.
+ * No personal API keys are ever stored in memory, IndexedDB, localStorage, sessionStorage, or backups.
  */
-let sessionApiKey = '';
-export const getSessionApiKey = () => sessionApiKey;
-export const setSessionApiKey = (k: string) => {
-  sessionApiKey = k.trim();
-  emitChange(['settings']);
-};
-export const clearSessionApiKey = () => {
-  sessionApiKey = '';
-  emitChange(['settings']);
-};
-
-// Limpa a chave da memória ao encerrar a sessão da página
-if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', () => {
-    sessionApiKey = '';
-  });
-}
-
 export async function getSettings(): Promise<AppSettings> {
   const s = await getOne<AppSettings>('settings', 'app');
   const hadPersistedKey = Boolean(s?.ai?.apiKey);
@@ -152,19 +134,14 @@ export async function getSettings(): Promise<AppSettings> {
     ai: {
       ...DEFAULT_SETTINGS.ai,
       ...(s?.ai || {}),
-      // Nunca confia nem preserva chave persistida em disco
       rememberKey: false,
-      apiKey: sessionApiKey,
+      apiKey: '',
     },
   };
 
   // Migração de segurança: se algum registro legado continha chave ou rememberKey=true, apaga do IndexedDB
   if (s && (hadPersistedKey || hadRememberFlag)) {
-    const cleaned: AppSettings = {
-      ...merged,
-      ai: { ...merged.ai, apiKey: '', rememberKey: false },
-    };
-    await putOne('settings', cleaned);
+    await putOne('settings', merged);
   }
 
   return merged;
@@ -172,7 +149,7 @@ export async function getSettings(): Promise<AppSettings> {
 
 export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
   const current = await getSettings();
-  const nextAi = { ...current.ai, ...(patch.ai || {}), rememberKey: false };
+  const nextAi = { ...current.ai, ...(patch.ai || {}), apiKey: '', rememberKey: false };
   const next: AppSettings = { ...current, ...patch, key: 'app', ai: nextAi };
   next.budgetTotal = assertCents(next.budgetTotal, 'Orçamento total');
   next.budgetMonthly = assertCents(next.budgetMonthly, 'Orçamento mensal');
@@ -185,17 +162,7 @@ export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSett
     next.categoryBudgets = validated;
   }
 
-  // Atualiza chave apenas em memória; nunca persiste no IndexedDB
-  if (patch.ai && 'apiKey' in patch.ai) {
-    sessionApiKey = (patch.ai.apiKey || '').trim();
-  }
-  next.ai.apiKey = sessionApiKey;
-
-  const toStore: AppSettings = {
-    ...next,
-    ai: { ...next.ai, apiKey: '', rememberKey: false },
-  };
-  await putOne('settings', toStore);
+  await putOne('settings', next);
   return next;
 }
 

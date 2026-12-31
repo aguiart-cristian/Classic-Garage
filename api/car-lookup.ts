@@ -11,6 +11,7 @@
 
 declare const process: { env: Record<string, string | undefined> };
 
+import { requireApiAuth } from './_utils/auth';
 import { callGeminiJsonWithFallback } from './_utils/geminiWithFallback';
 import {
   checkApiRateLimit,
@@ -200,8 +201,9 @@ export function parseJsonFromGemini(text: string): Record<string, unknown> | nul
 }
 
 function buildGeminiPrompt(query: string): string {
+  const safeQuery = query.replace(/[\r\n\t"]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
   return `Você é um especialista em fichas técnicas de automóveis vendidos no mercado brasileiro.
-O usuário digitou o carro: "${query}".
+O usuário digitou o carro: "${safeQuery}".
 
 Retorne EXCLUSIVAMENTE um objeto JSON válido (sem markdown, sem crases, sem comentários) seguindo exatamente este formato:
 {
@@ -258,6 +260,9 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
+  const auth = requireApiAuth(req, res);
+  if (!auth.ok) return;
+
   const bodyResult = await readBoundedJsonBody(req, MAX_PAYLOAD_BYTES);
   if (!bodyResult.ok) {
     res.status(bodyResult.status).json({
@@ -288,8 +293,11 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  // 2. Rate limit por IP (10/min e 40/hora) + proteção global de cota
-  const rateDecision = checkApiRateLimit(req, res, RATE_LIMIT_CONFIG);
+  // 2. Rate limit por IP/sessão (10/min e 40/hora) + proteção global por instância
+  const rateDecision = checkApiRateLimit(req, res, {
+    ...RATE_LIMIT_CONFIG,
+    sessionId: auth.sessionId,
+  });
   if (!rateDecision.allowed) {
     res.status(429).json({
       fallbackManual: true,
@@ -300,14 +308,14 @@ export default async function handler(req: IncomingRequest, res: OutgoingRespons
     return;
   }
 
-  // 3. Verifica configuração da chave gratuita do Gemini
+  // 3. Verifica configuração da chave central do Gemini no servidor
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    res.status(200).json({
+    res.status(503).json({
       fallbackManual: true,
-      code: 'missing_api_key',
+      httpStatus: 503,
       reason:
-        'A busca automática ainda não está ativada neste ambiente. Você pode preencher os dados do veículo manualmente.',
+        'A busca automática não está disponível no servidor neste momento. Você pode preencher os dados do veículo manualmente.',
     });
     return;
   }

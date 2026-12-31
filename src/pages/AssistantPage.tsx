@@ -1,9 +1,10 @@
 /**
- * Assistente IA e Recomendações Inteligentes (opcional, offline-safe, chave apenas em memória).
+ * Assistente IA e Recomendações Inteligentes (centralizado no servidor, offline-safe).
  *
  * Garantias:
+ * - Usa exclusivamente a chave Gemini configurada no servidor protegido por senha.
+ * - Nenhuma chave pessoal é solicitada, enviada ou armazenada no navegador.
  * - Conversas ficam EXCLUSIVAMENTE em memória nesta sessão (não grava em IndexedDB nem backups).
- * - Chave de API fica EXCLUSIVAMENTE em memória nesta sessão (sem opção "lembrar chave").
  * - Nenhuma foto ou vídeo é enviado sem seleção explícita do usuário.
  * - Vídeo local é processado via extração de quadros com confirmação manual antes do envio.
  * - Sugestões da IA NUNCA alteram dados automaticamente; exigem revisão e aprovação manual.
@@ -24,9 +25,7 @@ import {
   TextInput,
 } from '../components/ui';
 import { PRIORITY, labelOf } from '../data/options';
-import { clearSessionApiKey, saveSettings, setSessionApiKey } from '../db/repo';
 import {
-  CLASSIC_GARAGE_SYSTEM_PROMPT,
   DEFAULT_AI_CONTEXT_SCOPE,
   QUICK_PROMPTS,
   buildAIContext,
@@ -43,17 +42,13 @@ import {
 import { consumePendingAssistantAudio } from '../lib/obd';
 import { formatDate, uid } from '../lib/utils';
 import {
-  getAIProvider,
-  listAIProviders,
   sendAIProxyRequest,
-  sendAIRequest,
   type AIAudioAttachment,
   type AIImageAttachment,
 } from '../services/ai';
 import { blobToBase64, extractVideoFrames, getMediaBlob, getThumbBlob, resizeImage } from '../services/media';
 import { useApp, useCollection } from '../state/hooks';
 import type {
-  AIProviderId,
   Expense,
   FinanceAccount,
   ID,
@@ -130,25 +125,11 @@ export function AssistantPage() {
   const media = useCollection<MediaRecord>('media', vehicle.id);
   const obdLogs = useCollection<ObdLog>('obdLogs', vehicle.id);
 
-  const providers = useMemo(() => listAIProviders(), []);
-  const activeAdapter = getAIProvider(settings.ai.provider);
-  const hasKey = Boolean(settings.ai.apiKey && settings.ai.apiKey.trim().length > 0);
-  const usingCustomKey = Boolean(activeAdapter && hasKey);
-  const aiReady = online;
-
   // Histórico EXCLUSIVAMENTE em memória (sessão atual)
   const [messages, setMessages] = useState<SessionMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
-
-  // Configuração avançada opcional da chave pessoal em memória (sempre recolhida por padrão)
-  const [keyInput, setKeyInput] = useState(settings.ai.apiKey || '');
-  const [modelInput, setModelInput] = useState(settings.ai.model || activeAdapter?.info.defaultModel || '');
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [loadingModels, setLoadingModels] = useState(false);
-  const [configMsg, setConfigMsg] = useState<{ tone: 'info' | 'warning' | 'success' | 'danger'; text: string } | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
 
   // Escopo controlado de contexto
   const [scope, setScope] = useState<AIContextScope>(DEFAULT_AI_CONTEXT_SCOPE);
@@ -193,14 +174,6 @@ export function AssistantPage() {
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setKeyInput(settings.ai.apiKey || '');
-  }, [settings.ai.apiKey]);
-
-  useEffect(() => {
-    setModelInput(settings.ai.model || activeAdapter?.info.defaultModel || '');
-  }, [settings.ai.provider, settings.ai.model]);
-
-  useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, sending]);
 
@@ -241,76 +214,6 @@ export function AssistantPage() {
   );
 
   const totalSelectedImages = selectedGalleryIds.length + uploadedImages.length;
-
-  const handleSelectProvider = async (nextId: AIProviderId) => {
-    const adapter = getAIProvider(nextId);
-    setAvailableModels([]);
-    setConfigMsg(null);
-    await saveSettings({
-      ai: {
-        ...settings.ai,
-        provider: nextId,
-        model: adapter?.info.defaultModel ?? '',
-      },
-    });
-  };
-
-  const handleSaveMemoryKey = async () => {
-    const trimmed = keyInput.trim();
-    if (!trimmed) {
-      clearSessionApiKey();
-      setConfigMsg({ tone: 'info', text: 'Chave removida da memória da sessão.' });
-      return;
-    }
-    setSessionApiKey(trimmed);
-    await saveSettings({
-      ai: {
-        ...settings.ai,
-        apiKey: trimmed,
-        rememberKey: false,
-        model: modelInput.trim() || activeAdapter?.info.defaultModel || '',
-      },
-    });
-    setConfigMsg({
-      tone: 'success',
-      text: 'Chave aplicada apenas na memória desta sessão. Ela não é gravada no banco local nem em backups.',
-    });
-  };
-
-  const handleClearKey = async () => {
-    setKeyInput('');
-    clearSessionApiKey();
-    setAvailableModels([]);
-    setConfigMsg({ tone: 'info', text: 'Chave de API removida da memória.' });
-  };
-
-  const handleSaveModel = async () => {
-    await saveSettings({
-      ai: {
-        ...settings.ai,
-        model: modelInput.trim() || activeAdapter?.info.defaultModel || '',
-      },
-    });
-    setConfigMsg({ tone: 'success', text: 'Modelo atualizado para esta sessão.' });
-  };
-
-  const handleListModels = async () => {
-    if (!activeAdapter?.listModels || !settings.ai.apiKey.trim()) return;
-    setLoadingModels(true);
-    setConfigMsg(null);
-    try {
-      const list = await activeAdapter.listModels(settings.ai.apiKey.trim());
-      setAvailableModels(list.slice(0, 40));
-      setConfigMsg({
-        tone: 'info',
-        text: list.length ? `${list.length} modelo(s) retornado(s) pelo provedor.` : 'Nenhum modelo retornado.',
-      });
-    } catch (err) {
-      setConfigMsg({ tone: 'danger', text: (err as Error)?.message || 'Falha ao consultar modelos.' });
-    } finally {
-      setLoadingModels(false);
-    }
-  };
 
   const handleToggleGalleryImage = (id: ID, checked: boolean) => {
     setMediaError(null);
@@ -503,36 +406,18 @@ export function AssistantPage() {
         .slice(-6)
         .map((m) => ({ role: m.role, content: m.content }));
 
-      const res = usingCustomKey
-        ? await sendAIRequest(
-            settings.ai.provider,
-            {
-              apiKey: settings.ai.apiKey,
-              model: modelInput.trim() || activeAdapter?.info.defaultModel || '',
-              systemPrompt: CLASSIC_GARAGE_SYSTEM_PROMPT,
-              contextText: builtContext.text,
-              history: historyTurns,
-              prompt,
-              images: attachments,
-              audio: attachedAudio ?? undefined,
-              temperature: settings.ai.temperature,
-              signal: controller.signal,
-            },
-            { online },
-          )
-        : await sendAIProxyRequest(
-            {
-              systemPrompt: CLASSIC_GARAGE_SYSTEM_PROMPT,
-              contextText: builtContext.text,
-              history: historyTurns,
-              prompt,
-              images: attachments,
-              audio: attachedAudio ?? undefined,
-              temperature: settings.ai.temperature,
-              signal: controller.signal,
-            },
-            { online },
-          );
+      const res = await sendAIProxyRequest(
+        {
+          contextText: builtContext.text,
+          history: historyTurns,
+          prompt,
+          images: attachments,
+          audio: attachedAudio ?? undefined,
+          temperature: settings.ai.temperature,
+          signal: controller.signal,
+        },
+        { online },
+      );
 
       const { cleanText, suggestions } = parseAISuggestions(res.text);
       setMessages((prev) => [
@@ -542,8 +427,8 @@ export function AssistantPage() {
           role: 'assistant',
           content: cleanText,
           at: new Date().toISOString(),
-          provider: usingCustomKey ? activeAdapter?.info.name ?? 'Assistente' : 'Assistente Classic Garage',
-          model: usingCustomKey ? res.model : undefined,
+          provider: 'Assistente Classic Garage',
+          model: undefined,
           includedSections: builtContext.includedSections,
           missingInfo: builtContext.missingInfo,
           suggestions,
@@ -681,119 +566,6 @@ export function AssistantPage() {
         </Alert>
       )}
 
-      {/* Acordeão recolhido por padrão para Configurações Avançadas (chave pessoal opcional) */}
-      <Card padded={false} class="ai-advanced-card">
-        <button
-          type="button"
-          class="triage-group-toggle"
-          aria-expanded={showSettings}
-          onClick={() => setShowSettings((v) => !v)}
-        >
-          <div class="triage-group-title-wrap">
-            <Icon name="gear" size={16} class="muted" />
-            <strong style={{ fontSize: '13.5px' }}>Configurações Avançadas</strong>
-            {usingCustomKey ? (
-              <Badge tone="success">Chave pessoal ativa</Badge>
-            ) : (
-              <Badge tone="muted">Opcional</Badge>
-            )}
-          </div>
-          <span class="triage-group-hint">
-            {showSettings ? 'Ocultar' : 'Usar chave própria'}
-            <Icon name={showSettings ? 'up' : 'down'} size={15} class="muted" />
-          </span>
-        </button>
-
-        {showSettings && (
-          <div class="ai-advanced-body">
-            <p class="muted" style={{ fontSize: '12.5px', marginBottom: '12px' }}>
-              Por padrão, o Classic Garage usa o serviço protegido do próprio aplicativo. Só preencha abaixo se preferir informar sua própria chave pessoal — ela fica apenas na memória desta sessão e nunca é salva em disco ou backups.
-            </p>
-            <div class="form-grid">
-              <Field label="Serviço de IA">
-                <Select<AIProviderId>
-                  value={settings.ai.provider}
-                  onChange={handleSelectProvider}
-                  options={[
-                    { value: 'nenhum', label: 'Usar assistente padrão do app' },
-                    ...providers.map((p) => ({ value: p.id, label: p.name })),
-                  ]}
-                />
-              </Field>
-
-              <Field label="Modelo (opcional)">
-                <TextInput
-                  value={modelInput}
-                  onInput={setModelInput}
-                  list="ai-models-list"
-                  placeholder={activeAdapter?.info.defaultModel || 'Padrão do serviço'}
-                />
-                {availableModels.length > 0 && (
-                  <datalist id="ai-models-list">
-                    {availableModels.map((m) => (
-                      <option key={m} value={m} />
-                    ))}
-                  </datalist>
-                )}
-              </Field>
-
-              <Field
-                label="Chave de acesso pessoal (somente nesta sessão)"
-                hint="Não fica gravada no navegador nem em backups."
-                full
-              >
-                <div class="ai-key-row">
-                  <TextInput
-                    type="password"
-                    autocomplete="off"
-                    value={keyInput}
-                    onInput={setKeyInput}
-                    placeholder={activeAdapter?.info.keyPlaceholder || 'Selecione um serviço acima primeiro'}
-                    disabled={!activeAdapter}
-                  />
-                  <Button variant="primary" size="sm" onClick={handleSaveMemoryKey} disabled={!activeAdapter}>
-                    Usar nesta sessão
-                  </Button>
-                  {hasKey && (
-                    <Button variant="danger" size="sm" onClick={handleClearKey}>
-                      Remover chave
-                    </Button>
-                  )}
-                </div>
-              </Field>
-            </div>
-
-            <div class="row-wrap mt-sm">
-              {activeAdapter && (
-                <Button variant="secondary" size="sm" onClick={handleSaveModel}>
-                  Aplicar modelo
-                </Button>
-              )}
-              {activeAdapter?.info.capabilities.listModels && hasKey && (
-                <Button variant="ghost" size="sm" icon="refresh" loading={loadingModels} onClick={handleListModels}>
-                  Listar modelos disponíveis
-                </Button>
-              )}
-            </div>
-
-            {configMsg && (
-              <Alert tone={configMsg.tone} class="mt-sm">
-                {configMsg.text}
-              </Alert>
-            )}
-
-            {activeAdapter && (
-              <Alert tone="warning" title="Privacidade e uso responsável" class="mt-sm">
-                <div class="stack-sm">
-                  <span>{activeAdapter.info.privacyNote}</span>
-                  <span>{activeAdapter.info.browserNote}</span>
-                </div>
-              </Alert>
-            )}
-          </div>
-        )}
-      </Card>
-
       <div class="ai-layout">
         {/* Coluna lateral: Escopo controlado do contexto */}
         <Card
@@ -854,9 +626,7 @@ export function AssistantPage() {
             <div class="row-wrap">
               <strong>Conversa desta sessão</strong>
               <Badge tone="muted">Somente em memória</Badge>
-              <Badge tone="accent">
-                {usingCustomKey ? activeAdapter?.info.name : 'Assistente Classic Garage'}
-              </Badge>
+              <Badge tone="accent">Assistente Classic Garage</Badge>
             </div>
             <small class="muted">
               A IA não altera seus registros automaticamente e não faz diagnóstico mecânico por fotos.
@@ -1013,7 +783,7 @@ export function AssistantPage() {
                     variant="primary"
                     size="sm"
                     icon="send"
-                    disabled={!draft.trim() || !aiReady}
+                    disabled={!draft.trim() || !online}
                     onClick={() => handleSend()}
                   >
                     Enviar

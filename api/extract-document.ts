@@ -8,6 +8,7 @@
 
 declare const process: { env: Record<string, string | undefined> };
 
+import { requireApiAuth } from './_utils/auth';
 import { callGeminiJsonWithFallback } from './_utils/geminiWithFallback';
 import {
   checkApiRateLimit,
@@ -82,6 +83,8 @@ export function parseExtractedDocumentJson(raw: string): ExtractedDocumentFields
 
 export interface ExtractHandlerDeps {
   apiKey?: string;
+  sessionSecret?: string;
+  allowedOrigins?: string[];
   fetchImpl?: typeof fetch;
   sleepImpl?: (ms: number) => Promise<void>;
 }
@@ -109,6 +112,12 @@ export async function handleExtractDocument(
     });
     return;
   }
+
+  const auth = requireApiAuth(req, res, {
+    sessionSecret: deps.sessionSecret,
+    allowedOrigins: deps.allowedOrigins,
+  });
+  if (!auth.ok) return;
 
   const bodyResult = await readBoundedJsonBody(req, MAX_PAYLOAD_BYTES);
   if (!bodyResult.ok) {
@@ -150,7 +159,10 @@ export async function handleExtractDocument(
     return;
   }
 
-  const rateDecision = checkApiRateLimit(req, res, RATE_LIMIT_CONFIG);
+  const rateDecision = checkApiRateLimit(req, res, {
+    ...RATE_LIMIT_CONFIG,
+    sessionId: auth.sessionId,
+  });
   if (!rateDecision.allowed) {
     res.status(429).json({
       ok: false,
@@ -195,9 +207,17 @@ export async function handleExtractDocument(
   });
 
   if (!result.ok) {
-    res.status(result.status >= 400 && result.status < 600 ? result.status : 503).json({
+    // Reserve HTTP 401 exclusively for Classic Garage session authentication.
+    // Never forward upstream Gemini 401/403 status codes, which would trigger the login modal.
+    const mappedStatus =
+      result.status === 401 || result.status === 403
+        ? 502
+        : result.status >= 400 && result.status < 600
+          ? result.status
+          : 503;
+    res.status(mappedStatus).json({
       ok: false,
-      httpStatus: result.status,
+      httpStatus: mappedStatus,
       reason:
         'Não foi possível ler a imagem automaticamente agora. Preencha os campos manualmente e tente novamente mais tarde.',
     });

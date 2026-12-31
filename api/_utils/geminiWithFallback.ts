@@ -327,13 +327,12 @@ async function executeGeminiWithFallback(
         continue;
       }
 
-      // If fallback itself returned 400/401/403, surface that cleanly
+      // If fallback itself returned 400/401/403, return clean pt-BR error without exposing upstream internals
       if (
         fallbackRes.upstreamStatus === 400 ||
         fallbackRes.upstreamStatus === 401 ||
         fallbackRes.upstreamStatus === 403
       ) {
-        const detailSuffix = fallbackRes.detail ? ` (${fallbackRes.detail})` : '';
         return {
           ok: false,
           status: fallbackRes.upstreamStatus,
@@ -341,7 +340,10 @@ async function executeGeminiWithFallback(
           retryable: false,
           model: candidateModel,
           attempts,
-          reason: `Chave ou requisição recusada pela API Gemini (HTTP ${fallbackRes.upstreamStatus})${detailSuffix}. Utilize o "Modo Manual" para continuar.`,
+          reason:
+            fallbackRes.upstreamStatus === 400
+              ? 'Não foi possível processar esta consulta agora. Utilize o "Modo Manual" para continuar.'
+              : 'A chave de acesso configurada no servidor foi recusada. Revise a configuração ou utilize o "Modo Manual".',
         };
       }
       // On transient 503/429 we stop after exhausting the configured fallback unless 404 prompted another model

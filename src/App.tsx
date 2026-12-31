@@ -3,6 +3,7 @@ import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { PlaceholderPage, type PlaceholderSpec } from './components/PlaceholderPage';
+import { AiAuthModal } from './components/AiAuthModal';
 import { ToastProvider } from './components/ToastProvider';
 import { FirstVehicleWelcome } from './components/VehicleWizardModal';
 import { Alert, Button, EmptyState, ErrorState, LoadingState } from './components/ui';
@@ -371,6 +372,7 @@ export function App() {
       <ToastProvider>
         <AppContext.Provider value={{ settings: data.settings, vehicle: emptyVehicle, vehicles: [], online }}>
           <EmptyGarageView />
+          <AiAuthModal />
         </AppContext.Provider>
       </ToastProvider>
     );
@@ -380,6 +382,7 @@ export function App() {
     <ToastProvider>
       <AppContext.Provider value={{ settings: data.settings, vehicle: data.vehicle, vehicles: data.vehicles, online }}>
         <Workspace />
+        <AiAuthModal />
       </AppContext.Provider>
     </ToastProvider>
   );

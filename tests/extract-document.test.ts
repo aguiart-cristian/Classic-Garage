@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_COOKIE_NAME, createSessionToken } from '../api/_utils/auth';
 import {
   handleExtractDocument,
   parseExtractedDocumentJson,
@@ -29,8 +30,27 @@ function createMockRes() {
 
 const VALID_BASE64 = 'aGVsbG8=';
 
+const nodeEnv = (globalThis as { process?: { env: Record<string, string | undefined> } }).process
+  ?.env;
+const TEST_SESSION_SECRET = 'e'.repeat(64);
+let prevSessionSecret: string | undefined;
+
+function authCookieHeader(): string {
+  const { token } = createSessionToken(TEST_SESSION_SECRET);
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`;
+}
+
 beforeEach(() => {
+  prevSessionSecret = nodeEnv?.SESSION_SECRET;
+  if (nodeEnv) nodeEnv.SESSION_SECRET = TEST_SESSION_SECRET;
   resetExtractDocumentRateLimit();
+});
+
+afterEach(() => {
+  if (nodeEnv) {
+    if (prevSessionSecret === undefined) delete nodeEnv.SESSION_SECRET;
+    else nodeEnv.SESSION_SECRET = prevSessionSecret;
+  }
 });
 
 describe('api/extract-document', () => {
@@ -66,7 +86,7 @@ describe('api/extract-document', () => {
     await handleExtractDocument(
       {
         method: 'POST',
-        headers: { 'x-forwarded-for': '10.0.0.1' },
+        headers: { 'x-forwarded-for': '10.0.0.1', 'content-type': 'application/json', cookie: authCookieHeader() },
         body: { mode: 'receipt', image: { mimeType: 'text/plain', base64: 'abc' } },
       },
       res,
@@ -83,7 +103,7 @@ describe('api/extract-document', () => {
     await handleExtractDocument(
       {
         method: 'POST',
-        headers: { 'x-forwarded-for': '10.0.0.2' },
+        headers: { 'x-forwarded-for': '10.0.0.2', 'content-type': 'application/json', cookie: authCookieHeader() },
         body: {
           mode: 'product',
           image: { mimeType: 'image/webp', base64: 'A'.repeat(1_600_000) },
@@ -126,7 +146,7 @@ describe('api/extract-document', () => {
       await handleExtractDocument(
         {
           method: 'POST',
-          headers: { 'x-forwarded-for': '10.0.0.99' },
+          headers: { 'x-forwarded-for': '10.0.0.99', 'content-type': 'application/json', cookie: authCookieHeader() },
           body: { mode: 'receipt', image: { mimeType: 'image/jpeg', base64: VALID_BASE64 } },
         },
         okRes,
@@ -139,7 +159,7 @@ describe('api/extract-document', () => {
     await handleExtractDocument(
       {
         method: 'POST',
-        headers: { 'x-forwarded-for': '10.0.0.99' },
+        headers: { 'x-forwarded-for': '10.0.0.99', 'content-type': 'application/json', cookie: authCookieHeader() },
         body: { mode: 'receipt', image: { mimeType: 'image/jpeg', base64: VALID_BASE64 } },
       },
       blockedRes,
@@ -183,7 +203,7 @@ describe('api/extract-document', () => {
     await handleExtractDocument(
       {
         method: 'POST',
-        headers: { 'x-forwarded-for': '10.0.0.5' },
+        headers: { 'x-forwarded-for': '10.0.0.5', 'content-type': 'application/json', cookie: authCookieHeader() },
         body: { mode: 'product', image: { mimeType: 'image/webp', base64: VALID_BASE64 } },
       },
       res,
@@ -199,5 +219,43 @@ describe('api/extract-document', () => {
       date: '2026-12-28',
       categoryHint: 'multimidia',
     });
+  });
+
+  it('maps upstream Gemini 401 and 403 errors to HTTP 502 (never 401) while keeping session 401 intact', async () => {
+    // Missing session cookie still returns HTTP 401
+    const unauthRes = createMockRes();
+    await handleExtractDocument(
+      {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '10.0.0.7', 'content-type': 'application/json' },
+        body: { mode: 'receipt', image: { mimeType: 'image/jpeg', base64: VALID_BASE64 } },
+      },
+      unauthRes,
+      { apiKey: 'test-key' },
+    );
+    expect(unauthRes.getStatus()).toBe(401);
+
+    for (const upstreamStatus of [401, 403]) {
+      const mockFetch = vi.fn(async () =>
+        new Response(JSON.stringify({ error: { message: 'Upstream rejected' } }), {
+          status: upstreamStatus,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ) as unknown as typeof fetch;
+
+      const res = createMockRes();
+      await handleExtractDocument(
+        {
+          method: 'POST',
+          headers: { 'x-forwarded-for': `10.0.0.${upstreamStatus}`, 'content-type': 'application/json', cookie: authCookieHeader() },
+          body: { mode: 'receipt', image: { mimeType: 'image/jpeg', base64: VALID_BASE64 } },
+        },
+        res,
+        { apiKey: 'bad-server-key', fetchImpl: mockFetch, sleepImpl: async () => {} },
+      );
+      expect(res.getStatus()).toBe(502);
+      expect(res.getBody().ok).toBe(false);
+      expect(res.getBody().httpStatus).toBe(502);
+    }
   });
 });

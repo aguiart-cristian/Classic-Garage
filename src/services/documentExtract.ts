@@ -7,6 +7,7 @@
  */
 import { normalize, reaisToCents } from '../lib/utils';
 import { compressImageForAI } from './media';
+import { postProtectedAiJson } from './apiClient';
 import type { Cents, ExpenseCategory } from '../types';
 
 export type DocumentExtractMode = 'receipt' | 'product';
@@ -95,68 +96,65 @@ export async function extractDocumentFromImage(
     };
   }
 
-  try {
-    const res = await fetch('/api/extract-document', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode,
-        image: {
-          mimeType: compressed.mimeType,
-          base64: compressed.base64,
-        },
-      }),
-    });
-
-    const payload = (await res.json().catch(() => null)) as
-      | {
-          ok?: boolean;
-          reason?: string;
-          data?: {
-            name?: string;
-            amount?: number | null;
-            store?: string;
-            date?: string;
-            categoryHint?: string;
-          };
-        }
-      | null;
-
-    if (!res.ok || !payload?.ok || !payload.data) {
-      return {
-        ok: false,
-        reason:
-          payload?.reason ||
-          'Não foi possível ler a imagem agora. Preencha os campos manualmente.',
-      };
-    }
-
-    const d = payload.data;
-    const name = typeof d.name === 'string' ? d.name.trim() : '';
-    const store = typeof d.store === 'string' ? d.store.trim() : '';
-    const date = typeof d.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date) ? d.date : '';
-    const categoryHint = typeof d.categoryHint === 'string' ? d.categoryHint.trim() : '';
-    const amountCents =
-      typeof d.amount === 'number' && Number.isFinite(d.amount) && d.amount >= 0
-        ? reaisToCents(d.amount)
-        : null;
-
-    return {
-      ok: true,
-      data: {
-        name,
-        amountCents,
-        store,
-        date,
-        categoryHint,
-        expenseCategory: mapHintToExpenseCategory(categoryHint || name),
-        productCategoryKey: mapHintToProductCategory(categoryHint || name),
-      },
+  const apiRes = await postProtectedAiJson<{
+    ok?: boolean;
+    reason?: string;
+    data?: {
+      name?: string;
+      amount?: number | null;
+      store?: string;
+      date?: string;
+      categoryHint?: string;
     };
-  } catch {
+  }>(
+    '/api/extract-document',
+    {
+      mode,
+      image: {
+        mimeType: compressed.mimeType,
+        base64: compressed.base64,
+      },
+    },
+    { timeoutMs: 30_000 },
+  );
+
+  if (!apiRes.ok) {
     return {
       ok: false,
-      reason: 'Sem conexão para ler a imagem agora. Preencha os campos manualmente.',
+      reason: apiRes.reason,
     };
   }
+
+  const payload = apiRes.data;
+  if (!payload?.ok || !payload.data) {
+    return {
+      ok: false,
+      reason:
+        payload?.reason ||
+        'Não foi possível ler a imagem agora. Preencha os campos manualmente.',
+    };
+  }
+
+  const d = payload.data;
+  const name = typeof d.name === 'string' ? d.name.trim() : '';
+  const store = typeof d.store === 'string' ? d.store.trim() : '';
+  const date = typeof d.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date) ? d.date : '';
+  const categoryHint = typeof d.categoryHint === 'string' ? d.categoryHint.trim() : '';
+  const amountCents =
+    typeof d.amount === 'number' && Number.isFinite(d.amount) && d.amount >= 0
+      ? reaisToCents(d.amount)
+      : null;
+
+  return {
+    ok: true,
+    data: {
+      name,
+      amountCents,
+      store,
+      date,
+      categoryHint,
+      expenseCategory: mapHintToExpenseCategory(categoryHint || name),
+      productCategoryKey: mapHintToProductCategory(categoryHint || name),
+    },
+  };
 }

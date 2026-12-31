@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_COOKIE_NAME, createSessionToken } from '../api/_utils/auth';
 import {
   DEFAULT_FALLBACK_MODEL,
   DEFAULT_PRIMARY_MODEL,
@@ -52,7 +53,17 @@ function makeMockRes() {
 const nodeEnv = (globalThis as { process?: { env: Record<string, string | undefined> } }).process
   ?.env;
 
+const TEST_SESSION_SECRET = 'f'.repeat(64);
+let prevSessionSecret: string | undefined;
+
+function authCookieHeader(): string {
+  const { token } = createSessionToken(TEST_SESSION_SECRET);
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`;
+}
+
 beforeEach(() => {
+  prevSessionSecret = nodeEnv?.SESSION_SECRET;
+  if (nodeEnv) nodeEnv.SESSION_SECRET = TEST_SESSION_SECRET;
   resetAnalyzeRateLimit();
   resetActionPlanRateLimit();
   resetAssistantRateLimit();
@@ -62,6 +73,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (nodeEnv) {
+    if (prevSessionSecret === undefined) delete nodeEnv.SESSION_SECRET;
+    else nodeEnv.SESSION_SECRET = prevSessionSecret;
+  }
   vi.restoreAllMocks();
 });
 
@@ -228,7 +243,7 @@ describe('API routes return HTTP 503 JSON with pt-BR "Modo Manual" guidance on p
         {
           method: 'POST',
           body: { prompt: 'Análise técnica completa do Chevrolet Classic LS 2013 com pastilhas gastas.' },
-          headers: { 'x-real-ip': '10.0.0.1' },
+          headers: { 'x-real-ip': '10.0.0.1', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         rAnalyze.res,
       );
@@ -241,7 +256,7 @@ describe('API routes return HTTP 503 JSON with pt-BR "Modo Manual" guidance on p
         {
           method: 'POST',
           body: { prompt: 'Gerar cronograma mensal priorizado do Chevrolet Classic LS 2013.' },
-          headers: { 'x-real-ip': '10.0.0.2' },
+          headers: { 'x-real-ip': '10.0.0.2', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         rPlan.res,
       );
@@ -254,7 +269,7 @@ describe('API routes return HTTP 503 JSON with pt-BR "Modo Manual" guidance on p
         {
           method: 'POST',
           body: { query: 'Chevrolet Classic LS 2013' },
-          headers: { 'x-real-ip': '10.0.0.3' },
+          headers: { 'x-real-ip': '10.0.0.3', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         rLookup.res,
       );
@@ -334,7 +349,7 @@ describe('API route payload size limits (413) and per-IP rate limiting (429)', (
       {
         method: 'POST',
         body: JSON.stringify({ query: 'a'.repeat(5_000) }),
-        headers: { 'x-real-ip': '10.1.0.1' },
+        headers: { 'x-real-ip': '10.1.0.1', 'content-type': 'application/json', cookie: authCookieHeader() },
       },
       rLookup.res,
     );
@@ -346,7 +361,7 @@ describe('API route payload size limits (413) and per-IP rate limiting (429)', (
       {
         method: 'POST',
         body: { prompt: 'p'.repeat(52_000) },
-        headers: { 'x-real-ip': '10.1.0.2' },
+        headers: { 'x-real-ip': '10.1.0.2', 'content-type': 'application/json', cookie: authCookieHeader() },
       },
       rAnalyze.res,
     );
@@ -358,7 +373,7 @@ describe('API route payload size limits (413) and per-IP rate limiting (429)', (
       {
         method: 'POST',
         body: { prompt: 'x'.repeat(60_000) },
-        headers: { 'x-real-ip': '10.1.0.3' },
+        headers: { 'x-real-ip': '10.1.0.3', 'content-type': 'application/json', cookie: authCookieHeader() },
       },
       rPlan.res,
     );
@@ -378,11 +393,11 @@ describe('API route payload size limits (413) and per-IP rate limiting (429)', (
           {
             method: 'POST',
             body: { prompt: 'Contexto válido suficiente para passar na validação de tamanho mínimo.' },
-            headers: { 'x-real-ip': '203.0.113.9' },
+            headers: { 'x-real-ip': '203.0.113.9', 'content-type': 'application/json', cookie: authCookieHeader() },
           },
           r.res,
         );
-        expect(r.getResult().statusCode).toBe(200);
+        expect(r.getResult().statusCode).toBe(503);
         expect(r.getResult().headers['x-ratelimit-limit']).toBe('6');
       }
       const blockedAnalyze = makeMockRes();
@@ -390,7 +405,7 @@ describe('API route payload size limits (413) and per-IP rate limiting (429)', (
         {
           method: 'POST',
           body: { prompt: 'Contexto válido suficiente para passar na validação de tamanho mínimo.' },
-          headers: { 'x-real-ip': '203.0.113.9' },
+          headers: { 'x-real-ip': '203.0.113.9', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         blockedAnalyze.res,
       );
@@ -405,18 +420,18 @@ describe('API route payload size limits (413) and per-IP rate limiting (429)', (
           {
             method: 'POST',
             body: { prompt: 'Contexto válido suficiente para gerar o plano de ação mensal do veículo.' },
-            headers: { 'x-real-ip': '203.0.113.10' },
+            headers: { 'x-real-ip': '203.0.113.10', 'content-type': 'application/json', cookie: authCookieHeader() },
           },
           r.res,
         );
-        expect(r.getResult().statusCode).toBe(200);
+        expect(r.getResult().statusCode).toBe(503);
       }
       const blockedPlan = makeMockRes();
       await planHandler(
         {
           method: 'POST',
           body: { prompt: 'Contexto válido suficiente para gerar o plano de ação mensal do veículo.' },
-          headers: { 'x-real-ip': '203.0.113.10' },
+          headers: { 'x-real-ip': '203.0.113.10', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         blockedPlan.res,
       );
@@ -430,18 +445,18 @@ describe('API route payload size limits (413) and per-IP rate limiting (429)', (
           {
             method: 'POST',
             body: { query: `Chevrolet Classic LS 201${i % 4} ${i}` },
-            headers: { 'x-real-ip': '203.0.113.11' },
+            headers: { 'x-real-ip': '203.0.113.11', 'content-type': 'application/json', cookie: authCookieHeader() },
           },
           r.res,
         );
-        expect(r.getResult().statusCode).toBe(200);
+        expect(r.getResult().statusCode).toBe(503);
       }
       const blockedLookup = makeMockRes();
       await carLookupHandler(
         {
           method: 'POST',
           body: { query: 'Volkswagen Gol G5 1.6 2011' },
-          headers: { 'x-real-ip': '203.0.113.11' },
+          headers: { 'x-real-ip': '203.0.113.11', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         blockedLookup.res,
       );
@@ -467,22 +482,21 @@ describe('POST /api/ai-assistant backend proxy', () => {
         {
           method: 'POST',
           body: { prompt: 'Qual o intervalo de revisão do Classic 2013?' },
-          headers: { 'x-real-ip': '203.0.113.50' },
+          headers: { 'x-real-ip': '203.0.113.50', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         missingRes.res,
       );
-      expect(missingRes.getResult().statusCode).toBe(200);
+      expect(missingRes.getResult().statusCode).toBe(503);
       expect(missingRes.getResult().payload.ok).toBe(false);
-      expect(missingRes.getResult().payload.code).toBe('missing_api_key');
+      expect(missingRes.getResult().payload.code).toBeUndefined();
       expect(String(missingRes.getResult().payload.reason)).not.toContain('GEMINI_API_KEY');
-      expect(String(missingRes.getResult().payload.reason)).toContain('Configurações Avançadas');
 
       const hugeRes = makeMockRes();
       await assistantHandler(
         {
           method: 'POST',
           body: { prompt: 'x', contextText: 'a'.repeat(1_600_000) },
-          headers: { 'x-real-ip': '203.0.113.51' },
+          headers: { 'x-real-ip': '203.0.113.51', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         hugeRes.res,
       );
@@ -495,18 +509,18 @@ describe('POST /api/ai-assistant backend proxy', () => {
           {
             method: 'POST',
             body: { prompt: `Pergunta ${i}` },
-            headers: { 'x-real-ip': '203.0.113.50' },
+            headers: { 'x-real-ip': '203.0.113.50', 'content-type': 'application/json', cookie: authCookieHeader() },
           },
           r.res,
         );
-        expect(r.getResult().statusCode).toBe(200);
+        expect(r.getResult().statusCode).toBe(503);
       }
       const blocked = makeMockRes();
       await assistantHandler(
         {
           method: 'POST',
           body: { prompt: 'Pergunta bloqueada' },
-          headers: { 'x-real-ip': '203.0.113.50' },
+          headers: { 'x-real-ip': '203.0.113.50', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         blocked.res,
       );
@@ -524,7 +538,7 @@ describe('POST /api/ai-assistant backend proxy', () => {
         {
           method: 'POST',
           body: { prompt: 'Como checar o nível do líquido de arrefecimento?' },
-          headers: { 'x-real-ip': '203.0.113.52' },
+          headers: { 'x-real-ip': '203.0.113.52', 'content-type': 'application/json', cookie: authCookieHeader() },
         },
         okRes.res,
       );

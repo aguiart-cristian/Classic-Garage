@@ -1,9 +1,13 @@
 /**
  * Shared request guard for Vercel Serverless API routes:
  * - Bounded JSON body reading with strict UTF-8 byte limits (returns HTTP 413 on overflow)
- * - Multi-window per-IP rate limiting (short 1-min burst + sustained 1-hour window)
- * - Global cross-route per-minute quota guard per serverless instance
+ * - Multi-window per-IP & optional per-session rate limiting (1-min, optional 15-min, 1-hour)
+ * - Global cross-route per-minute ceiling per serverless instance
  * - Standard X-RateLimit-* and Retry-After response headers
+ *
+ * IMPORTANT LIMITATION: Because these `Map` counters live in process memory, they are
+ * LOCAL to each serverless function instance and reset on cold starts. They are NOT a
+ * globally synchronized rate limiter across concurrent Vercel instances.
  *
  * All user-facing error messages are strictly in Brazilian Portuguese (pt-BR).
  */
@@ -27,6 +31,10 @@ export interface RateLimitConfig {
   bucket: string;
   maxPerMinute: number;
   maxPerHour: number;
+  maxPer15Min?: number;
+  sessionId?: string;
+  /** Isolates the per-instance global ceiling so public routes (e.g. login) cannot starve authenticated AI routes. */
+  globalScope?: string;
   globalMaxPerMinute?: number;
 }
 
@@ -39,12 +47,13 @@ export type BoundedBodyResult =
   | { ok: false; status: 400 | 413; reason: string };
 
 const MINUTE_MS = 60_000;
+const FIFTEEN_MIN_MS = 15 * MINUTE_MS;
 const HOUR_MS = 60 * MINUTE_MS;
 const MAX_TRACKED_IPS = 2_000;
 const DEFAULT_GLOBAL_PER_MINUTE = 30;
 
 const ipBuckets = new Map<string, Map<string, number[]>>();
-let globalTimestamps: number[] = [];
+const globalScopes = new Map<string, number[]>();
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -52,24 +61,29 @@ const decoder = new TextDecoder();
 export function resetApiRateLimitBucket(bucket?: string): void {
   if (!bucket) {
     ipBuckets.clear();
-    globalTimestamps = [];
+    globalScopes.clear();
     return;
   }
   ipBuckets.delete(bucket);
-  globalTimestamps = [];
+  globalScopes.delete(bucket === 'auth-login' ? 'auth-login' : 'ai');
 }
 
 export function resetAllApiRateLimits(): void {
   ipBuckets.clear();
-  globalTimestamps = [];
+  globalScopes.clear();
 }
 
 export function getClientIp(req: IncomingRequest): string {
+  // Prefer Vercel edge-assigned IP headers before user-spoofable first X-Forwarded-For entry
+  const vercelFwd = req.headers?.['x-vercel-forwarded-for'];
+  if (typeof vercelFwd === 'string' && vercelFwd.trim()) return vercelFwd.split(',')[0].trim();
+  if (Array.isArray(vercelFwd) && vercelFwd[0]) return vercelFwd[0].split(',')[0].trim();
+  const realIp = req.headers?.['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) return realIp.trim();
+  if (Array.isArray(realIp) && realIp[0]) return realIp[0].trim();
   const fwd = req.headers?.['x-forwarded-for'];
   if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
   if (Array.isArray(fwd) && fwd[0]) return fwd[0].split(',')[0].trim();
-  const realIp = req.headers?.['x-real-ip'];
-  if (typeof realIp === 'string' && realIp.trim()) return realIp.trim();
   return req.socket?.remoteAddress || 'unknown';
 }
 
@@ -117,19 +131,24 @@ export function checkApiRateLimit(
   now = Date.now(),
 ): RateLimitDecision {
   const globalLimit = config.globalMaxPerMinute ?? DEFAULT_GLOBAL_PER_MINUTE;
-  globalTimestamps = globalTimestamps.filter((ts) => now - ts < MINUTE_MS);
+  const globalScope = config.globalScope ?? 'ai';
+  const globalTimestamps = (globalScopes.get(globalScope) || []).filter((ts) => now - ts < MINUTE_MS);
+  globalScopes.set(globalScope, globalTimestamps);
 
   const ip = getClientIp(req);
+  // Enforce rate limits per client IP so rotating session cookies cannot bypass ceilings.
+  const key = ip;
   const bucketMap = getBucketMap(config.bucket);
-  const existing = (bucketMap.get(ip) || []).filter((ts) => now - ts < HOUR_MS);
+  const existing = (bucketMap.get(key) || []).filter((ts) => now - ts < HOUR_MS);
   const lastMinute = existing.filter((ts) => now - ts < MINUTE_MS);
+  const last15Min = config.maxPer15Min ? existing.filter((ts) => now - ts < FIFTEEN_MIN_MS) : [];
 
   const minResetMs = lastMinute.length > 0 ? Math.max(1_000, MINUTE_MS - (now - lastMinute[0])) : MINUTE_MS;
   const resetEpochSec = Math.ceil((now + minResetMs) / 1000);
 
   if (lastMinute.length >= config.maxPerMinute) {
     const retryAfterSeconds = Math.max(1, Math.ceil(minResetMs / 1000));
-    bucketMap.set(ip, existing);
+    bucketMap.set(key, existing);
     res.setHeader('X-RateLimit-Limit', String(config.maxPerMinute));
     res.setHeader('X-RateLimit-Remaining', '0');
     res.setHeader('X-RateLimit-Reset', String(resetEpochSec));
@@ -141,10 +160,25 @@ export function checkApiRateLimit(
     };
   }
 
+  if (config.maxPer15Min && last15Min.length >= config.maxPer15Min) {
+    const winResetMs = last15Min.length > 0 ? Math.max(1_000, FIFTEEN_MIN_MS - (now - last15Min[0])) : FIFTEEN_MIN_MS;
+    const retryAfterSeconds = Math.max(1, Math.ceil(winResetMs / 1000));
+    bucketMap.set(key, existing);
+    res.setHeader('X-RateLimit-Limit', String(config.maxPer15Min));
+    res.setHeader('X-RateLimit-Remaining', '0');
+    res.setHeader('X-RateLimit-Reset', String(Math.ceil((now + winResetMs) / 1000)));
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    return {
+      allowed: false,
+      retryAfterSeconds,
+      reason: `Muitas tentativas em pouco tempo. Aguarde ${Math.ceil(retryAfterSeconds / 60)} min para tentar novamente.`,
+    };
+  }
+
   if (existing.length >= config.maxPerHour) {
     const hourResetMs = existing.length > 0 ? Math.max(1_000, HOUR_MS - (now - existing[0])) : HOUR_MS;
     const retryAfterSeconds = Math.max(1, Math.ceil(hourResetMs / 1000));
-    bucketMap.set(ip, existing);
+    bucketMap.set(key, existing);
     res.setHeader('X-RateLimit-Limit', String(config.maxPerHour));
     res.setHeader('X-RateLimit-Remaining', '0');
     res.setHeader('X-RateLimit-Reset', String(Math.ceil((now + hourResetMs) / 1000)));
@@ -170,10 +204,11 @@ export function checkApiRateLimit(
     };
   }
 
-  if (!bucketMap.has(ip)) evictOldestIfNeeded(bucketMap);
+  if (!bucketMap.has(key)) evictOldestIfNeeded(bucketMap);
   existing.push(now);
-  bucketMap.set(ip, existing);
+  bucketMap.set(key, existing);
   globalTimestamps.push(now);
+  globalScopes.set(globalScope, globalTimestamps);
 
   const remaining = Math.max(0, config.maxPerMinute - (lastMinute.length + 1));
   res.setHeader('X-RateLimit-Limit', String(config.maxPerMinute));
