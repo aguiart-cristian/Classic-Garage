@@ -29,10 +29,17 @@ export function highlightElementBySearchId(
         : id.replace(/"/g, '\\"');
     const el = document.querySelector<HTMLElement>(`[data-search-id="${escaped}"]`);
     if (el) {
-      el.scrollIntoView({
-        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-        block: 'center',
-      });
+      const virtualScroller = el.closest<HTMLElement>('.virtual-scroll-container');
+      if (virtualScroller) {
+        // Avoid fighting TanStack Virtual with smooth scrollIntoView on Safari/iPadOS
+        virtualScroller.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+        el.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+      } else {
+        el.scrollIntoView({
+          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+          block: 'center',
+        });
+      }
       el.classList.remove('search-highlight-pulse');
       // Force reflow so repeat highlights re-trigger cleanly
       void el.offsetWidth;
@@ -44,7 +51,7 @@ export function highlightElementBySearchId(
       return;
     }
     attempts += 1;
-    if (attempts < 12) {
+    if (attempts < 25) {
       retryTimer = setTimeout(tryFind, 120);
     }
   };
@@ -61,10 +68,12 @@ export function highlightElementBySearchId(
 export function useSearchHighlight(
   query?: URLSearchParams,
   onBeforeLocate?: (id: string) => void,
+  options?: { ready?: boolean },
 ): void {
   const targetId = query?.get('highlight') || '';
+  const ready = options?.ready ?? true;
   useEffect(() => {
-    if (!targetId) return;
+    if (!targetId || !ready) return;
     return highlightElementBySearchId(targetId, onBeforeLocate);
-  }, [targetId]);
+  }, [targetId, ready]);
 }

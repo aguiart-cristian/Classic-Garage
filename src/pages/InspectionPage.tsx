@@ -33,6 +33,7 @@ import {
 } from '../lib/inspection';
 import { addMediaFiles } from '../services/media';
 import { formatBRL, formatDateTime, normalize, todayISO } from '../lib/utils';
+import { useSearchHighlight } from '../lib/scroll-highlight';
 import { navigate, useApp, useCollection } from '../state/hooks';
 import type {
   AreaGroup,
@@ -211,6 +212,18 @@ export function InspectionPage({ routeParts, query }: { routeParts: string[]; qu
     return map;
   }, [allMedia]);
 
+  const highlightId = query?.get('highlight') || '';
+
+  // When arriving from Global Search (`/inspecao?highlight=<itemId>`), jump straight to the item's category
+  // once IndexedDB has loaded its items so virtualized scrolling and pulse highlighting always find it.
+  useEffect(() => {
+    if (sub || !highlightId || items.length === 0) return;
+    const target = items.find((i) => i.id === highlightId);
+    if (target) {
+      navigate(`/inspecao/cat/${target.categoryId}?highlight=${encodeURIComponent(target.id)}`, true);
+    }
+  }, [sub, highlightId, items]);
+
   if (sub === 'item' && targetId) {
     const item = items.find((i) => i.id === targetId);
     const cat = item ? categories.find((c) => c.id === item.categoryId) : undefined;
@@ -265,6 +278,7 @@ export function InspectionPage({ routeParts, query }: { routeParts: string[]; qu
         category={cat}
         items={catItems}
         mediaCountByItem={mediaCountByItem}
+        urlQuery={query}
       />
     );
   }
@@ -278,6 +292,7 @@ export function InspectionPage({ routeParts, query }: { routeParts: string[]; qu
       items={items}
       mediaCountByItem={mediaCountByItem}
       initialGroup={validInitialGroup}
+      highlightId={highlightId}
     />
   );
 }
@@ -291,11 +306,13 @@ function InspectionOverview({
   items,
   mediaCountByItem,
   initialGroup = '',
+  highlightId = '',
 }: {
   categories: InspectionCategory[];
   items: InspectionItem[];
   mediaCountByItem: Map<string, number>;
   initialGroup?: AreaGroup | '';
+  highlightId?: string;
 }) {
   const { vehicle, vehicles } = useApp();
   const equipmentRecords = useCollection<VehicleEquipmentRecord>('vehicleEquipment', vehicle.id);
@@ -694,6 +711,7 @@ function InspectionOverview({
               class="item-list"
               ariaLabel="Itens de inspeção"
               estimateSize={72}
+              scrollToId={highlightId || null}
               renderItem={(item) => {
                 const mCount = mediaCountByItem.get(item.id) ?? 0;
                 const cat = catMap.get(item.categoryId);
@@ -1160,10 +1178,12 @@ function InspectionCategoryView({
   category,
   items,
   mediaCountByItem,
+  urlQuery,
 }: {
   category: InspectionCategory;
   items: InspectionItem[];
   mediaCountByItem: Map<string, number>;
+  urlQuery?: URLSearchParams;
 }) {
   const { vehicle } = useApp();
   const [query, setQuery] = useState('');
@@ -1241,6 +1261,15 @@ function InspectionCategoryView({
   const filtered = useMemo(
     () => filterInspectionItems(displayItems, { query, health: healthFilter, priority: priorityFilter }),
     [displayItems, query, healthFilter, priorityFilter],
+  );
+  useSearchHighlight(
+    urlQuery,
+    () => {
+      setQuery('');
+      setHealthFilter('');
+      setPriorityFilter('');
+    },
+    { ready: filtered.length > 0 },
   );
 
   async function handleToggleDiagnostic(item: InspectionItem, option: string) {
@@ -1421,6 +1450,7 @@ function InspectionCategoryView({
             class="insp-item-table"
             ariaLabel="Itens da categoria"
             estimateSize={156}
+            scrollToId={urlQuery?.get('highlight') || null}
             renderItem={(item) => {
               const mCount = mediaCountByItem.get(item.id) ?? 0;
               const cls = classifyInspectionItem(item, category.key);

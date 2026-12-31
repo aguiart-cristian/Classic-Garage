@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'preact/compat';
+import { Suspense } from 'preact/compat';
 import { useEffect, useMemo } from 'preact/hooks';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -10,53 +10,54 @@ import { FirstVehicleWelcome } from './components/VehicleWizardModal';
 import { Alert, Button, EmptyState, ErrorState, LoadingState } from './components/ui';
 import { findNavByPath } from './data/nav';
 import { ensureInitialData, getSettings, listVehicles } from './db/repo';
+import { lazyWithRetry } from './lib/chunk-recovery';
 import { computeDashboardMetrics } from './lib/dashboard';
 import { formatBRL, formatNumber } from './lib/utils';
 import { DashboardPage } from './pages/DashboardPage';
 
-const ElectricalPage = lazy(() =>
+const ElectricalPage = lazyWithRetry(() =>
   import('./pages/ElectricalPage').then((m) => ({ default: m.ElectricalPage })),
 );
-const VisualScannerPage = lazy(() =>
+const VisualScannerPage = lazyWithRetry(() =>
   import('./pages/VisualScannerPage').then((m) => ({ default: m.VisualScannerPage })),
 );
-const ActionPlanPage = lazy(() =>
+const ActionPlanPage = lazyWithRetry(() =>
   import('./pages/ActionPlanPage').then((m) => ({ default: m.ActionPlanPage })),
 );
-const AnalysisCenterPage = lazy(() =>
+const AnalysisCenterPage = lazyWithRetry(() =>
   import('./pages/AnalysisCenterPage').then((m) => ({ default: m.AnalysisCenterPage })),
 );
-const AssistantPage = lazy(() =>
+const AssistantPage = lazyWithRetry(() =>
   import('./pages/AssistantPage').then((m) => ({ default: m.AssistantPage })),
 );
-const FinancePage = lazy(() =>
+const FinancePage = lazyWithRetry(() =>
   import('./pages/FinancePage').then((m) => ({ default: m.FinancePage })),
 );
-const GalleryPage = lazy(() =>
+const GalleryPage = lazyWithRetry(() =>
   import('./pages/GalleryPage').then((m) => ({ default: m.GalleryPage })),
 );
-const InspectionPage = lazy(() =>
+const InspectionPage = lazyWithRetry(() =>
   import('./pages/InspectionPage').then((m) => ({ default: m.InspectionPage })),
 );
-const MaintenancePage = lazy(() =>
+const MaintenancePage = lazyWithRetry(() =>
   import('./pages/MaintenancePage').then((m) => ({ default: m.MaintenancePage })),
 );
-const ObdJournalPage = lazy(() =>
+const ObdJournalPage = lazyWithRetry(() =>
   import('./pages/ObdJournalPage').then((m) => ({ default: m.ObdJournalPage })),
 );
-const ProductsPage = lazy(() =>
+const ProductsPage = lazyWithRetry(() =>
   import('./pages/ProductsPage').then((m) => ({ default: m.ProductsPage })),
 );
-const ProjectPage = lazy(() =>
+const ProjectPage = lazyWithRetry(() =>
   import('./pages/ProjectPage').then((m) => ({ default: m.ProjectPage })),
 );
-const ReportsPage = lazy(() =>
+const ReportsPage = lazyWithRetry(() =>
   import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
 );
-const SettingsPage = lazy(() =>
+const SettingsPage = lazyWithRetry(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
 );
-const VehiclePage = lazy(() =>
+const VehiclePage = lazyWithRetry(() =>
   import('./pages/VehiclePage').then((m) => ({ default: m.VehiclePage })),
 );
 

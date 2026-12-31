@@ -42,14 +42,51 @@ export function VirtualList<T>({
     estimateSize: () => estimateSize,
     overscan,
     getItemKey: (idx) => getItemKey(items[idx]),
+    measureElement: (el) => el.getBoundingClientRect().height,
   });
 
   useEffect(() => {
-    if (!scrollToId) return;
+    if (!scrollToId || !useVirtual || items.length === 0) return;
     const idx = items.findIndex((it) => getItemKey(it) === scrollToId);
-    if (idx >= 0 && useVirtual) {
-      virtualizer.scrollToIndex(idx, { align: 'center' });
-    }
+    if (idx < 0 || !parentRef.current) return;
+
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    raf1 = requestAnimationFrame(() => {
+      if (cancelled || !parentRef.current) return;
+      virtualizer.scrollToIndex(idx, { align: 'center', behavior: 'auto' });
+
+      // Second settle pass after Safari/iPadOS finishes measuring dynamic card heights around target
+      settleTimer = setTimeout(() => {
+        if (cancelled || !parentRef.current) return;
+        raf2 = requestAnimationFrame(() => {
+          if (cancelled || !parentRef.current) return;
+          const scroller = parentRef.current;
+          const targetEl = scroller.querySelector<HTMLElement>(`[data-index="${idx}"]`);
+          if (!targetEl) {
+            virtualizer.scrollToIndex(idx, { align: 'center', behavior: 'auto' });
+            return;
+          }
+          const scrollerRect = scroller.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+          const outOfView =
+            targetRect.top < scrollerRect.top + 8 || targetRect.bottom > scrollerRect.bottom - 8;
+          if (outOfView) {
+            virtualizer.scrollToIndex(idx, { align: 'center', behavior: 'auto' });
+          }
+        });
+      }, 80);
+    });
+
+    return () => {
+      cancelled = true;
+      if (raf1) cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+      if (settleTimer) clearTimeout(settleTimer);
+    };
   }, [scrollToId, items, useVirtual]);
 
   if (!useVirtual) {

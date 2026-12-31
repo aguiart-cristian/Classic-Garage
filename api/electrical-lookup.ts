@@ -149,7 +149,23 @@ function sanitizeElectricalPayload(
   const refSeen = new Set<string>();
   const references: ElectricalReferenceDto[] = [];
 
-  // Prioritize real Google Search Grounding URLs
+  // Map model-provided reference metadata ONLY to enrich genuine grounding URLs
+  const modelRefMeta = new Map<string, { title?: string; source?: string; snippet?: string }>();
+  const rawRefs = Array.isArray(raw.references) ? raw.references : [];
+  for (const entry of rawRefs.slice(0, 20)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    const valid = safeHttpsUrl(obj.url);
+    if (!valid || modelRefMeta.has(valid)) continue;
+    modelRefMeta.set(valid, {
+      title: sanitizeText(obj.title, 140),
+      source: sanitizeText(obj.source, 60),
+      snippet: sanitizeText(obj.snippet, 220),
+    });
+  }
+
+  // Strict security lock: ONLY URLs genuinely returned by Google Search Grounding are emitted.
+  // When groundingLinks is empty, references MUST stay [] — the model can never invent a URL.
   for (const g of groundingLinks.slice(0, 12)) {
     const valid = safeHttpsUrl(g.url);
     if (!valid || refSeen.has(valid)) continue;
@@ -160,36 +176,12 @@ function sanitizeElectricalPayload(
     } catch {
       /* ignore */
     }
+    const meta = modelRefMeta.get(valid);
     references.push({
-      title: sanitizeText(g.title, 140) || host,
+      title: sanitizeText(g.title, 140) || meta?.title || host,
       url: valid,
-      source: host,
-      snippet: 'Referência encontrada na busca online para conferência.',
-    });
-  }
-
-  // Only accept JSON-listed references that match a real https URL (and never duplicate)
-  const rawRefs = Array.isArray(raw.references) ? raw.references : [];
-  const groundingUrlSet = new Set(groundingLinks.map((l) => safeHttpsUrl(l.url)).filter(Boolean));
-  for (const entry of rawRefs.slice(0, 12)) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const obj = entry as Record<string, unknown>;
-    const valid = safeHttpsUrl(obj.url);
-    if (!valid || refSeen.has(valid)) continue;
-    // When grounding returned real URLs, only keep URLs corroborated by grounding
-    if (groundingUrlSet.size > 0 && !groundingUrlSet.has(valid)) continue;
-    refSeen.add(valid);
-    let host = 'Referência';
-    try {
-      host = new URL(valid).hostname.replace(/^www\./, '');
-    } catch {
-      /* ignore */
-    }
-    references.push({
-      title: sanitizeText(obj.title, 140) || host,
-      url: valid,
-      source: sanitizeText(obj.source, 60) || host,
-      snippet: sanitizeText(obj.snippet, 220),
+      source: meta?.source || host,
+      snippet: meta?.snippet || 'Referência encontrada na busca online para conferência.',
     });
   }
 

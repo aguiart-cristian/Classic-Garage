@@ -179,6 +179,62 @@ describe('Phase 1 — /api/electrical-lookup', () => {
     expect(data.items[0].status).toBe('pendente_conferencia');
     expect(data.references.map((r) => r.url)).toEqual(['https://www.chevrolet.com.br/manual-classic']);
   });
+
+  it('never emits invented model URLs when groundingMetadata has zero groundingChunks', async () => {
+    const mockFetchNoGrounding = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      items: [
+                        {
+                          box: 'cabine',
+                          position: 'F10',
+                          amperage: '15A',
+                          circuit: 'Rádio / som',
+                          kind: 'fusivel',
+                        },
+                      ],
+                      references: [
+                        {
+                          title: 'Manual inventado',
+                          url: 'https://invented.example/diagrama-falso',
+                          source: 'Site Falso',
+                          snippet: 'URL sem grounding real',
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as unknown as typeof fetch;
+
+    const res = makeRes();
+    await handleElectricalLookup(
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-real-ip': '10.9.0.3', cookie: cookieHeader() },
+        body: {
+          vehicle: { make: 'Chevrolet', model: 'Classic', year: 2013 },
+        },
+      },
+      res,
+      { apiKey: 'valid-key', fetchImpl: mockFetchNoGrounding, sleepImpl: async () => {} },
+    );
+
+    expect(res.getStatus()).toBe(200);
+    const data = res.getBody().data as { references: { url: string }[] };
+    expect(data.references).toEqual([]);
+  });
 });
 
 describe('Phase 2 — /api/visual-scan', () => {

@@ -55,8 +55,6 @@ interface ExpenseFormState {
 
 export function FinancePage(props: { query?: URLSearchParams }) {
   const { vehicle } = useApp();
-  useSearchHighlight(props.query);
-
   const ops = useCollection<Expense>('expenses', vehicle.id);
   const products = useCollection<Purchase>('purchases', vehicle.id);
   const maintenance = useCollection<MaintenanceRecord>('maintenance', vehicle.id);
@@ -81,6 +79,7 @@ export function FinancePage(props: { query?: URLSearchParams }) {
         : expenses,
     [expenses, categoryFilter],
   );
+  useSearchHighlight(props.query, () => setCategoryFilter(''), { ready: filteredExpenses.length > 0 });
   const filteredPaidTotal = useMemo(
     () => sumCents(filteredExpenses.map((op) => settledAmountOfOp(op))),
     [filteredExpenses],

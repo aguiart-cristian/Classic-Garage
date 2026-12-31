@@ -169,10 +169,71 @@ export async function compressImageForAI(
   };
 }
 
+export interface VisualScanCompressedResult {
+  blob: Blob;
+  mime: 'image/webp' | 'image/jpeg';
+}
+
+/**
+ * Safari/iPadOS-safe adaptive image compression loop.
+ * - Verifies the ACTUAL `blob.type` returned by the encoder: if requesting `image/webp`
+ *   silently falls back to `image/png` (Safari), disables WebP immediately and encodes `image/jpeg`.
+ * - If valid WebP still exceeds `maxBytes`, also checks `image/jpeg` and keeps the smaller output.
+ * - Progressively reduces dimension and quality until `<= maxBytes`.
+ */
+export async function compressCanvasToBudget(
+  encode: (side: number, mime: 'image/webp' | 'image/jpeg', quality: number) => Promise<Blob>,
+  maxBytes = 400 * 1024,
+): Promise<VisualScanCompressedResult> {
+  const sideSteps = [1024, 900, 780, 640, 512, 420];
+  const qualitySteps = [0.8, 0.68, 0.56, 0.44, 0.34];
+
+  let webpSupported = true;
+  let bestEncoded: VisualScanCompressedResult | null = null;
+
+  const trackBest = (candidate: VisualScanCompressedResult) => {
+    if (!bestEncoded || candidate.blob.size < bestEncoded.blob.size) {
+      bestEncoded = candidate;
+    }
+  };
+
+  for (const side of sideSteps) {
+    for (const q of qualitySteps) {
+      if (webpSupported) {
+        try {
+          const webpBlob = await encode(side, 'image/webp', q);
+          const actualMime = (webpBlob.type || '').toLowerCase();
+          if (actualMime === 'image/webp' && webpBlob.size > 0) {
+            const webpCandidate: VisualScanCompressedResult = { blob: webpBlob, mime: 'image/webp' };
+            trackBest(webpCandidate);
+            if (webpBlob.size <= maxBytes) {
+              return webpCandidate;
+            }
+          } else {
+            // Browser silently fell back (e.g., Safari -> image/png): skip WebP for all remaining steps
+            webpSupported = false;
+          }
+        } catch {
+          webpSupported = false;
+        }
+      }
+
+      const jpegBlob = await encode(side, 'image/jpeg', q);
+      const jpegCandidate: VisualScanCompressedResult = { blob: jpegBlob, mime: 'image/jpeg' };
+      trackBest(jpegCandidate);
+      if (jpegBlob.size <= maxBytes) {
+        return jpegCandidate;
+      }
+    }
+  }
+
+  return bestEncoded!;
+}
+
 /**
  * Compresses an image strictly for the Visual Scanner (`/api/visual-scan`):
  * longest edge <= 1024px and binary size guaranteed <= 400 KB (409,600 bytes)
- * via adaptive quality reduction (WebP with automatic JPEG fallback for Safari).
+ * via adaptive quality/dimension reduction (WebP with explicit JPEG fallback for Safari).
  */
 export async function compressImageForVisualScan(
   file: Blob,
@@ -183,29 +244,20 @@ export async function compressImageForVisualScan(
   const natH = img.naturalHeight || 1;
   const originalBytes = file.size;
 
-  const sideSteps = [1024, 900, 780, 640];
-  const qualitySteps = [0.8, 0.68, 0.56, 0.44];
-
-  let lastEncoded: { blob: Blob; mime: string } | null = null;
-  for (const side of sideSteps) {
-    const canvas = drawScaled(img, natW, natH, side);
-    for (const q of qualitySteps) {
-      const encoded = await encodeCanvasWithFallback(canvas, 'image/webp', q);
-      lastEncoded = encoded;
-      if (encoded.blob.size <= maxBytes) {
-        const base64 = await blobToBase64(encoded.blob);
-        return {
-          blob: encoded.blob,
-          mimeType: encoded.mime,
-          base64,
-          bytes: encoded.blob.size,
-          originalBytes,
-        };
-      }
+  const canvasBySide = new Map<number, HTMLCanvasElement>();
+  const getCanvas = (side: number) => {
+    let canvas = canvasBySide.get(side);
+    if (!canvas) {
+      canvas = drawScaled(img, natW, natH, side);
+      canvasBySide.set(side, canvas);
     }
-  }
+    return canvas;
+  };
 
-  const finalOut = lastEncoded!;
+  const finalOut = await compressCanvasToBudget(
+    (side, mime, quality) => canvasToBlob(getCanvas(side), mime, quality),
+    maxBytes,
+  );
   const base64 = await blobToBase64(finalOut.blob);
   return {
     blob: finalOut.blob,

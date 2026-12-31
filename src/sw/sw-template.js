@@ -62,17 +62,34 @@ self.addEventListener('install', (event) => {
     (async () => {
       const cache = await caches.open(CACHE_NAME);
       const uniqueUrls = Array.from(new Set(PRECACHE));
-      await Promise.all(
-        uniqueUrls.map(async (entry) => {
+      const CONCURRENCY = 6;
+      let cursor = 0;
+
+      const fetchAndCache = async (entry) => {
+        const isAsset = /\.(js|css)$/i.test(entry);
+        const maxAttempts = isAsset ? 2 : 1;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           try {
             const req = new Request(entry, { cache: 'reload' });
             const res = await fetch(req);
-            if (res && res.ok) await cache.put(entry, res);
+            if (res && res.ok) {
+              await cache.put(entry, res);
+              return;
+            }
           } catch {
-            // Não impede a instalação se algum ativo opcional falhar em rede instável
+            // Retry once for JS/CSS chunks on unstable mobile/iPad connections
           }
-        }),
-      );
+        }
+      };
+
+      const workers = Array.from({ length: Math.min(CONCURRENCY, uniqueUrls.length) }, async () => {
+        while (cursor < uniqueUrls.length) {
+          const entry = uniqueUrls[cursor++];
+          await fetchAndCache(entry);
+        }
+      });
+      await Promise.all(workers);
+
       // Garante que o shell essencial foi salvo antes de concluir
       const hasShell = (await cache.match('index.html')) || (await cache.match('./'));
       if (!hasShell) {
