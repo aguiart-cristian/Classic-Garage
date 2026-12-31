@@ -13,7 +13,7 @@
 declare const process: { env: Record<string, string | undefined> };
 
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import type { IncomingRequest, OutgoingResponse } from './requestGuard';
+import type { IncomingRequest, OutgoingResponse } from './requestGuard.js';
 
 export const SESSION_COOKIE_NAME = 'cg_session';
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days

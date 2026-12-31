@@ -8,15 +8,15 @@
 
 declare const process: { env: Record<string, string | undefined> };
 
-import { requireApiAuth } from './_utils/auth';
-import { callGeminiJsonWithFallback } from './_utils/geminiWithFallback';
+import { requireApiAuth } from './_utils/auth.js';
+import { callGeminiJsonWithFallback } from './_utils/geminiWithFallback.js';
 import {
   checkApiRateLimit,
   readBoundedJsonBody,
   resetApiRateLimitBucket,
   type IncomingRequest,
   type OutgoingResponse,
-} from './_utils/requestGuard';
+} from './_utils/requestGuard.js';
 
 const MAX_PAYLOAD_BYTES = 1_572_864; // 1.5 MB
 const ALLOWED_MIME_RE = /^image\/(jpeg|jpg|png|webp)$/i;

@@ -14,14 +14,14 @@ import {
   validateJsonContentType,
   validateSameOrigin,
   verifyAccessPassword,
-} from '../_utils/auth';
+} from '../_utils/auth.js';
 import {
   checkApiRateLimit,
   readBoundedJsonBody,
   resetApiRateLimitBucket,
   type IncomingRequest,
   type OutgoingResponse,
-} from '../_utils/requestGuard';
+} from '../_utils/requestGuard.js';
 
 const MAX_BODY_BYTES = 2_048;
 

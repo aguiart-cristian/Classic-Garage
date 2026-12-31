@@ -8,8 +8,8 @@ import {
   buildClearSessionCookie,
   validateJsonContentType,
   validateSameOrigin,
-} from '../_utils/auth';
-import type { IncomingRequest, OutgoingResponse } from '../_utils/requestGuard';
+} from '../_utils/auth.js';
+import type { IncomingRequest, OutgoingResponse } from '../_utils/requestGuard.js';
 
 export async function handleAuthLogout(
   req: IncomingRequest,
