@@ -3,7 +3,11 @@ import { SESSION_COOKIE_NAME, createSessionToken } from '../api/_utils/auth';
 import {
   DEFAULT_FALLBACK_MODEL,
   DEFAULT_PRIMARY_MODEL,
+  STABLE_FALLBACK_MODELS,
   callGeminiJsonWithFallback,
+  callGeminiTextWithFallback,
+  extractGeminiText,
+  normalizeModelId,
   resetGeminiModelHealthCache,
 } from '../api/_utils/geminiWithFallback';
 import { resetAllApiRateLimits } from '../api/_utils/requestGuard';
@@ -134,8 +138,8 @@ describe('callGeminiJsonWithFallback (retry, backoff, and secondary model fallba
       apiKey: 'test-key',
       prompt: 'Analise o Classic 2013',
       systemInstruction: 'Responda EXCLUSIVAMENTE em pt-BR.',
-      primaryModel: 'gemini-2.5-flash',
-      fallbackModel: 'gemini-2.5-flash-lite',
+      primaryModel: DEFAULT_PRIMARY_MODEL,
+      fallbackModel: DEFAULT_FALLBACK_MODEL,
       fetchImpl: mockFetch,
       sleepImpl: async (ms) => {
         delays.push(ms);
@@ -144,14 +148,23 @@ describe('callGeminiJsonWithFallback (retry, backoff, and secondary model fallba
 
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.model).toBe('gemini-2.5-flash-lite');
+      expect(result.model).toBe(DEFAULT_FALLBACK_MODEL);
       expect(result.usedFallback).toBe(true);
       expect(result.attempts).toBe(3);
     }
     expect(delays).toEqual([600, 1200]);
-    expect(calls[2].url).toContain('gemini-2.5-flash-lite');
-    // Fallback preserves exact same JSON contract & pt-BR systemInstruction
-    expect(calls[2].body).toEqual(calls[0].body);
+    expect(calls[2].url).toContain(DEFAULT_FALLBACK_MODEL);
+    // Primary uses LOW thinkingLevel; fallback uses MINIMAL; both preserve systemInstruction, contents, and JSON mime type without temperature
+    const primaryCfg = calls[0].body.generationConfig as Record<string, unknown>;
+    const fallbackCfg = calls[2].body.generationConfig as Record<string, unknown>;
+    expect(primaryCfg.thinkingConfig).toEqual({ thinkingLevel: 'LOW' });
+    expect(fallbackCfg.thinkingConfig).toEqual({ thinkingLevel: 'MINIMAL' });
+    expect(primaryCfg.responseMimeType).toBe('application/json');
+    expect(fallbackCfg.responseMimeType).toBe('application/json');
+    expect(primaryCfg).not.toHaveProperty('temperature');
+    expect(fallbackCfg).not.toHaveProperty('temperature');
+    expect(calls[2].body.systemInstruction).toEqual(calls[0].body.systemInstruction);
+    expect(calls[2].body.contents).toEqual(calls[0].body.contents);
   });
 
   it('never retries or falls back on HTTP 400 or 401 client/auth errors', async () => {
@@ -205,8 +218,8 @@ describe('callGeminiJsonWithFallback (retry, backoff, and secondary model fallba
     const result = await callGeminiJsonWithFallback({
       apiKey: 'test-key',
       prompt: 'Teste',
-      primaryModel: 'gemini-2.5-flash',
-      fallbackModel: 'gemini-2.5-flash-lite',
+      primaryModel: DEFAULT_PRIMARY_MODEL,
+      fallbackModel: DEFAULT_FALLBACK_MODEL,
       fetchImpl: mockFetch,
       sleepImpl: async () => {},
     });
@@ -228,8 +241,8 @@ describe('API routes return HTTP 503 JSON with pt-BR "Modo Manual" guidance on p
     const prevFallback = nodeEnv?.GEMINI_FALLBACK_MODEL;
     if (nodeEnv) {
       nodeEnv.GEMINI_API_KEY = 'fake-test-key';
-      nodeEnv.GEMINI_MODEL = 'gemini-2.5-flash';
-      nodeEnv.GEMINI_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
+      nodeEnv.GEMINI_MODEL = DEFAULT_PRIMARY_MODEL;
+      nodeEnv.GEMINI_FALLBACK_MODEL = DEFAULT_FALLBACK_MODEL;
     }
 
     // Mock global fetch -> always 503; speed up timers by spying on setTimeout? Better: return 503 and verify <= 2s total
@@ -289,16 +302,25 @@ describe('API routes return HTTP 503 JSON with pt-BR "Modo Manual" guidance on p
   }, 15_000);
 });
 
-describe('Model 404 failover (e.g. gemini-3.0-flash -> stable gemini-2.5-flash)', () => {
-  it('immediately fails over with 0ms delay on HTTP 404 and caches the invalid model to skip on next call', async () => {
+describe('Model defaults, normalization, 404 distinction, and safe logging', () => {
+  it('uses gemini-3.8-flash and gemini-3.5-flash-lite defaults with zero legacy 2.5 models in fallback chain', () => {
+    expect(DEFAULT_PRIMARY_MODEL).toBe('gemini-3.8-flash');
+    expect(DEFAULT_FALLBACK_MODEL).toBe('gemini-3.5-flash-lite');
+    expect(STABLE_FALLBACK_MODELS).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    expect(STABLE_FALLBACK_MODELS.some((m) => m.includes('2.5'))).toBe(false);
+    expect(normalizeModelId('models/gemini-3.8-flash')).toBe('gemini-3.8-flash');
+    expect(normalizeModelId('  MODELS/gemini-3.5-flash-lite  ')).toBe('gemini-3.5-flash-lite');
+  });
+
+  it('immediately fails over with 0ms delay on HTTP 404, strips duplicate models/ prefix, and caches unusable model', async () => {
     const calls: string[] = [];
     const delays: number[] = [];
 
     const mockFetch: typeof fetch = (async (url) => {
       const u = String(url);
       calls.push(u);
-      if (u.includes('gemini-3.0-flash')) {
-        return jsonResponse({ error: { message: 'models/gemini-3.0-flash is not found' } }, 404);
+      if (u.includes('gemini-2.5-flash')) {
+        return jsonResponse({ error: { message: 'models/gemini-2.5-flash is no longer available' } }, 404);
       }
       return geminiSuccessResponse({ summary: 'Estável', recommendations: [] });
     }) as typeof fetch;
@@ -306,8 +328,8 @@ describe('Model 404 failover (e.g. gemini-3.0-flash -> stable gemini-2.5-flash)'
     const first = await callGeminiJsonWithFallback({
       apiKey: 'test-key',
       prompt: 'Teste',
-      primaryModel: 'gemini-3.0-flash',
-      fallbackModel: 'gemini-2.5-flash',
+      primaryModel: 'models/gemini-2.5-flash',
+      fallbackModel: 'models/gemini-3.5-flash-lite',
       fetchImpl: mockFetch,
       sleepImpl: async (ms) => {
         delays.push(ms);
@@ -316,21 +338,21 @@ describe('Model 404 failover (e.g. gemini-3.0-flash -> stable gemini-2.5-flash)'
 
     expect(first.ok).toBe(true);
     if (first.ok) {
-      expect(first.model).toBe('gemini-2.5-flash');
+      expect(first.model).toBe('gemini-3.5-flash-lite');
       expect(first.usedFallback).toBe(true);
       expect(first.attempts).toBe(2);
     }
     expect(delays).toEqual([]);
-    expect(calls[0]).toContain('gemini-3.0-flash');
-    expect(calls[1]).toContain('gemini-2.5-flash');
+    expect(calls[0]).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
+    expect(calls[1]).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
 
     // Second call skips cached 404 model completely
     calls.length = 0;
     const second = await callGeminiJsonWithFallback({
       apiKey: 'test-key',
       prompt: 'Teste 2',
-      primaryModel: 'gemini-3.0-flash',
-      fallbackModel: 'gemini-2.5-flash',
+      primaryModel: 'gemini-2.5-flash',
+      fallbackModel: 'gemini-3.5-flash-lite',
       fetchImpl: mockFetch,
       sleepImpl: async (ms) => {
         delays.push(ms);
@@ -338,7 +360,147 @@ describe('Model 404 failover (e.g. gemini-3.0-flash -> stable gemini-2.5-flash)'
     });
     expect(second.ok).toBe(true);
     expect(calls.length).toBe(1);
-    expect(calls[0]).toContain('gemini-2.5-flash');
+    expect(calls[0]).toContain('gemini-3.5-flash-lite');
+  });
+
+  it('distinguishes HTTP 404 from transient unavailability when all models fail with 404 and logs safely without secrets', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const secretKey = 'AIzaSySUPERSECRETKEY1234567890';
+    const privatePrompt = 'Placa ABC1D23 e segredo pessoal do proprietário';
+
+    const mockFetch: typeof fetch = (async () =>
+      jsonResponse(
+        {
+          error: {
+            message: `Model not found for key ${secretKey} cookie cg_session=v1.999.abc.sig scrypt:aaaa:bbbb`,
+          },
+        },
+        404,
+      )) as typeof fetch;
+
+    const result = await callGeminiJsonWithFallback({
+      apiKey: secretKey,
+      prompt: privatePrompt,
+      primaryModel: DEFAULT_PRIMARY_MODEL,
+      fallbackModel: DEFAULT_FALLBACK_MODEL,
+      fetchImpl: mockFetch,
+      sleepImpl: async () => {},
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.status).toBe(503);
+      expect(result.upstreamStatus).toBe(404);
+      expect(result.retryable).toBe(false);
+      expect(result.reason).toContain('HTTP 404');
+      expect(result.reason).toContain('não está disponível ou não foi encontrado');
+      expect(result.reason).not.toContain('indisponibilidade temporária');
+    }
+
+    expect(errSpy).toHaveBeenCalled();
+    const loggedText = errSpy.mock.calls.map((args) => args.join(' ')).join('\n');
+    expect(loggedText).toContain('gemini-3.8-flash');
+    expect(loggedText).toContain('gemini-3.5-flash-lite');
+    expect(loggedText).toContain('404');
+    // Zero secrets or private user prompts ever logged
+    expect(loggedText).not.toContain(secretKey);
+    expect(loggedText).not.toContain('ABC1D23');
+    expect(loggedText).not.toContain(privatePrompt);
+    expect(loggedText).not.toContain('v1.999.abc.sig');
+    expect(loggedText).not.toContain('scrypt:aaaa:bbbb');
+  });
+
+  it('omits temperature, uses camelCase googleSearch only when enabled, filters thought parts, and preserves multimodal attachments', async () => {
+    // 1. Thought filtering in extractGeminiText
+    expect(
+      extractGeminiText({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { text: 'Raciocínio interno secreto...', thought: true },
+                { text: 'Resposta final ao dono.' },
+                { text: 'Complemento técnico.', thought: false },
+              ],
+            },
+          },
+        ],
+      }),
+    ).toBe('Resposta final ao dono.\nComplemento técnico.');
+
+    expect(
+      extractGeminiText({
+        candidates: [{ content: { parts: [{ text: 'Apenas pensamento', thought: true }] } }],
+      }),
+    ).toBe('');
+
+    // 2. JSON call WITH Google Search -> tools: [{ googleSearch: {} }], no temperature, LOW thinking on 3.8-flash
+    const capturedBodies: Record<string, unknown>[] = [];
+    const mockFetch: typeof fetch = (async (_url, init) => {
+      capturedBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+      return jsonResponse({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { text: 'Pensando na tabela...', thought: true },
+                { text: JSON.stringify({ ok: true }) },
+              ],
+            },
+          },
+        ],
+      });
+    }) as typeof fetch;
+
+    const searchRes = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Pesquisar fusíveis',
+      systemInstruction: 'Responda em pt-BR.',
+      temperature: 0.2,
+      enableGoogleSearch: true,
+      fetchImpl: mockFetch,
+    });
+    expect(searchRes.ok).toBe(true);
+    if (searchRes.ok) expect(searchRes.text).toBe('{"ok":true}');
+    expect(capturedBodies[0].tools).toEqual([{ googleSearch: {} }]);
+    expect(capturedBodies[0].generationConfig).toEqual({
+      thinkingConfig: { thinkingLevel: 'LOW' },
+    });
+    expect(capturedBodies[0].generationConfig).not.toHaveProperty('temperature');
+
+    // 3. JSON call WITHOUT Google Search -> no tools property, responseMimeType preserved, no temperature
+    await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Análise simples',
+      systemInstruction: 'Responda em pt-BR.',
+      temperature: 0.25,
+      fetchImpl: mockFetch,
+    });
+    expect(capturedBodies[1]).not.toHaveProperty('tools');
+    expect(capturedBodies[1].generationConfig).toEqual({
+      responseMimeType: 'application/json',
+      thinkingConfig: { thinkingLevel: 'LOW' },
+    });
+
+    // 4. Multimodal text call (image + audio + systemInstruction) -> no temperature, no tools, attachments preserved
+    await callGeminiTextWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Analise foto e áudio',
+      contextText: 'Classic 2013',
+      systemInstruction: 'Consultor pt-BR',
+      temperature: 0.3,
+      images: [{ mimeType: 'image/jpeg', base64: 'aGVsbG8=' }],
+      audio: { mimeType: 'audio/mp4', base64: 'aGVsbG8=' },
+      fetchImpl: mockFetch,
+    });
+    expect(capturedBodies[2]).not.toHaveProperty('tools');
+    expect(capturedBodies[2].generationConfig).toEqual({
+      thinkingConfig: { thinkingLevel: 'LOW' },
+    });
+    expect(capturedBodies[2].systemInstruction).toEqual({ parts: [{ text: 'Consultor pt-BR' }] });
+    const serialized = JSON.stringify(capturedBodies[2].contents);
+    expect(serialized).toContain('image/jpeg');
+    expect(serialized).toContain('audio/mp4');
   });
 });
 

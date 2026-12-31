@@ -7,10 +7,30 @@
 
 declare const process: { env: Record<string, string | undefined> };
 
-export const DEFAULT_PRIMARY_MODEL = 'gemini-2.5-flash';
-export const DEFAULT_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
-/** Ordered list of confirmed stable Gemini Flash models used when a configured model returns HTTP 404. */
-export const STABLE_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
+export const DEFAULT_PRIMARY_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+/** Ordered list of confirmed active Gemini Flash models used when a configured model returns HTTP 404. */
+export const STABLE_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const;
+
+export function normalizeModelId(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^models\//i, '')
+    .trim();
+}
+
+export function getThinkingConfigForModel(
+  model: string,
+): { thinkingLevel: 'LOW' | 'MINIMAL' } | undefined {
+  const normalized = normalizeModelId(model).toLowerCase();
+  if (normalized === 'gemini-3.8-flash') {
+    return { thinkingLevel: 'LOW' };
+  }
+  if (normalized === 'gemini-3.5-flash-lite') {
+    return { thinkingLevel: 'MINIMAL' };
+  }
+  return undefined;
+}
 
 const UNUSABLE_MODEL_TTL_MS = 15 * 60_000; // 15 minutes
 const unusableModelCache = new Map<string, number>();
@@ -89,8 +109,34 @@ function defaultSleep(ms: number): Promise<void> {
 }
 
 export function sanitizeSecretError(msg: string, secret: string): string {
-  const safe = secret ? msg.split(secret).join('[REDACTED]') : msg;
+  let safe = secret ? String(msg || '').split(secret).join('[REDACTED]') : String(msg || '');
+  safe = safe
+    .replace(/AIza[0-9A-Za-z\-_]{10,}/g, '[REDACTED]')
+    .replace(/sk-[0-9A-Za-z\-_]{10,}/g, '[REDACTED]')
+    .replace(/cg_session=[^;\s]+/gi, 'cg_session=[REDACTED]')
+    .replace(/scrypt:[0-9a-f:]+/gi, 'scrypt:[REDACTED]');
   return safe.replace(/\s+/g, ' ').trim().slice(0, 180);
+}
+
+function logGeminiUpstreamFailure(info: {
+  model: string;
+  status: number | string;
+  attempt: number;
+  detail: string;
+}): void {
+  try {
+    console.error(
+      '[ClassicGarage:Gemini]',
+      JSON.stringify({
+        model: info.model,
+        status: info.status,
+        attempt: info.attempt,
+        detail: info.detail || 'sem detalhe upstream',
+      }),
+    );
+  } catch {
+    /* never break request flow on logging errors */
+  }
 }
 
 /** Never retry 400/401/403 client/auth errors; only retry 429, 503, and transient 5xx/network failures. */
@@ -103,13 +149,14 @@ function shouldTryFallbackModel(status?: number): boolean {
   return status === undefined || isRetryableHttpStatus(status) || status === 404;
 }
 
-function extractGeminiText(payload: unknown): string {
+export function extractGeminiText(payload: unknown): string {
   const data = payload as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
+    candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
   };
   return (
     data?.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text || '')
+      ?.filter((p) => p && p.thought !== true)
+      .map((p) => p.text || '')
       .join('\n')
       .trim() || ''
   );
@@ -197,10 +244,10 @@ async function runSingleGeminiAttempt(params: {
 
 /**
  * Calls Google Gemini JSON generation with:
- * 1. Primary model (up to 2 attempts on 503/429/transient network errors with short backoff).
- * 2. Automatic fallback to a lighter secondary model (`GEMINI_FALLBACK_MODEL`, default `gemini-2.5-flash-lite`)
+ * 1. Primary model (`GEMINI_MODEL`, default `gemini-3.8-flash`) — up to 2 attempts on 503/429/transient errors.
+ * 2. Automatic fallback to a lighter secondary model (`GEMINI_FALLBACK_MODEL`, default `gemini-3.5-flash-lite`)
  *    preserving the exact same systemInstruction, prompt, and JSON responseMimeType.
- * 3. Clean pt-BR error messaging instructing the user to use "Modo Manual" if all attempts fail.
+ * 3. Clean pt-BR error messaging differentiating HTTP 404 from transient unavailability.
  */
 async function executeGeminiWithFallback(
   req: GeminiJsonRequest,
@@ -208,9 +255,11 @@ async function executeGeminiWithFallback(
 ): Promise<GeminiFallbackResult> {
   const fetchImpl = req.fetchImpl ?? fetch;
   const sleep = req.sleepImpl ?? defaultSleep;
-  const primaryModel = req.primaryModel?.trim() || process.env.GEMINI_MODEL?.trim() || DEFAULT_PRIMARY_MODEL;
+  const primaryModel =
+    normalizeModelId(req.primaryModel || process.env.GEMINI_MODEL || '') || DEFAULT_PRIMARY_MODEL;
   const fallbackModel =
-    req.fallbackModel?.trim() || process.env.GEMINI_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL;
+    normalizeModelId(req.fallbackModel || process.env.GEMINI_FALLBACK_MODEL || '') ||
+    DEFAULT_FALLBACK_MODEL;
   const [firstDelayMs, secondDelayMs] = req.retryDelaysMs ?? [600, 1200];
   const totalBudgetMs = Math.min(req.totalBudgetMs ?? 9_200, 9_500);
   const perAttemptCapMs = req.perAttemptTimeoutMs ?? 4_200;
@@ -218,19 +267,41 @@ async function executeGeminiWithFallback(
   if (req.systemInstruction?.trim() && !requestBody.systemInstruction) {
     requestBody.systemInstruction = { parts: [{ text: req.systemInstruction.trim() }] };
   }
-  const bodyString = JSON.stringify(requestBody);
+
+  const baseGenerationConfig: Record<string, unknown> =
+    requestBody.generationConfig &&
+    typeof requestBody.generationConfig === 'object' &&
+    !Array.isArray(requestBody.generationConfig)
+      ? { ...(requestBody.generationConfig as Record<string, unknown>) }
+      : {};
+  delete baseGenerationConfig.temperature;
+
+  const buildBodyForModel = (model: string): string => {
+    const thinkingConfig = getThinkingConfigForModel(model);
+    const generationConfig: Record<string, unknown> = {
+      ...baseGenerationConfig,
+      ...(thinkingConfig ? { thinkingConfig } : {}),
+    };
+    const payload: Record<string, unknown> = { ...requestBody };
+    if (Object.keys(generationConfig).length > 0) {
+      payload.generationConfig = generationConfig;
+    } else {
+      delete payload.generationConfig;
+    }
+    return JSON.stringify(payload);
+  };
 
   const startedAt = Date.now();
   const remainingMs = () => totalBudgetMs - (Date.now() - startedAt);
   const makeEndpoint = (model: string) =>
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(normalizeModelId(model))}:generateContent`;
 
-  // Build deduplicated ordered candidate chain: primary -> configured fallback -> stable fallbacks
+  // Build deduplicated ordered candidate chain: primary -> configured fallback -> active fallbacks
   const candidateFallbacks = Array.from(
     new Set(
-      [fallbackModel, ...STABLE_FALLBACK_MODELS].filter(
-        (m) => m && m !== primaryModel && !isModelMarkedUnusable(m, startedAt),
-      ),
+      [fallbackModel, ...STABLE_FALLBACK_MODELS]
+        .map((m) => normalizeModelId(m))
+        .filter((m) => m && m !== primaryModel && !isModelMarkedUnusable(m, startedAt)),
     ),
   );
 
@@ -240,7 +311,7 @@ async function executeGeminiWithFallback(
   let primaryReturned404 = isModelMarkedUnusable(primaryModel, startedAt);
 
   // Phase 1: Primary model — up to 2 attempts on transient 503/429/network errors.
-  // If primary is already cached as 404 (e.g. invalid/retired `gemini-3.0-flash`), skip straight to stable fallback.
+  // If primary is already cached as 404 (e.g. retired model ID), skip straight to active fallback.
   if (!primaryReturned404) {
     for (let i = 0; i < 2; i++) {
       const rem = remainingMs();
@@ -259,7 +330,7 @@ async function executeGeminiWithFallback(
       const res = await runSingleGeminiAttempt({
         endpoint: makeEndpoint(primaryModel),
         apiKey: req.apiKey,
-        bodyString,
+        bodyString: buildBodyForModel(primaryModel),
         timeoutMs: attemptTimeout,
         fetchImpl,
       });
@@ -275,6 +346,13 @@ async function executeGeminiWithFallback(
           groundingLinks: res.groundingLinks,
         };
       }
+
+      logGeminiUpstreamFailure({
+        model: primaryModel,
+        status: res.upstreamStatus ?? (res.isAbort ? 'timeout' : 'network_error'),
+        attempt: attempts,
+        detail: res.detail || '',
+      });
 
       if (res.upstreamStatus === 404) {
         // Cache the 404 model temporarily and fail over immediately with zero retry delay
@@ -333,7 +411,7 @@ async function executeGeminiWithFallback(
       const fallbackRes = await runSingleGeminiAttempt({
         endpoint: makeEndpoint(candidateModel),
         apiKey: req.apiKey,
-        bodyString,
+        bodyString: buildBodyForModel(candidateModel),
         timeoutMs: fallbackTimeout,
         fetchImpl,
       });
@@ -349,6 +427,13 @@ async function executeGeminiWithFallback(
           groundingLinks: fallbackRes.groundingLinks,
         };
       }
+
+      logGeminiUpstreamFailure({
+        model: candidateModel,
+        status: fallbackRes.upstreamStatus ?? (fallbackRes.isAbort ? 'timeout' : 'network_error'),
+        attempt: attempts,
+        detail: fallbackRes.detail || '',
+      });
 
       if (fallbackRes.upstreamStatus === 404) {
         markModelUnusable(candidateModel);
@@ -379,6 +464,20 @@ async function executeGeminiWithFallback(
         break;
       }
     }
+  }
+
+  // Differentiate model-not-found (HTTP 404) from transient 503/429/network failures
+  if (lastAttempt.upstreamStatus === 404) {
+    return {
+      ok: false,
+      status: 503,
+      upstreamStatus: 404,
+      retryable: false,
+      model: lastModel,
+      attempts,
+      reason:
+        'O modelo de IA configurado não está disponível ou não foi encontrado na API Gemini (HTTP 404), mesmo após tentar o modelo alternativo. Revise os modelos configurados no servidor ou utilize o "Modo Manual" para continuar sem perder seus dados.',
+    };
   }
 
   // All attempts exhausted on transient 503/429/network/timeout -> clean HTTP 503 with pt-BR guidance
@@ -422,10 +521,9 @@ export async function callGeminiJsonWithFallback(
   const requestBody: Record<string, unknown> = {
     contents: [{ role: 'user', parts }],
     generationConfig: {
-      temperature: req.temperature ?? 0.25,
       ...(req.enableGoogleSearch ? {} : { responseMimeType: 'application/json' }),
     },
-    ...(req.enableGoogleSearch ? { tools: [{ google_search: {} }] } : {}),
+    ...(req.enableGoogleSearch ? { tools: [{ googleSearch: {} }] } : {}),
   };
   return executeGeminiWithFallback(req, requestBody);
 }
@@ -469,9 +567,7 @@ export async function callGeminiTextWithFallback(
 
   const requestBody: Record<string, unknown> = {
     contents,
-    generationConfig: {
-      temperature: req.temperature ?? 0.3,
-    },
+    generationConfig: {},
   };
   return executeGeminiWithFallback(req, requestBody);
 }

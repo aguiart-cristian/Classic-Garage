@@ -114,7 +114,7 @@ describe('Phase 1 — /api/electrical-lookup', () => {
   it('forces status=pendente_conferencia on all AI items and preserves grounded https references', async () => {
     const mockFetch = vi.fn(async (_url, init) => {
       const parsed = JSON.parse(String(init?.body || '{}'));
-      expect(parsed.tools).toEqual([{ google_search: {} }]);
+      expect(parsed.tools).toEqual([{ googleSearch: {} }]);
       return new Response(
         JSON.stringify({
           candidates: [

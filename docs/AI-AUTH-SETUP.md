@@ -44,8 +44,8 @@ No painel da Vercel, abra o projeto **Classic Garage** → **Settings** → **En
 | Variável | Obrigatória | Valor | Escopo |
 | --- | --- | --- | --- |
 | `GEMINI_API_KEY` | Sim (para IA) | Sua chave do Google AI Studio | Production (e Preview se desejar testar) |
-| `GEMINI_MODEL` | Não | `gemini-2.5-flash` (padrão) | Production / Preview |
-| `GEMINI_FALLBACK_MODEL` | Não | `gemini-2.5-flash-lite` (padrão) | Production / Preview |
+| `GEMINI_MODEL` | Não | `gemini-3.8-flash` (padrão) | Production / Preview |
+| `GEMINI_FALLBACK_MODEL` | Não | `gemini-3.5-flash-lite` (padrão) | Production / Preview |
 | `APP_ACCESS_PASSWORD_HASH` | Sim | Valor `scrypt:...` gerado pelo script | Production / Preview |
 | `SESSION_SECRET` | Sim | Valor hexadecimal (≥ 32 bytes) gerado pelo script | Production / Preview |
 
@@ -99,6 +99,6 @@ Para testar localmente as funções `/api/*`:
 ## 8. Chave centralizada `GEMINI_API_KEY` e limitação do rate limit
 
 - Todos os dispositivos autorizados compartilham a única `GEMINI_API_KEY` cadastrada no servidor. Nenhum usuário precisa criar conta no Google AI Studio ou informar chave própria.
-- Para trocar a chave do Gemini no futuro, basta atualizar `GEMINI_API_KEY` na Vercel e fazer redeploy.
+- Para trocar a chave do Gemini ou atualizar os modelos no futuro (por exemplo, quando o Google lançar ou descontinuar versões), basta atualizar `GEMINI_API_KEY`, `GEMINI_MODEL` (padrão `gemini-3.8-flash`) ou `GEMINI_FALLBACK_MODEL` (padrão `gemini-3.5-flash-lite`) em **Settings → Environment Variables** na Vercel e fazer um **Redeploy** — sem precisar alterar o código. Prefixos `models/` são normalizados automaticamente pelo servidor.
 - **Isolamento do rate limit de login:** a rota pública `/api/auth/login` usa um escopo de teto global separado das 5 rotas autenticadas de IA. Assim, tentativas de login sem senha não esgotam o teto de requisições das suas chamadas já autenticadas na mesma instância.
 - **Limitação do rate limit em memória:** o projeto mantém o controle de taxa em memória (`api/_utils/requestGuard.ts` e o limitador do login) sem adicionar Redis, Upstash ou banco externo. Na infraestrutura serverless da Vercel, esses contadores valem **por instância** (não são globais entre múltiplas instâncias simultâneas ou *cold starts*). A proteção principal contra uso não autorizado e força bruta é a combinação de **autenticação obrigatória por cookie `HttpOnly` assinado**, `scrypt` e uma **senha forte com alta entropia** (12+ caracteres; idealmente frase-senha longa ou 16+ caracteres).
