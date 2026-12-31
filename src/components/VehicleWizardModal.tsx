@@ -10,6 +10,7 @@ import {
   vehicleToProfile,
 } from '../lib/catalog-filter';
 import { lookupCarSpec } from '../services/carLookup';
+import { triggerBackgroundElectricalLookup } from '../services/electricalLookup';
 import { navigate, useCollection } from '../state/hooks';
 import type {
   TimingSystemType,
@@ -438,6 +439,8 @@ function useVehicleWizard({
         onClose?.();
       } else {
         const created = await createVehicleFromProfile(payload);
+        // Non-blocking background electrical lookup (only fires if online & already authenticated)
+        triggerBackgroundElectricalLookup(created, payload.equipment);
         onSaved?.({
           vehicle: created,
           mode: 'create',

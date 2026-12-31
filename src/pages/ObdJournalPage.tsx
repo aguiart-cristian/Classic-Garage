@@ -200,20 +200,18 @@ export function ObdJournalPage() {
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const { startAudioCapture } = await import('../lib/audio-recorder');
+      const captured = await startAudioCapture(supportedAudioMime);
+      const { stream, recorder } = captured;
       streamRef.current = stream;
-      chunksRef.current = [];
-      const recorder = new MediaRecorder(stream, { mimeType: supportedAudioMime });
+      chunksRef.current = captured.chunks;
       mediaRecorderRef.current = recorder;
 
       const startedAt = Date.now();
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
-      };
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
-        const mime = recorder.mimeType || supportedAudioMime;
+        const mime = captured.mimeType;
         const blob = new Blob(chunksRef.current, { type: mime });
         const secs = Math.max(1, Math.min(MAX_AUDIO_RECORD_SECONDS, Math.round((Date.now() - startedAt) / 1000)));
         if (blob.size > 0) {

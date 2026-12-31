@@ -870,6 +870,7 @@ export interface AppSettings {
   categoryBudgets: Partial<Record<ExpenseCategory, Cents>>;
   reminderLeadDays: number;
   reminderLeadKm: number;
+  tireAlignmentIntervalKm?: number;
   ai: AISettings;
   lastBackupAt: ISODateTime | '';
   onboarded: boolean;
@@ -1096,4 +1097,112 @@ export interface FuelLog extends BaseRecord {
   station: string;
   notes: string;
   expenseId: ID | '';
+}
+
+/* ------------------------------------------------------------------ */
+/* Fase 1 — Elétrica: Fusíveis, Relés e Esquemas Online/Offline        */
+/* ------------------------------------------------------------------ */
+
+export type ElectricalBox = 'cofre' | 'cabine';
+export type ElectricalItemKind = 'fusivel' | 'rele';
+export type ElectricalItemStatus = 'pendente_conferencia' | 'confirmado';
+
+export interface ElectricalFuseItem extends BaseRecord {
+  box: ElectricalBox;
+  position: string;
+  amperage: string;
+  circuit: string;
+  kind: ElectricalItemKind;
+  status: ElectricalItemStatus;
+  source: 'ia' | 'manual';
+  notes: string;
+}
+
+export interface ElectricalReference {
+  title: string;
+  url: string;
+  source: string;
+  snippet: string;
+}
+
+export interface ElectricalMetaRecord extends BaseRecord {
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  lastLookupAt: ISODateTime | '';
+  vehicleSignature: string;
+  coverPhotoCofreId: ID | null;
+  coverPhotoCabineId: ID | null;
+  references: ElectricalReference[];
+  safetyNote: string;
+  lastError?: string;
+}
+
+export interface ElectricalSchematicRecord extends BaseRecord {
+  title: string;
+  circuitTag: string;
+  mediaId: ID;
+  mimeType: string;
+  fileName: string;
+  size: number;
+  notes: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Fase 2 — Scanner Visual de Cofre e Garagem                          */
+/* ------------------------------------------------------------------ */
+
+export type VisualScanUrgency = 'baixo' | 'atenção' | 'crítico';
+export type VisualScanConfidence = 'alta' | 'media' | 'baixa';
+
+export interface VisualScanRecord extends BaseRecord {
+  mediaId: ID;
+  userNote: string;
+  identifiedComponent: string;
+  confidence: VisualScanConfidence;
+  visualObservations: string;
+  probableCauses: string[];
+  urgency: VisualScanUrgency;
+  safetyAlert: string;
+  relatedElectricalCircuit: string;
+  recommendedAction: string;
+  createdInspectionItemId?: ID | '';
+  createdActionItemId?: ID | '';
+}
+
+/* ------------------------------------------------------------------ */
+/* Fase 3 — Controle de Pneus, Rodízio e Alinhamento                   */
+/* ------------------------------------------------------------------ */
+
+export type TirePosition = 'DE' | 'DD' | 'TE' | 'TD' | 'ESTEPE';
+export type TireTreadCondition = 'novo' | 'bom' | 'meia-vida' | 'trocar';
+export type TireRotationPattern = 'frente_tras' | 'cruzado_x' | 'manual';
+export type TireEventKind =
+  | 'rodizio'
+  | 'alinhamento'
+  | 'balanceamento'
+  | 'alinhamento_balanceamento';
+
+export interface TireRecord extends BaseRecord {
+  position: TirePosition;
+  brand: string;
+  model: string;
+  size: string;
+  /** 4-digit DOT code SSAA (week + 2-digit year). */
+  dotCode: string;
+  installedAt: ISODate | '';
+  installedKm: number | null;
+  /** Accumulated km carried from previous positions (rolled forward on rotation). */
+  kmAccumulated: number;
+  treadCondition: TireTreadCondition;
+  treadDepthMm: number | null;
+  notes: string;
+}
+
+export interface TireEventRecord extends BaseRecord {
+  kind: TireEventKind;
+  date: ISODate;
+  mileageKm: number | null;
+  pattern?: TireRotationPattern;
+  summary: string;
+  workshop: string;
+  notes: string;
 }

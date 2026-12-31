@@ -120,6 +120,24 @@ export const NAV_ITEMS: NavItem[] = [
     description: 'Diário de códigos de falha, sintomas e gravação curta de ruídos.',
   },
   {
+    id: 'eletrica',
+    path: '/eletrica',
+    label: 'Elétrica e Fusíveis',
+    shortLabel: 'Elétrica',
+    icon: 'plug',
+    section: 'sistema',
+    description: 'Fusíveis, relés do cofre e cabine, referências reais e esquemas offline.',
+  },
+  {
+    id: 'scanner',
+    path: '/scanner',
+    label: 'Scanner Visual',
+    shortLabel: 'Scanner',
+    icon: 'camera',
+    section: 'sistema',
+    description: 'Diagnóstico visual por foto do cofre, pneus, manchas ou conectores.',
+  },
+  {
     id: 'assistente',
     path: '/assistente',
     label: 'Assistente IA',
@@ -163,7 +181,14 @@ export interface SidebarNavLink {
 
 export type SidebarNavEntry = SidebarNavLink | SidebarNavGroup;
 
-const GROUPED_WORKFLOW_IDS = new Set(['relatorios', 'analises', 'plano-de-acao', 'obd']);
+const GROUPED_WORKFLOW_IDS = new Set([
+  'relatorios',
+  'analises',
+  'plano-de-acao',
+  'obd',
+  'eletrica',
+  'scanner',
+]);
 
 /**
  * Grouped sidebar navigation tree (11 top-level items instead of 13) so all primary

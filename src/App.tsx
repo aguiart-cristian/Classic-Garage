@@ -1,3 +1,4 @@
+import { Suspense, lazy } from 'preact/compat';
 import { useEffect, useMemo } from 'preact/hooks';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -12,19 +13,62 @@ import { ensureInitialData, getSettings, listVehicles } from './db/repo';
 import { computeDashboardMetrics } from './lib/dashboard';
 import { formatBRL, formatNumber } from './lib/utils';
 import { DashboardPage } from './pages/DashboardPage';
-import { ActionPlanPage } from './pages/ActionPlanPage';
-import { AnalysisCenterPage } from './pages/AnalysisCenterPage';
-import { AssistantPage } from './pages/AssistantPage';
-import { FinancePage } from './pages/FinancePage';
-import { GalleryPage } from './pages/GalleryPage';
-import { InspectionPage } from './pages/InspectionPage';
-import { MaintenancePage } from './pages/MaintenancePage';
-import { ObdJournalPage } from './pages/ObdJournalPage';
-import { ProductsPage } from './pages/ProductsPage';
-import { ProjectPage } from './pages/ProjectPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { VehiclePage } from './pages/VehiclePage';
+
+const ElectricalPage = lazy(() =>
+  import('./pages/ElectricalPage').then((m) => ({ default: m.ElectricalPage })),
+);
+const VisualScannerPage = lazy(() =>
+  import('./pages/VisualScannerPage').then((m) => ({ default: m.VisualScannerPage })),
+);
+const ActionPlanPage = lazy(() =>
+  import('./pages/ActionPlanPage').then((m) => ({ default: m.ActionPlanPage })),
+);
+const AnalysisCenterPage = lazy(() =>
+  import('./pages/AnalysisCenterPage').then((m) => ({ default: m.AnalysisCenterPage })),
+);
+const AssistantPage = lazy(() =>
+  import('./pages/AssistantPage').then((m) => ({ default: m.AssistantPage })),
+);
+const FinancePage = lazy(() =>
+  import('./pages/FinancePage').then((m) => ({ default: m.FinancePage })),
+);
+const GalleryPage = lazy(() =>
+  import('./pages/GalleryPage').then((m) => ({ default: m.GalleryPage })),
+);
+const InspectionPage = lazy(() =>
+  import('./pages/InspectionPage').then((m) => ({ default: m.InspectionPage })),
+);
+const MaintenancePage = lazy(() =>
+  import('./pages/MaintenancePage').then((m) => ({ default: m.MaintenancePage })),
+);
+const ObdJournalPage = lazy(() =>
+  import('./pages/ObdJournalPage').then((m) => ({ default: m.ObdJournalPage })),
+);
+const ProductsPage = lazy(() =>
+  import('./pages/ProductsPage').then((m) => ({ default: m.ProductsPage })),
+);
+const ProjectPage = lazy(() =>
+  import('./pages/ProjectPage').then((m) => ({ default: m.ProjectPage })),
+);
+const ReportsPage = lazy(() =>
+  import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
+const VehiclePage = lazy(() =>
+  import('./pages/VehiclePage').then((m) => ({ default: m.VehiclePage })),
+);
+
+function PageSkeleton() {
+  return (
+    <div class="page-skeleton-shell" role="status" aria-label="Carregando seção">
+      <div class="photo-skeleton" style={{ height: '56px', borderRadius: '10px' }} />
+      <div class="photo-skeleton" style={{ height: '140px', borderRadius: '12px' }} />
+      <div class="photo-skeleton" style={{ height: '220px', borderRadius: '12px' }} />
+    </div>
+  );
+}
 import { AppContext, navigate, useApp, useCollection, useLive, useOnline, useRoute } from './state/hooks';
 import type {
   AIAnalysis,
@@ -255,6 +299,10 @@ function Workspace() {
     content = <ActionPlanPage />;
   } else if (activeNav.id === 'obd') {
     content = <ObdJournalPage />;
+  } else if (activeNav.id === 'eletrica') {
+    content = <ElectricalPage query={route.query} />;
+  } else if (activeNav.id === 'scanner') {
+    content = <VisualScannerPage query={route.query} />;
   } else if (activeNav.id === 'assistente') {
     content = <AssistantPage />;
   } else if (activeNav.id === 'configuracoes') {
@@ -271,7 +319,9 @@ function Workspace() {
       overdueRemindersCount={overdueCount}
     >
       <PWAUpdateBanner />
-      <ErrorBoundary>{content}</ErrorBoundary>
+      <ErrorBoundary>
+        <Suspense fallback={<PageSkeleton />}>{content}</Suspense>
+      </ErrorBoundary>
     </AppShell>
   );
 }
@@ -302,7 +352,9 @@ function EmptyGarageView() {
           </Alert>
         </div>
         <ErrorBoundary>
-          <SettingsPage />
+          <Suspense fallback={<PageSkeleton />}>
+            <SettingsPage />
+          </Suspense>
         </ErrorBoundary>
       </AppShell>
     );

@@ -1,13 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { saveSettings } from '../db/repo';
 import { formatBytes, formatDateTime, pct, saveBlob } from '../lib/utils';
-import {
-  exportBackup,
-  inspectBackupZip,
-  restoreFromPreview,
-  type BackupPreview,
-  type RestoreResult,
-} from '../services/backup';
+import type { BackupPreview, RestoreResult } from '../services/backup';
 import {
   requestPersistence,
   storageEstimate,
@@ -211,6 +205,7 @@ export function SettingsPage() {
     setExportStage('Preparando backup…');
     setExportPct(5);
     try {
+      const { exportBackup } = await import('../services/backup');
       const res = await exportBackup((stage, p) => {
         setExportStage(stage);
         if (p !== undefined) setExportPct(p);
@@ -247,6 +242,7 @@ export function SettingsPage() {
     setRestoreResult(null);
     setPreview(null);
     try {
+      const { inspectBackupZip } = await import('../services/backup');
       const inspected = await inspectBackupZip(file, file.name);
       setPreview(inspected);
     } catch (err) {
@@ -262,6 +258,7 @@ export function SettingsPage() {
     setRestoring(true);
     setRestoreError(null);
     try {
+      const { restoreFromPreview } = await import('../services/backup');
       const result = await restoreFromPreview(preview);
       setRestoreConfirmOpen(false);
       setPreview(null);

@@ -45,6 +45,7 @@ import type {
   VehicleEquipmentRecord,
 } from '../types';
 import { Icon } from '../components/Icon';
+import { VirtualList } from '../components/VirtualList';
 import { MediaAttachments } from '../components/MediaAttachments';
 import { VehiclePhoto } from '../components/VehiclePhoto';
 import { VehicleWizardModal, type VehicleWizardResult } from '../components/VehicleWizardModal';
@@ -687,14 +688,19 @@ function InspectionOverview({
               text="Tente ajustar o termo de busca ou limpar os filtros de situação e prioridade."
             />
           ) : (
-            <div class="item-list">
-              {filteredItems.map((item) => {
+            <VirtualList
+              items={filteredItems}
+              getItemKey={(item) => item.id}
+              class="item-list"
+              ariaLabel="Itens de inspeção"
+              estimateSize={72}
+              renderItem={(item) => {
                 const mCount = mediaCountByItem.get(item.id) ?? 0;
                 const cat = catMap.get(item.categoryId);
                 const cls = classifyInspectionItem(item, cat?.key);
                 const diagText = formatItemDiagnosisSummary(item, cat?.key);
                 return (
-                  <a class="item-row item-row-link" href={`#/inspecao/item/${item.id}`} key={item.id}>
+                  <a data-search-id={item.id} class="item-row item-row-link" href={`#/inspecao/item/${item.id}`}>
                     <div class="item-row-main">
                       <div class="item-row-title">
                         {item.name}
@@ -713,8 +719,8 @@ function InspectionOverview({
                     </div>
                   </a>
                 );
-              })}
-            </div>
+              }}
+            />
           )}
         </Card>
       ) : (
@@ -1409,15 +1415,20 @@ function InspectionCategoryView({
             text={items.length === 0 ? 'Adicione o primeiro item personalizado desta categoria.' : 'Tente ajustar os filtros.'}
           />
         ) : (
-          <div class="insp-item-table">
-            {filtered.map((item) => {
+          <VirtualList
+            items={filtered}
+            getItemKey={(item) => item.id}
+            class="insp-item-table"
+            ariaLabel="Itens da categoria"
+            estimateSize={156}
+            renderItem={(item) => {
               const mCount = mediaCountByItem.get(item.id) ?? 0;
               const cls = classifyInspectionItem(item, category.key);
               const selected = cls.diagnostics;
               return (
                 <div
+                  data-search-id={item.id}
                   class={`insp-item-card-row ${cls.bucket === 'issue' ? 'is-issue' : cls.bucket === 'ok' ? 'is-ok' : ''}`}
-                  key={item.id}
                 >
                   <div class="insp-item-top">
                     <a class="insp-item-main" href={`#/inspecao/item/${item.id}`}>
@@ -1473,8 +1484,8 @@ function InspectionCategoryView({
                   )}
                 </div>
               );
-            })}
-          </div>
+            }}
+          />
         )}
       </Card>
 

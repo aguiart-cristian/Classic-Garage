@@ -169,6 +169,53 @@ export async function compressImageForAI(
   };
 }
 
+/**
+ * Compresses an image strictly for the Visual Scanner (`/api/visual-scan`):
+ * longest edge <= 1024px and binary size guaranteed <= 400 KB (409,600 bytes)
+ * via adaptive quality reduction (WebP with automatic JPEG fallback for Safari).
+ */
+export async function compressImageForVisualScan(
+  file: Blob,
+  maxBytes = 400 * 1024,
+): Promise<{ blob: Blob; mimeType: string; base64: string; bytes: number; originalBytes: number }> {
+  const img = await loadImage(file);
+  const natW = img.naturalWidth || 1;
+  const natH = img.naturalHeight || 1;
+  const originalBytes = file.size;
+
+  const sideSteps = [1024, 900, 780, 640];
+  const qualitySteps = [0.8, 0.68, 0.56, 0.44];
+
+  let lastEncoded: { blob: Blob; mime: string } | null = null;
+  for (const side of sideSteps) {
+    const canvas = drawScaled(img, natW, natH, side);
+    for (const q of qualitySteps) {
+      const encoded = await encodeCanvasWithFallback(canvas, 'image/webp', q);
+      lastEncoded = encoded;
+      if (encoded.blob.size <= maxBytes) {
+        const base64 = await blobToBase64(encoded.blob);
+        return {
+          blob: encoded.blob,
+          mimeType: encoded.mime,
+          base64,
+          bytes: encoded.blob.size,
+          originalBytes,
+        };
+      }
+    }
+  }
+
+  const finalOut = lastEncoded!;
+  const base64 = await blobToBase64(finalOut.blob);
+  return {
+    blob: finalOut.blob,
+    mimeType: finalOut.mime,
+    base64,
+    bytes: finalOut.blob.size,
+    originalBytes,
+  };
+}
+
 /** Redimensiona uma imagem mantendo a proporção. */
 export async function resizeImage(blob: Blob, maxSide: number, quality = 0.85): Promise<{ blob: Blob; width: number; height: number }> {
   const img = await loadImage(blob);

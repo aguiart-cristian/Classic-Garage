@@ -30,7 +30,7 @@ import {
   type TriageItemView,
 } from '../lib/workflow';
 import { formatBRL, formatDate, formatKm, formatNumber, saveBlob, todayISO } from '../lib/utils';
-import { generateReportPdf } from '../services/pdf';
+import { VirtualList } from '../components/VirtualList';
 import { navigate, useApp, useCollection } from '../state/hooks';
 import type {
   ActionItem,
@@ -298,6 +298,7 @@ export function ReportsPage() {
         media,
         mediaComparisons,
       });
+      const { generateReportPdf } = await import('../services/pdf');
       const { blob } = await generateReportPdf(doc);
       const name = `relatorio-vistoria-${todayISO()}.pdf`;
       saveBlob(blob, name);
@@ -637,9 +638,14 @@ export function ReportsPage() {
                         </div>
                       </div>
 
-                      <div class="triage-item-list">
-                        {visibleCritical.map((entry) => renderTriageItemRow(entry, true))}
-                      </div>
+                      <VirtualList
+                        items={visibleCritical}
+                        getItemKey={(entry) => entry.item.id}
+                        class="triage-item-list"
+                        ariaLabel="Itens críticos"
+                        estimateSize={86}
+                        renderItem={(entry) => renderTriageItemRow(entry, true)}
+                      />
                     </>
                   )}
                 </div>
@@ -671,9 +677,14 @@ export function ReportsPage() {
                       Nenhum item em atenção pendente {areaFilter ? 'nesta área' : 'no momento'}.
                     </p>
                   ) : (
-                    <div class="triage-item-list">
-                      {visibleAttention.map((entry) => renderTriageItemRow(entry, false))}
-                    </div>
+                    <VirtualList
+                      items={visibleAttention}
+                      getItemKey={(entry) => entry.item.id}
+                      class="triage-item-list"
+                      ariaLabel="Itens em atenção"
+                      estimateSize={86}
+                      renderItem={(entry) => renderTriageItemRow(entry, false)}
+                    />
                   )}
                 </div>
               )}

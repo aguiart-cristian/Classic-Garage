@@ -42,6 +42,8 @@ export interface GeminiJsonRequest {
   fallbackModel?: string;
   /** Optional inline images for multimodal JSON extraction (e.g., receipts / listings). */
   images?: { mimeType: string; base64: string }[];
+  /** Enable Google Search grounding for real manual/schematic links (omits responseMimeType). */
+  enableGoogleSearch?: boolean;
   /** Backoff delays in ms: [before retry 2 on primary, before fallback model]. Default: [600, 1200]. */
   retryDelaysMs?: [number, number];
   /** Total wall-clock budget in ms (must stay < 10_000ms for Vercel Serverless). Default: 9_200. */
@@ -68,6 +70,7 @@ export type GeminiFallbackResult =
       model: string;
       usedFallback: boolean;
       attempts: number;
+      groundingLinks?: { title: string; url: string }[];
     }
   | {
       ok: false;
@@ -112,9 +115,31 @@ function extractGeminiText(payload: unknown): string {
   );
 }
 
+function extractGroundingLinks(payload: unknown): { title: string; url: string }[] {
+  const data = payload as {
+    candidates?: {
+      groundingMetadata?: {
+        groundingChunks?: { web?: { uri?: string; title?: string } }[];
+      };
+    }[];
+  };
+  const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const seen = new Set<string>();
+  const links: { title: string; url: string }[] = [];
+  for (const ch of chunks) {
+    const uri = typeof ch?.web?.uri === 'string' ? ch.web.uri.trim() : '';
+    if (!uri || !/^https:\/\//i.test(uri) || seen.has(uri)) continue;
+    seen.add(uri);
+    const title = typeof ch?.web?.title === 'string' && ch.web.title.trim() ? ch.web.title.trim() : uri;
+    links.push({ title, url: uri });
+  }
+  return links;
+}
+
 interface SingleAttemptResult {
   ok: boolean;
   text?: string;
+  groundingLinks?: { title: string; url: string }[];
   upstreamStatus?: number;
   detail?: string;
   isAbort?: boolean;
@@ -160,7 +185,8 @@ async function runSingleGeminiAttempt(params: {
     if (!text) {
       return { ok: false, upstreamStatus: 503, detail: 'Resposta vazia da API Gemini.' };
     }
-    return { ok: true, text };
+    const groundingLinks = extractGroundingLinks(payload);
+    return { ok: true, text, groundingLinks };
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
     return { ok: false, isAbort, isNetworkError: !isAbort };
@@ -246,6 +272,7 @@ async function executeGeminiWithFallback(
           model: primaryModel,
           usedFallback: false,
           attempts,
+          groundingLinks: res.groundingLinks,
         };
       }
 
@@ -319,6 +346,7 @@ async function executeGeminiWithFallback(
           model: candidateModel,
           usedFallback: true,
           attempts,
+          groundingLinks: fallbackRes.groundingLinks,
         };
       }
 
@@ -395,8 +423,9 @@ export async function callGeminiJsonWithFallback(
     contents: [{ role: 'user', parts }],
     generationConfig: {
       temperature: req.temperature ?? 0.25,
-      responseMimeType: 'application/json',
+      ...(req.enableGoogleSearch ? {} : { responseMimeType: 'application/json' }),
     },
+    ...(req.enableGoogleSearch ? { tools: [{ google_search: {} }] } : {}),
   };
   return executeGeminiWithFallback(req, requestBody);
 }

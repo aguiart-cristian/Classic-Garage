@@ -16,6 +16,8 @@ import {
   remainingAmountOfOp,
   settledAmountOfOp,
 } from '../lib/finance';
+import { VirtualList } from '../components/VirtualList';
+import { useSearchHighlight } from '../lib/scroll-highlight';
 import { formatBRL, formatDate, sumCents, todayISO } from '../lib/utils';
 import { extractDocumentFromImage } from '../services/documentExtract';
 import { addMediaFiles } from '../services/media';
@@ -51,8 +53,9 @@ interface ExpenseFormState {
   amount: number | null;
 }
 
-export function FinancePage(_props: { query?: URLSearchParams }) {
+export function FinancePage(props: { query?: URLSearchParams }) {
   const { vehicle } = useApp();
+  useSearchHighlight(props.query);
 
   const ops = useCollection<Expense>('expenses', vehicle.id);
   const products = useCollection<Purchase>('purchases', vehicle.id);
@@ -442,8 +445,14 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
             }
           />
         ) : (
-          <ul class="simple-exp-list" aria-label="Lista de gastos">
-            {filteredExpenses.map((item) => {
+          <VirtualList
+            items={filteredExpenses}
+            getItemKey={(item) => item.id}
+            class="simple-exp-list"
+            ariaLabel="Lista de gastos"
+            estimateSize={78}
+            scrollToId={props.query?.get('highlight') || null}
+            renderItem={(item) => {
               const isOpen =
                 item.paymentStatus === 'pendente' ||
                 item.paymentStatus === 'parcial' ||
@@ -452,7 +461,7 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
               const remaining = remainingAmountOfOp(item);
 
               return (
-                <li key={item.id} class="simple-exp-row">
+                <div data-search-id={item.id} class="simple-exp-row">
                   <div class="simple-exp-main">
                     <div class="simple-exp-head">
                       <strong class="simple-exp-desc">{item.description}</strong>
@@ -502,10 +511,10 @@ export function FinancePage(_props: { query?: URLSearchParams }) {
                       Excluir
                     </Button>
                   </div>
-                </li>
+                </div>
               );
-            })}
-          </ul>
+            }}
+          />
         )}
       </Card>
 

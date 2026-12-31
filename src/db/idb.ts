@@ -9,7 +9,7 @@ import { MONEY_STORES, convertRecordMoneyToCents } from './migrations';
 import type { SchemaMeta, Vehicle, VehicleEquipmentRecord } from '../types';
 
 export const DB_NAME = 'classic-garage';
-export const DB_VERSION = 10;
+export const DB_VERSION = 11;
 
 export const STORES = [
   'meta',
@@ -18,6 +18,12 @@ export const STORES = [
   'confirmedParts',
   'obdLogs',
   'fuelLogs',
+  'electricalFuses',
+  'electricalMeta',
+  'electricalSchematics',
+  'visualScans',
+  'tires',
+  'tireEvents',
   'settings',
   'inspectionCategories',
   'inspectionItems',
@@ -57,6 +63,12 @@ export const VEHICLE_STORES: StoreName[] = [
   'confirmedParts',
   'obdLogs',
   'fuelLogs',
+  'electricalFuses',
+  'electricalMeta',
+  'electricalSchematics',
+  'visualScans',
+  'tires',
+  'tireEvents',
   'inspectionCategories',
   'inspectionItems',
   'inspectionSnapshots',
@@ -327,6 +339,39 @@ function upgrade(db: IDBDatabase, oldVersion: number, tx: IDBTransaction) {
     // v10: strictly additive stores for confirmed parts registry, OBD-II/symptom logs, and fuel tracking.
     const v10Stores: StoreName[] = ['confirmedParts', 'obdLogs', 'fuelLogs'];
     for (const name of v10Stores) {
+      if (!db.objectStoreNames.contains(name)) {
+        const s = db.createObjectStore(name, { keyPath: 'id' });
+        s.createIndex('vehicleId', 'vehicleId', { unique: false });
+      }
+    }
+
+    const metaStore = tx.objectStore('meta');
+    const getMeta = metaStore.get('schema');
+    getMeta.onsuccess = () => {
+      const prev = getMeta.result as SchemaMeta | undefined;
+      metaStore.put({
+        key: 'schema',
+        version: DB_VERSION,
+        moneyUnit: 'cents',
+        migratedFrom: prev ? prev.migratedFrom : oldVersion,
+        migratedAt: new Date().toISOString(),
+        convertedRecords: prev?.convertedRecords ?? 0,
+        warnings: prev?.warnings ?? [],
+      } satisfies SchemaMeta);
+    };
+  }
+
+  if (oldVersion < 11) {
+    // v11: strictly additive stores for electrical fuses/relays/schematics, visual scanner history, and tires/events.
+    const v11Stores: StoreName[] = [
+      'electricalFuses',
+      'electricalMeta',
+      'electricalSchematics',
+      'visualScans',
+      'tires',
+      'tireEvents',
+    ];
+    for (const name of v11Stores) {
       if (!db.objectStoreNames.contains(name)) {
         const s = db.createObjectStore(name, { keyPath: 'id' });
         s.createIndex('vehicleId', 'vehicleId', { unique: false });

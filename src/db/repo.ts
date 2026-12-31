@@ -50,6 +50,9 @@ import type {
   Cents,
   ConfirmedPart,
   CreditCard,
+  ElectricalFuseItem,
+  ElectricalMetaRecord,
+  ElectricalSchematicRecord,
   Expense,
   ExpenseCategory,
   FinanceAccount,
@@ -72,10 +75,14 @@ import type {
   Recommendation,
   RecurringOperation,
   Reminder,
+  TireEventRecord,
+  TirePosition,
+  TireRecord,
   Vehicle,
   VehicleEquipmentFlags,
   VehicleEquipmentRecord,
   VehicleProfile,
+  VisualScanRecord,
   AIAnalysis,
   AnalysisDossierRecord,
   ChatThread,
@@ -103,6 +110,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   categoryBudgets: {},
   reminderLeadDays: 30,
   reminderLeadKm: 1000,
+  tireAlignmentIntervalKm: 10000,
   ai: {
     provider: 'nenhum',
     apiKey: '',
@@ -3208,4 +3216,244 @@ export async function deleteFuelLogAtomic(id: ID): Promise<void> {
       os('fuelLogs').delete(id);
     };
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Fase 1 — Elétrica: Fusíveis, Relés e Esquemas                       */
+/* ------------------------------------------------------------------ */
+
+export function newElectricalFuse(
+  vehicleId: ID,
+  partial: Partial<ElectricalFuseItem> = {},
+): ElectricalFuseItem {
+  const now = nowISO();
+  return {
+    id: uid(),
+    vehicleId,
+    box: 'cofre',
+    position: '',
+    amperage: '',
+    circuit: '',
+    kind: 'fusivel',
+    status: 'pendente_conferencia',
+    source: 'manual',
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+    ...partial,
+  };
+}
+
+export async function saveElectricalFuse(item: ElectricalFuseItem): Promise<ElectricalFuseItem> {
+  const record: ElectricalFuseItem = {
+    ...item,
+    position: item.position.trim(),
+    amperage: item.amperage.trim(),
+    circuit: item.circuit.trim(),
+    notes: item.notes.trim(),
+    updatedAt: nowISO(),
+  };
+  await putOne('electricalFuses', record);
+  return record;
+}
+
+export async function deleteElectricalFuse(id: ID): Promise<void> {
+  await deleteOne('electricalFuses', id);
+}
+
+export async function getElectricalMeta(vehicleId: ID): Promise<ElectricalMetaRecord | undefined> {
+  return getOne<ElectricalMetaRecord>('electricalMeta', vehicleId);
+}
+
+export async function saveElectricalMeta(
+  vehicleId: ID,
+  patch: Partial<ElectricalMetaRecord>,
+): Promise<ElectricalMetaRecord> {
+  const existing = await getElectricalMeta(vehicleId);
+  const now = nowISO();
+  const next: ElectricalMetaRecord = {
+    id: vehicleId,
+    vehicleId,
+    status: 'idle',
+    lastLookupAt: '',
+    vehicleSignature: '',
+    coverPhotoCofreId: null,
+    coverPhotoCabineId: null,
+    references: [],
+    safetyNote: '',
+    createdAt: existing?.createdAt ?? now,
+    ...(existing ?? {}),
+    ...patch,
+    updatedAt: now,
+  };
+  await putOne('electricalMeta', next);
+  return next;
+}
+
+export async function saveElectricalSchematic(
+  item: Omit<ElectricalSchematicRecord, 'id' | 'createdAt' | 'updatedAt'> &
+    Partial<Pick<ElectricalSchematicRecord, 'id' | 'createdAt'>>,
+): Promise<ElectricalSchematicRecord> {
+  const now = nowISO();
+  const record: ElectricalSchematicRecord = {
+    id: item.id ?? uid(),
+    vehicleId: item.vehicleId,
+    title: item.title.trim(),
+    circuitTag: item.circuitTag.trim(),
+    mediaId: item.mediaId,
+    mimeType: item.mimeType,
+    fileName: item.fileName,
+    size: item.size,
+    notes: item.notes.trim(),
+    createdAt: item.createdAt ?? now,
+    updatedAt: now,
+  };
+  await putOne('electricalSchematics', record);
+  return record;
+}
+
+export async function deleteElectricalSchematic(id: ID): Promise<void> {
+  await atomic(['electricalSchematics', 'media', 'mediaBlobs', 'mediaThumbs'], (os) => {
+    const req = os('electricalSchematics').get(id);
+    req.onsuccess = () => {
+      const rec = req.result as ElectricalSchematicRecord | undefined;
+      if (rec?.mediaId) {
+        os('media').delete(rec.mediaId);
+        os('mediaBlobs').delete(rec.mediaId);
+        os('mediaThumbs').delete(rec.mediaId);
+      }
+      os('electricalSchematics').delete(id);
+    };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Fase 2 — Scanner Visual de Cofre e Garagem                          */
+/* ------------------------------------------------------------------ */
+
+export async function saveVisualScan(
+  scan: Omit<VisualScanRecord, 'id' | 'createdAt' | 'updatedAt'> &
+    Partial<Pick<VisualScanRecord, 'id' | 'createdAt'>>,
+): Promise<VisualScanRecord> {
+  const now = nowISO();
+  const record: VisualScanRecord = {
+    id: scan.id ?? uid(),
+    vehicleId: scan.vehicleId,
+    mediaId: scan.mediaId,
+    userNote: scan.userNote.trim(),
+    identifiedComponent: scan.identifiedComponent.trim(),
+    confidence: scan.confidence,
+    visualObservations: scan.visualObservations.trim(),
+    probableCauses: scan.probableCauses.map((c) => c.trim()).filter(Boolean),
+    urgency: scan.urgency,
+    safetyAlert: scan.safetyAlert.trim(),
+    relatedElectricalCircuit: scan.relatedElectricalCircuit.trim(),
+    recommendedAction: scan.recommendedAction.trim(),
+    createdInspectionItemId: scan.createdInspectionItemId ?? '',
+    createdActionItemId: scan.createdActionItemId ?? '',
+    createdAt: scan.createdAt ?? now,
+    updatedAt: now,
+  };
+  await putOne('visualScans', record);
+  return record;
+}
+
+export async function deleteVisualScan(id: ID): Promise<void> {
+  await deleteOne('visualScans', id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Fase 3 — Controle de Pneus, Rodízio e Alinhamento                   */
+/* ------------------------------------------------------------------ */
+
+export function newTireRecord(
+  vehicleId: ID,
+  position: TirePosition,
+  partial: Partial<TireRecord> = {},
+): TireRecord {
+  const now = nowISO();
+  return {
+    id: `${vehicleId}:tire:${position}`,
+    vehicleId,
+    position,
+    brand: '',
+    model: '',
+    size: '',
+    dotCode: '',
+    installedAt: todayISO(),
+    installedKm: null,
+    kmAccumulated: 0,
+    treadCondition: 'bom',
+    treadDepthMm: null,
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+    ...partial,
+  };
+}
+
+export async function saveTire(tire: TireRecord): Promise<TireRecord> {
+  const record: TireRecord = {
+    ...tire,
+    id: tire.id || `${tire.vehicleId}:tire:${tire.position}`,
+    brand: tire.brand.trim(),
+    model: tire.model.trim(),
+    size: tire.size.trim(),
+    dotCode: tire.dotCode.replace(/\D/g, '').slice(0, 4),
+    notes: tire.notes.trim(),
+    updatedAt: nowISO(),
+  };
+  await putOne('tires', record);
+  return record;
+}
+
+export async function saveTiresBatch(
+  tires: TireRecord[],
+  event?: Omit<TireEventRecord, 'id' | 'createdAt' | 'updatedAt'>,
+): Promise<void> {
+  const now = nowISO();
+  const stores: StoreName[] = event ? ['tires', 'tireEvents'] : ['tires'];
+  await atomic(stores, (os) => {
+    for (const t of tires) {
+      os('tires').put({ ...t, updatedAt: now });
+    }
+    if (event) {
+      os('tireEvents').put({
+        id: uid(),
+        ...event,
+        createdAt: now,
+        updatedAt: now,
+      } satisfies TireEventRecord);
+    }
+  });
+}
+
+export async function deleteTire(id: ID): Promise<void> {
+  await deleteOne('tires', id);
+}
+
+export async function saveTireEvent(
+  event: Omit<TireEventRecord, 'id' | 'createdAt' | 'updatedAt'> &
+    Partial<Pick<TireEventRecord, 'id' | 'createdAt'>>,
+): Promise<TireEventRecord> {
+  const now = nowISO();
+  const record: TireEventRecord = {
+    id: event.id ?? uid(),
+    vehicleId: event.vehicleId,
+    kind: event.kind,
+    date: event.date,
+    mileageKm: event.mileageKm,
+    ...(event.pattern ? { pattern: event.pattern } : {}),
+    summary: event.summary.trim(),
+    workshop: event.workshop.trim(),
+    notes: event.notes.trim(),
+    createdAt: event.createdAt ?? now,
+    updatedAt: now,
+  };
+  await putOne('tireEvents', record);
+  return record;
+}
+
+export async function deleteTireEvent(id: ID): Promise<void> {
+  await deleteOne('tireEvents', id);
 }

@@ -11,6 +11,7 @@ import { saveSettings, selectActiveVehicle } from '../db/repo';
 import { formatVehicleTitle } from '../lib/catalog-filter';
 import { formatDate, formatKm } from '../lib/utils';
 import { useApp } from '../state/hooks';
+import { GlobalSearchModal } from './GlobalSearchModal';
 import { Icon } from './Icon';
 import { IconButton } from './ui';
 import { VehiclePhoto } from './VehiclePhoto';
@@ -34,11 +35,32 @@ export function AppShell({
 }: AppShellProps) {
   const { vehicle, vehicles, settings, online } = useApp();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
   function toggleGroup(groupId: string) {
     setExpandedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
   }
+
+  // Global Ctrl+K / Cmd+K shortcut (never fires when another input is focused)
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName?.toLowerCase();
+        const isTyping =
+          tag === 'input' ||
+          tag === 'textarea' ||
+          tag === 'select' ||
+          Boolean(target?.isContentEditable);
+        if (isTyping) return;
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, []);
 
   // Fecha o menu lateral móvel ao trocar de rota ou apertar Escape
   useEffect(() => {
@@ -291,6 +313,18 @@ export function AppShell({
           </div>
           <div class="topbar-actions">
             {hasVehicle && (
+              <button
+                type="button"
+                class="topbar-search-btn"
+                aria-label="Busca global (Ctrl+K)"
+                title="Busca global (Ctrl+K)"
+                onClick={() => setSearchOpen(true)}
+              >
+                <Icon name="search" size={16} />
+                <kbd class="topbar-search-kbd" aria-hidden="true">Ctrl+K</kbd>
+              </button>
+            )}
+            {hasVehicle && (
               <a href="#/veiculo" class="topbar-telemetry" title="Abrir perfil do veículo">
                 <Icon name="car" size={13} />
                 <span>{vehicleName}</span>
@@ -338,6 +372,10 @@ export function AppShell({
           <span>Menu</span>
         </button>
       </nav>
+
+      {hasVehicle && (
+        <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
+      )}
     </div>
   );
 }

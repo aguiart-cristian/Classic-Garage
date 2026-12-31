@@ -13,6 +13,7 @@
     "icons": "node scripts/gen-icons.mjs"
   },
   "dependencies": {
+    "@tanstack/react-virtual": "^3.15.6",
     "preact": "^11.3.0"
   },
   "devDependencies": {

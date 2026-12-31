@@ -33,7 +33,10 @@ import {
   ProgressBar,
   Stat,
 } from '../components/ui';
-import { VehicleBlueprint } from '../components/VehicleBlueprint';
+import { Suspense, lazy } from 'preact/compat';
+const VehicleBlueprint = lazy(() =>
+  import('../components/VehicleBlueprint').then((m) => ({ default: m.VehicleBlueprint })),
+);
 import { VehiclePhoto } from '../components/VehiclePhoto';
 
 function reminderTone(status: ReminderDueStatus): 'danger' | 'warning' | 'success' | 'muted' {
@@ -152,6 +155,10 @@ export function DashboardPage() {
             <Icon name="checkCircle" size={16} />
             <span>Ir para Inspeções</span>
           </a>
+          <a class="btn btn-secondary btn-sm" href="#/scanner">
+            <Icon name="camera" size={16} />
+            <span>Scanner Visual</span>
+          </a>
           <a class="btn btn-secondary btn-sm" href="#/veiculo">
             <Icon name="car" size={16} />
             <span>Dados do veículo</span>
@@ -246,7 +253,9 @@ export function DashboardPage() {
               text="As categorias e itens de inspeção aparecerão aqui assim que estiverem disponíveis."
             />
           ) : (
-            <VehicleBlueprint vehicleName={vehicleName} groups={metrics.inspection.byGroup} />
+            <Suspense fallback={<div class="photo-skeleton" style={{ height: '240px', borderRadius: '10px' }} />}>
+              <VehicleBlueprint vehicleName={vehicleName} groups={metrics.inspection.byGroup} />
+            </Suspense>
           )}
         </Card>
 

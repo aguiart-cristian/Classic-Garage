@@ -42,8 +42,12 @@ import type {
   ProjectItem,
   Reminder,
   ReminderSource,
+  TireEventRecord,
+  TireRecord,
 } from '../types';
 import { FuelSection } from '../components/FuelSection';
+import { TiresSection } from '../components/TiresSection';
+import { useSearchHighlight } from '../lib/scroll-highlight';
 import { Icon } from '../components/Icon';
 import { MediaAttachments } from '../components/MediaAttachments';
 import {
@@ -150,16 +154,19 @@ export function MaintenancePage({ routeParts, query }: { routeParts: string[]; q
     );
   }
 
-  const initialTab =
+  const initialTab: 'historico' | 'lembretes' | 'abastecimento' | 'pneus' =
     query.get('tab') === 'lembretes'
       ? 'lembretes'
       : query.get('tab') === 'abastecimento'
         ? 'abastecimento'
-        : 'historico';
+        : query.get('tab') === 'pneus'
+          ? 'pneus'
+          : 'historico';
 
   return (
     <MaintenanceOverview
       initialTab={initialTab}
+      query={query}
       records={records}
       maintenanceLogs={maintenanceLogs}
       reminders={reminders}
@@ -176,6 +183,7 @@ export function MaintenancePage({ routeParts, query }: { routeParts: string[]; q
 
 function MaintenanceOverview({
   initialTab,
+  query,
   records,
   maintenanceLogs,
   reminders,
@@ -183,7 +191,8 @@ function MaintenanceOverview({
   leadDays,
   leadKm,
 }: {
-  initialTab: 'historico' | 'lembretes' | 'abastecimento';
+  initialTab: 'historico' | 'lembretes' | 'abastecimento' | 'pneus';
+  query: URLSearchParams;
   records: MaintenanceRecord[];
   maintenanceLogs: MaintenanceLogEntry[];
   reminders: Reminder[];
@@ -193,10 +202,13 @@ function MaintenanceOverview({
 }) {
   const { vehicle } = useApp();
   const fuelLogs = useCollection<FuelLog>('fuelLogs', vehicle.id);
-  const [tab, setTab] = useState<'historico' | 'lembretes' | 'abastecimento'>(initialTab);
+  const tires = useCollection<TireRecord>('tires', vehicle.id);
+  const tireEvents = useCollection<TireEventRecord>('tireEvents', vehicle.id);
+  const [tab, setTab] = useState<'historico' | 'lembretes' | 'abastecimento' | 'pneus'>(initialTab);
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+  useSearchHighlight(query);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<MaintenanceType | ''>('');
   const [statusFilter, setStatusFilter] = useState<MaintenanceStatus | ''>('');
@@ -506,10 +518,13 @@ function MaintenanceOverview({
           },
           { value: 'lembretes', label: 'Lembretes', icon: 'clock', count: activeReminders.length },
           { value: 'abastecimento', label: 'Abastecimento', icon: 'oil', count: fuelLogs.length },
+          { value: 'pneus', label: 'Pneus e alinhamento', icon: 'tire', count: tires.length || tireEvents.length },
         ]}
       />
 
-      {tab === 'abastecimento' ? (
+      {tab === 'pneus' ? (
+        <TiresSection />
+      ) : tab === 'abastecimento' ? (
         <FuelSection />
       ) : tab === 'historico' ? (
         <>
