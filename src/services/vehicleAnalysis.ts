@@ -19,6 +19,8 @@ export type DirectAnalysisResponse =
       httpStatus?: number;
     };
 
+export const VEHICLE_ANALYSIS_TIMEOUT_MS = 32_000;
+
 export async function runDirectVehicleAnalysis(
   prompt: string,
   validInspectionItemIds?: Set<ID>,
@@ -32,7 +34,7 @@ export async function runDirectVehicleAnalysis(
   }>(
     '/api/analyze-vehicle',
     { prompt },
-    { timeoutMs: 30_000, fetchImpl: opts.fetchImpl, online: opts.online },
+    { timeoutMs: VEHICLE_ANALYSIS_TIMEOUT_MS, fetchImpl: opts.fetchImpl, online: opts.online },
   );
 
   if (!res.ok) {

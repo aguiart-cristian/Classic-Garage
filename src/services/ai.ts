@@ -81,6 +81,8 @@ export class AIProviderError extends Error {
  * Sends an AI Assistant message through the protected Classic Garage backend proxy (`/api/ai-assistant`).
  * Note: `systemPrompt` is intentionally NOT sent — the server enforces its own system instructions.
  */
+export const AI_ASSISTANT_TIMEOUT_MS = 45_000;
+
 export async function sendAIProxyRequest(
   payload: AIProxyRequestPayload,
   opts: { online?: boolean; fetchImpl?: typeof fetch } = {},
@@ -115,7 +117,7 @@ export async function sendAIProxyRequest(
       online: opts.online,
       fetchImpl: opts.fetchImpl,
       signal: payload.signal,
-      timeoutMs: payload.timeoutMs ?? 45_000,
+      timeoutMs: payload.timeoutMs ?? AI_ASSISTANT_TIMEOUT_MS,
     },
   );
 

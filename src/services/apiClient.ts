@@ -8,6 +8,8 @@
  */
 import { markSessionUnauthenticated, requestAiAuthentication } from './auth';
 
+export const DEFAULT_API_TIMEOUT_MS = 30_000;
+
 export interface ProtectedApiOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -48,7 +50,7 @@ async function performJsonPost(
     };
   }
 
-  const timeoutMs = opts.timeoutMs ?? 30_000;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
   const controller = new AbortController();
   const onExternalAbort = () => controller.abort();
   if (opts.signal) {

@@ -134,6 +134,8 @@ export function clearCarLookupCache(): void {
  * 3) Em qualquer indisponibilidade, devolve `{ fallbackManual: true, reason, httpStatus }`
  *    sem lançar exceção e sem gravar no cache.
  */
+export const CAR_LOOKUP_TIMEOUT_MS = 28_000;
+
 export async function lookupCarSpec(
   query: string,
   opts: { fetchImpl?: typeof fetch; skipCache?: boolean } = {},
@@ -169,7 +171,7 @@ export async function lookupCarSpec(
   >(
     '/api/car-lookup',
     { query: query.trim() },
-    { timeoutMs: 15_000, fetchImpl: opts.fetchImpl },
+    { timeoutMs: CAR_LOOKUP_TIMEOUT_MS, fetchImpl: opts.fetchImpl },
   );
 
   if (!apiRes.ok) {

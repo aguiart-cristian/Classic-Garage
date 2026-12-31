@@ -71,6 +71,8 @@ export function mapHintToProductCategory(hint: string): string {
   return '';
 }
 
+export const DOCUMENT_EXTRACT_TIMEOUT_MS = 32_000;
+
 export async function extractDocumentFromImage(
   file: File,
   mode: DocumentExtractMode,
@@ -115,7 +117,7 @@ export async function extractDocumentFromImage(
         base64: compressed.base64,
       },
     },
-    { timeoutMs: 30_000 },
+    { timeoutMs: DOCUMENT_EXTRACT_TIMEOUT_MS },
   );
 
   if (!apiRes.ok) {

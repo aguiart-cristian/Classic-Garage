@@ -19,6 +19,8 @@ export type ActionPlanAiResponse =
       httpStatus?: number;
     };
 
+export const ACTION_PLAN_TIMEOUT_MS = 32_000;
+
 export async function generateActionPlanViaApi(
   prompt: string,
   validInspectionItemIds?: Set<ID>,
@@ -32,7 +34,7 @@ export async function generateActionPlanViaApi(
   }>(
     '/api/generate-action-plan',
     { prompt },
-    { timeoutMs: 30_000, fetchImpl: opts.fetchImpl, online: opts.online },
+    { timeoutMs: ACTION_PLAN_TIMEOUT_MS, fetchImpl: opts.fetchImpl, online: opts.online },
   );
 
   if (!res.ok) {

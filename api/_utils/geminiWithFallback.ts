@@ -1,8 +1,9 @@
 /**
  * Shared Gemini REST API helper with automatic retry, exponential backoff,
- * and automatic fallback to a lighter secondary model on transient 503/429 errors.
+ * and automatic fallback to a lighter secondary model on transient 503/429/timeout errors.
  *
- * Designed to stay well within Vercel Serverless Function timeout budgets (< 10s total).
+ * Uses a 24s default total budget (within Vercel Fluid Compute limits and client timeouts)
+ * while reserving time for the lighter fallback model so retries on the primary never starve it.
  */
 
 declare const process: { env: Record<string, string | undefined> };
@@ -11,6 +12,12 @@ export const DEFAULT_PRIMARY_MODEL = 'gemini-3.8-flash';
 export const DEFAULT_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 /** Ordered list of confirmed active Gemini Flash models used when a configured model returns HTTP 404. */
 export const STABLE_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const;
+
+export const DEFAULT_PER_ATTEMPT_TIMEOUT_MS = 12_000;
+export const DEFAULT_TOTAL_BUDGET_MS = 24_000;
+export const MAX_TOTAL_BUDGET_MS = 35_000;
+export const DEFAULT_FALLBACK_RESERVE_MS = 9_500;
+export const DEFAULT_MIN_USEFUL_ATTEMPT_MS = 2_500;
 
 export function normalizeModelId(raw: string): string {
   return String(raw || '')
@@ -66,13 +73,18 @@ export interface GeminiJsonRequest {
   enableGoogleSearch?: boolean;
   /** Backoff delays in ms: [before retry 2 on primary, before fallback model]. Default: [600, 1200]. */
   retryDelaysMs?: [number, number];
-  /** Total wall-clock budget in ms (must stay < 10_000ms for Vercel Serverless). Default: 9_200. */
+  /** Total wall-clock budget in ms (capped at MAX_TOTAL_BUDGET_MS). Default: 24_000. */
   totalBudgetMs?: number;
-  /** Per-request timeout cap in ms. Default: 4_200. */
+  /** Per-request timeout cap in ms. Default: 12_000. */
   perAttemptTimeoutMs?: number;
+  /** Minimum budget reserved for the fallback model (clamped to <= 45% of totalBudgetMs). Default: 9_500. */
+  fallbackReserveMs?: number;
+  /** Minimum remaining time required to start any attempt. Default: 2_500. */
+  minUsefulAttemptMs?: number;
   /** Optional DI hooks for deterministic unit tests. */
   fetchImpl?: typeof fetch;
   sleepImpl?: (ms: number) => Promise<void>;
+  nowImpl?: () => number;
 }
 
 export interface GeminiTextRequest extends GeminiJsonRequest {
@@ -100,6 +112,8 @@ export type GeminiFallbackResult =
       retryable: boolean;
       model: string;
       attempts: number;
+      fallbackAttempted?: boolean;
+      fallbackSkippedReason?: 'budget_exhausted' | 'no_candidates' | 'non_retryable';
       /** User-facing message strictly in Brazilian Portuguese (pt-BR). */
       reason: string;
     };
@@ -132,6 +146,30 @@ function logGeminiUpstreamFailure(info: {
         status: info.status,
         attempt: info.attempt,
         detail: info.detail || 'sem detalhe upstream',
+      }),
+    );
+  } catch {
+    /* never break request flow on logging errors */
+  }
+}
+
+function logGeminiFallbackSkipped(info: {
+  model: string;
+  reason: 'budget_exhausted';
+  remainingMs: number;
+  minRequiredMs: number;
+  attempts: number;
+}): void {
+  try {
+    console.error(
+      '[ClassicGarage:Gemini]',
+      JSON.stringify({
+        event: 'fallback_skipped',
+        model: info.model,
+        reason: info.reason,
+        remainingMs: Math.max(0, Math.floor(info.remainingMs)),
+        minRequiredMs: Math.max(0, Math.floor(info.minRequiredMs)),
+        attempts: info.attempts,
       }),
     );
   } catch {
@@ -201,7 +239,7 @@ async function runSingleGeminiAttempt(params: {
   fetchImpl: typeof fetch;
 }): Promise<SingleAttemptResult> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(500, params.timeoutMs));
+  const timer = setTimeout(() => controller.abort(), Math.max(50, Math.floor(params.timeoutMs)));
 
   try {
     const res = await params.fetchImpl(params.endpoint, {
@@ -255,14 +293,19 @@ async function executeGeminiWithFallback(
 ): Promise<GeminiFallbackResult> {
   const fetchImpl = req.fetchImpl ?? fetch;
   const sleep = req.sleepImpl ?? defaultSleep;
+  const now = req.nowImpl ?? Date.now;
   const primaryModel =
     normalizeModelId(req.primaryModel || process.env.GEMINI_MODEL || '') || DEFAULT_PRIMARY_MODEL;
   const fallbackModel =
     normalizeModelId(req.fallbackModel || process.env.GEMINI_FALLBACK_MODEL || '') ||
     DEFAULT_FALLBACK_MODEL;
   const [firstDelayMs, secondDelayMs] = req.retryDelaysMs ?? [600, 1200];
-  const totalBudgetMs = Math.min(req.totalBudgetMs ?? 9_200, 9_500);
-  const perAttemptCapMs = req.perAttemptTimeoutMs ?? 4_200;
+  const totalBudgetMs = Math.max(
+    100,
+    Math.min(req.totalBudgetMs ?? DEFAULT_TOTAL_BUDGET_MS, MAX_TOTAL_BUDGET_MS),
+  );
+  const perAttemptCapMs = Math.max(50, req.perAttemptTimeoutMs ?? DEFAULT_PER_ATTEMPT_TIMEOUT_MS);
+  const minUsefulAttemptMs = Math.max(50, req.minUsefulAttemptMs ?? DEFAULT_MIN_USEFUL_ATTEMPT_MS);
 
   if (req.systemInstruction?.trim() && !requestBody.systemInstruction) {
     requestBody.systemInstruction = { parts: [{ text: req.systemInstruction.trim() }] };
@@ -291,12 +334,12 @@ async function executeGeminiWithFallback(
     return JSON.stringify(payload);
   };
 
-  const startedAt = Date.now();
-  const remainingMs = () => totalBudgetMs - (Date.now() - startedAt);
+  const startedAt = now();
+  const remainingMs = () => totalBudgetMs - (now() - startedAt);
   const makeEndpoint = (model: string) =>
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(normalizeModelId(model))}:generateContent`;
 
-  // Build deduplicated ordered candidate chain: primary -> configured fallback -> active fallbacks
+  // Build deduplicated ordered candidate chain BEFORE Phase 1 so we know whether to reserve fallback budget
   const candidateFallbacks = Array.from(
     new Set(
       [fallbackModel, ...STABLE_FALLBACK_MODELS]
@@ -305,25 +348,81 @@ async function executeGeminiWithFallback(
     ),
   );
 
+  const canReserveForFallback =
+    candidateFallbacks.length === 0
+      ? false
+      : totalBudgetMs >= minUsefulAttemptMs * 2;
+  const fallbackReserveMs = !canReserveForFallback
+    ? 0
+    : Math.min(
+        req.fallbackReserveMs ?? DEFAULT_FALLBACK_RESERVE_MS,
+        Math.max(minUsefulAttemptMs, Math.floor(totalBudgetMs * 0.45)),
+        totalBudgetMs - minUsefulAttemptMs,
+      );
+  const fallbackDelayReserveMs =
+    fallbackReserveMs > 0
+      ? Math.min(secondDelayMs, Math.max(0, totalBudgetMs - minUsefulAttemptMs - fallbackReserveMs))
+      : 0;
+  const primaryProtectedReserveMs = fallbackReserveMs + fallbackDelayReserveMs;
+
+  if (remainingMs() < minUsefulAttemptMs) {
+    logGeminiFallbackSkipped({
+      model: candidateFallbacks[0] ?? primaryModel,
+      reason: 'budget_exhausted',
+      remainingMs: remainingMs(),
+      minRequiredMs: minUsefulAttemptMs,
+      attempts: 0,
+    });
+    return {
+      ok: false,
+      status: 503,
+      retryable: false,
+      model: primaryModel,
+      attempts: 0,
+      fallbackAttempted: false,
+      fallbackSkippedReason: 'budget_exhausted',
+      reason:
+        'Não foi possível iniciar a consulta porque o orçamento de tempo disponível é insuficiente para executar uma tentativa útil. Utilize o "Modo Manual" para continuar sem perder seus dados.',
+    };
+  }
+
   let attempts = 0;
   let lastAttempt: SingleAttemptResult = { ok: false };
   let lastModel = primaryModel;
   let primaryReturned404 = isModelMarkedUnusable(primaryModel, startedAt);
+  let primaryTimedOut = false;
+  let fallbackAttempted = false;
+  let fallbackTimedOut = false;
+  let fallbackSkippedReason: 'budget_exhausted' | 'no_candidates' | 'non_retryable' | undefined;
 
-  // Phase 1: Primary model — up to 2 attempts on transient 503/429/network errors.
-  // If primary is already cached as 404 (e.g. retired model ID), skip straight to active fallback.
+  // Phase 1: Primary model — up to 2 attempts on fast transient 503/429/network errors,
+  // while strictly protecting the net fallback reserve (including secondDelayMs). Timeouts skip straight to Phase 2.
+  const primaryRemainingMs = () => remainingMs() - primaryProtectedReserveMs;
   if (!primaryReturned404) {
     for (let i = 0; i < 2; i++) {
-      const rem = remainingMs();
-      if (rem < 900) break;
+      let availForPrimary = primaryRemainingMs();
 
-      if (i === 1) {
-        const delay = Math.min(firstDelayMs, Math.max(0, rem - 1_200));
-        if (delay > 0) await sleep(delay);
+      if (i === 0) {
+        if (availForPrimary < minUsefulAttemptMs) {
+          if (candidateFallbacks.length === 0 && remainingMs() >= minUsefulAttemptMs) {
+            availForPrimary = remainingMs();
+          } else {
+            break;
+          }
+        }
+      } else {
+        if (availForPrimary < firstDelayMs + minUsefulAttemptMs) {
+          break;
+        }
+        if (firstDelayMs > 0) await sleep(firstDelayMs);
+        availForPrimary = primaryRemainingMs();
+        if (availForPrimary < minUsefulAttemptMs) {
+          break;
+        }
       }
 
-      const attemptTimeout = Math.min(perAttemptCapMs, remainingMs());
-      if (attemptTimeout < 600) break;
+      const attemptTimeout = Math.min(perAttemptCapMs, availForPrimary, remainingMs());
+      if (attemptTimeout < minUsefulAttemptMs) break;
 
       attempts++;
       lastModel = primaryModel;
@@ -356,8 +455,14 @@ async function executeGeminiWithFallback(
 
       if (res.upstreamStatus === 404) {
         // Cache the 404 model temporarily and fail over immediately with zero retry delay
-        markModelUnusable(primaryModel);
+        markModelUnusable(primaryModel, now());
         primaryReturned404 = true;
+        break;
+      }
+
+      // Never retry primary after timeout — advance immediately to the lighter fallback model
+      if (res.isAbort) {
+        primaryTimedOut = true;
         break;
       }
 
@@ -386,88 +491,129 @@ async function executeGeminiWithFallback(
       retryable: false,
       model: lastModel,
       attempts,
+      fallbackAttempted: false,
+      fallbackSkippedReason: 'non_retryable',
       reason,
     };
   }
 
-  // Phase 2: Automatic fallback to confirmed stable models (zero delay when primary returned/cached 404)
+  // Phase 2: Automatic fallback to confirmed stable models (zero delay on 404 or primary timeout)
   if (primaryReturned404 || shouldTryFallbackModel(lastAttempt.upstreamStatus)) {
-    for (let idx = 0; idx < candidateFallbacks.length; idx++) {
-      const candidateModel = candidateFallbacks[idx];
-      const remBeforeWait = remainingMs();
-      if (remBeforeWait < 1_000) break;
+    if (candidateFallbacks.length === 0) {
+      fallbackSkippedReason = 'no_candidates';
+    } else {
+      for (let idx = 0; idx < candidateFallbacks.length; idx++) {
+        const candidateModel = candidateFallbacks[idx];
+        const remBeforeWait = remainingMs();
+        if (remBeforeWait < minUsefulAttemptMs) {
+          if (!fallbackAttempted) {
+            fallbackSkippedReason = 'budget_exhausted';
+            logGeminiFallbackSkipped({
+              model: candidateModel,
+              reason: 'budget_exhausted',
+              remainingMs: remBeforeWait,
+              minRequiredMs: minUsefulAttemptMs,
+              attempts,
+            });
+          }
+          break;
+        }
 
-      const skipDelay = primaryReturned404 && idx === 0;
-      if (!skipDelay) {
-        const delay = Math.min(secondDelayMs, Math.max(0, remBeforeWait - 1_500));
-        if (delay > 0) await sleep(delay);
-      }
+        const skipDelay = (primaryReturned404 || primaryTimedOut || attempts === 0) && idx === 0;
+        if (!skipDelay) {
+          const delay = Math.min(secondDelayMs, Math.max(0, remBeforeWait - minUsefulAttemptMs));
+          if (delay > 0) await sleep(delay);
+        }
 
-      const fallbackTimeout = Math.min(perAttemptCapMs, remainingMs());
-      if (fallbackTimeout < 700) break;
+        const remAfterWait = remainingMs();
+        if (remAfterWait < minUsefulAttemptMs) {
+          if (!fallbackAttempted) {
+            fallbackSkippedReason = 'budget_exhausted';
+            logGeminiFallbackSkipped({
+              model: candidateModel,
+              reason: 'budget_exhausted',
+              remainingMs: remAfterWait,
+              minRequiredMs: minUsefulAttemptMs,
+              attempts,
+            });
+          }
+          break;
+        }
 
-      attempts++;
-      lastModel = candidateModel;
-      const fallbackRes = await runSingleGeminiAttempt({
-        endpoint: makeEndpoint(candidateModel),
-        apiKey: req.apiKey,
-        bodyString: buildBodyForModel(candidateModel),
-        timeoutMs: fallbackTimeout,
-        fetchImpl,
-      });
-      lastAttempt = fallbackRes;
+        const fallbackTimeout = Math.min(perAttemptCapMs, remAfterWait);
 
-      if (fallbackRes.ok && fallbackRes.text) {
-        return {
-          ok: true,
-          text: fallbackRes.text,
+        fallbackAttempted = true;
+        attempts++;
+        lastModel = candidateModel;
+        const fallbackRes = await runSingleGeminiAttempt({
+          endpoint: makeEndpoint(candidateModel),
+          apiKey: req.apiKey,
+          bodyString: buildBodyForModel(candidateModel),
+          timeoutMs: fallbackTimeout,
+          fetchImpl,
+        });
+        lastAttempt = fallbackRes;
+
+        if (fallbackRes.ok && fallbackRes.text) {
+          return {
+            ok: true,
+            text: fallbackRes.text,
+            model: candidateModel,
+            usedFallback: true,
+            attempts,
+            groundingLinks: fallbackRes.groundingLinks,
+          };
+        }
+
+        if (fallbackRes.isAbort) {
+          fallbackTimedOut = true;
+        }
+
+        logGeminiUpstreamFailure({
           model: candidateModel,
-          usedFallback: true,
-          attempts,
-          groundingLinks: fallbackRes.groundingLinks,
-        };
-      }
+          status: fallbackRes.upstreamStatus ?? (fallbackRes.isAbort ? 'timeout' : 'network_error'),
+          attempt: attempts,
+          detail: fallbackRes.detail || '',
+        });
 
-      logGeminiUpstreamFailure({
-        model: candidateModel,
-        status: fallbackRes.upstreamStatus ?? (fallbackRes.isAbort ? 'timeout' : 'network_error'),
-        attempt: attempts,
-        detail: fallbackRes.detail || '',
-      });
+        if (fallbackRes.upstreamStatus === 404) {
+          markModelUnusable(candidateModel, now());
+          continue;
+        }
 
-      if (fallbackRes.upstreamStatus === 404) {
-        markModelUnusable(candidateModel);
-        continue;
-      }
-
-      // If fallback itself returned 400/401/403, return clean pt-BR error without exposing upstream internals
-      if (
-        fallbackRes.upstreamStatus === 400 ||
-        fallbackRes.upstreamStatus === 401 ||
-        fallbackRes.upstreamStatus === 403
-      ) {
-        return {
-          ok: false,
-          status: fallbackRes.upstreamStatus,
-          upstreamStatus: fallbackRes.upstreamStatus,
-          retryable: false,
-          model: candidateModel,
-          attempts,
-          reason:
-            fallbackRes.upstreamStatus === 400
-              ? 'Não foi possível processar esta consulta agora. Utilize o "Modo Manual" para continuar.'
-              : 'A chave de acesso configurada no servidor foi recusada. Revise a configuração ou utilize o "Modo Manual".',
-        };
-      }
-      // On transient 503/429 we stop after exhausting the configured fallback unless 404 prompted another model
-      if (idx === 0 && !primaryReturned404) {
-        break;
+        // If fallback itself returned 400/401/403, return clean pt-BR error without exposing upstream internals
+        if (
+          fallbackRes.upstreamStatus === 400 ||
+          fallbackRes.upstreamStatus === 401 ||
+          fallbackRes.upstreamStatus === 403
+        ) {
+          return {
+            ok: false,
+            status: fallbackRes.upstreamStatus,
+            upstreamStatus: fallbackRes.upstreamStatus,
+            retryable: false,
+            model: candidateModel,
+            attempts,
+            fallbackAttempted: true,
+            reason:
+              fallbackRes.upstreamStatus === 400
+                ? 'Não foi possível processar esta consulta agora. Utilize o "Modo Manual" para continuar.'
+                : 'A chave de acesso configurada no servidor foi recusada. Revise a configuração ou utilize o "Modo Manual".',
+          };
+        }
+        // On transient 503/429 we stop after exhausting the configured fallback unless 404 prompted another model
+        if (idx === 0 && !primaryReturned404) {
+          break;
+        }
       }
     }
   }
 
-  // Differentiate model-not-found (HTTP 404) from transient 503/429/network failures
+  // Differentiate model-not-found (HTTP 404) accurately based on whether fallback actually ran
   if (lastAttempt.upstreamStatus === 404) {
+    const reason = fallbackAttempted
+      ? 'O modelo de IA configurado não está disponível ou não foi encontrado na API Gemini (HTTP 404), mesmo após tentar o modelo alternativo. Revise os modelos configurados no servidor ou utilize o "Modo Manual" para continuar sem perder seus dados.'
+      : 'O modelo de IA configurado não está disponível ou não foi encontrado na API Gemini (HTTP 404), e não foi possível acionar o modelo alternativo nesta tentativa. Revise os modelos configurados no servidor ou utilize o "Modo Manual" para continuar sem perder seus dados.';
     return {
       ok: false,
       status: 503,
@@ -475,12 +621,92 @@ async function executeGeminiWithFallback(
       retryable: false,
       model: lastModel,
       attempts,
-      reason:
-        'O modelo de IA configurado não está disponível ou não foi encontrado na API Gemini (HTTP 404), mesmo após tentar o modelo alternativo. Revise os modelos configurados no servidor ou utilize o "Modo Manual" para continuar sem perder seus dados.',
+      fallbackAttempted,
+      fallbackSkippedReason,
+      reason,
     };
   }
 
-  // All attempts exhausted on transient 503/429/network/timeout -> clean HTTP 503 with pt-BR guidance
+  // Differentiate primary timeout, fallback timeout, and global budget exhaustion
+  if (primaryTimedOut && fallbackTimedOut) {
+    return {
+      ok: false,
+      status: 503,
+      upstreamStatus: lastAttempt.upstreamStatus,
+      retryable: true,
+      model: lastModel,
+      attempts,
+      fallbackAttempted,
+      fallbackSkippedReason,
+      reason:
+        'Não foi possível concluir automaticamente porque o modelo principal e o modelo alternativo excederam o tempo limite de resposta. Tente novamente em instantes ou utilize o "Modo Manual" para continuar sem perder seus dados.',
+    };
+  }
+
+  if (!primaryTimedOut && fallbackTimedOut) {
+    return {
+      ok: false,
+      status: 503,
+      upstreamStatus: lastAttempt.upstreamStatus,
+      retryable: true,
+      model: lastModel,
+      attempts,
+      fallbackAttempted,
+      fallbackSkippedReason,
+      reason:
+        'Não foi possível concluir automaticamente porque o modelo alternativo excedeu o tempo limite após falha no modelo principal. Tente novamente em instantes ou utilize o "Modo Manual" para continuar sem perder seus dados.',
+    };
+  }
+
+  if (primaryTimedOut && !fallbackAttempted && fallbackSkippedReason === 'budget_exhausted') {
+    return {
+      ok: false,
+      status: 503,
+      upstreamStatus: lastAttempt.upstreamStatus,
+      retryable: true,
+      model: lastModel,
+      attempts,
+      fallbackAttempted,
+      fallbackSkippedReason,
+      reason:
+        'Não foi possível concluir automaticamente porque o modelo principal excedeu o tempo limite e o orçamento total da requisição foi esgotado antes de acionar o modelo alternativo. Tente novamente ou utilize o "Modo Manual" para continuar sem perder seus dados.',
+    };
+  }
+
+  if (!fallbackAttempted && fallbackSkippedReason === 'budget_exhausted') {
+    const reason =
+      attempts === 0
+        ? 'Não foi possível iniciar a consulta porque o orçamento de tempo disponível é insuficiente para executar uma tentativa útil. Utilize o "Modo Manual" para continuar sem perder seus dados.'
+        : 'Não foi possível concluir automaticamente porque o orçamento total de tempo da requisição foi esgotado após falha no modelo principal, sem tempo útil para tentar o modelo alternativo. Tente novamente ou utilize o "Modo Manual" para continuar sem perder seus dados.';
+    return {
+      ok: false,
+      status: 503,
+      upstreamStatus: lastAttempt.upstreamStatus,
+      retryable: attempts > 0,
+      model: lastModel,
+      attempts,
+      fallbackAttempted,
+      fallbackSkippedReason,
+      reason,
+    };
+  }
+
+  if (primaryTimedOut && !fallbackAttempted) {
+    return {
+      ok: false,
+      status: 503,
+      upstreamStatus: lastAttempt.upstreamStatus,
+      retryable: true,
+      model: lastModel,
+      attempts,
+      fallbackAttempted,
+      fallbackSkippedReason,
+      reason:
+        'Não foi possível concluir automaticamente porque o modelo principal excedeu o tempo limite de resposta. Tente novamente ou utilize o "Modo Manual" para continuar sem perder seus dados.',
+    };
+  }
+
+  // All attempts exhausted on transient 503/429/network -> clean HTTP 503 with accurate attempt suffix
   const codeHint =
     lastAttempt.upstreamStatus === 429
       ? 'cota temporária atingida (HTTP 429)'
@@ -492,6 +718,15 @@ async function executeGeminiWithFallback(
             ? `indisponibilidade temporária (HTTP ${lastAttempt.upstreamStatus})`
             : 'falha temporária de conexão com a IA';
 
+  const attemptSuffix =
+    fallbackAttempted && attempts >= 3
+      ? 'mesmo após nova tentativa e modelo alternativo'
+      : fallbackAttempted
+        ? 'mesmo após tentar o modelo alternativo'
+        : attempts >= 2
+          ? 'mesmo após nova tentativa no modelo principal'
+          : 'no modelo principal';
+
   return {
     ok: false,
     status: 503,
@@ -499,7 +734,9 @@ async function executeGeminiWithFallback(
     retryable: true,
     model: lastModel,
     attempts,
-    reason: `Não foi possível concluir automaticamente por ${codeHint}, mesmo após nova tentativa e modelo alternativo. Utilize o "Modo Manual" para continuar imediatamente sem perder seus dados.`,
+    fallbackAttempted,
+    fallbackSkippedReason,
+    reason: `Não foi possível concluir automaticamente por ${codeHint}, ${attemptSuffix}. Utilize o "Modo Manual" para continuar imediatamente sem perder seus dados.`,
   };
 }
 

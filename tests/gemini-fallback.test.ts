@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_COOKIE_NAME, createSessionToken } from '../api/_utils/auth';
 import {
   DEFAULT_FALLBACK_MODEL,
+  DEFAULT_FALLBACK_RESERVE_MS,
+  DEFAULT_MIN_USEFUL_ATTEMPT_MS,
+  DEFAULT_PER_ATTEMPT_TIMEOUT_MS,
   DEFAULT_PRIMARY_MODEL,
+  DEFAULT_TOTAL_BUDGET_MS,
+  MAX_TOTAL_BUDGET_MS,
   STABLE_FALLBACK_MODELS,
   callGeminiJsonWithFallback,
   callGeminiTextWithFallback,
@@ -10,6 +15,12 @@ import {
   normalizeModelId,
   resetGeminiModelHealthCache,
 } from '../api/_utils/geminiWithFallback';
+import { ACTION_PLAN_TIMEOUT_MS } from '../src/services/actionPlanAi';
+import { AI_ASSISTANT_TIMEOUT_MS } from '../src/services/ai';
+import { DEFAULT_API_TIMEOUT_MS } from '../src/services/apiClient';
+import { CAR_LOOKUP_TIMEOUT_MS } from '../src/services/carLookup';
+import { DOCUMENT_EXTRACT_TIMEOUT_MS } from '../src/services/documentExtract';
+import { VEHICLE_ANALYSIS_TIMEOUT_MS } from '../src/services/vehicleAnalysis';
 import { resetAllApiRateLimits } from '../api/_utils/requestGuard';
 import analyzeHandler, { resetAnalyzeRateLimit } from '../api/analyze-vehicle';
 import assistantHandler, { resetAssistantRateLimit } from '../api/ai-assistant';
@@ -713,5 +724,531 @@ describe('POST /api/ai-assistant backend proxy', () => {
         else nodeEnv.GEMINI_API_KEY = prevKey;
       }
     }
+  });
+});
+
+describe('Timeout policy, fallback budget reservation, AbortController cleanup, and frontend alignment', () => {
+  it('goes directly to fallback on primary timeout without retrying primary, preserving thinkingLevel and fallback reserve', async () => {
+    let fakeNow = 100_000;
+    const delays: number[] = [];
+    const calls: { url: string; body: Record<string, unknown>; timeoutScheduledMs?: number }[] = [];
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+    const mockFetch: typeof fetch = (async (url, init) => {
+      const lastTimerCall = setTimeoutSpy.mock.calls[setTimeoutSpy.mock.calls.length - 1];
+      const timeoutScheduledMs = typeof lastTimerCall?.[1] === 'number' ? lastTimerCall[1] : undefined;
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      calls.push({ url: String(url), body, timeoutScheduledMs });
+
+      if (calls.length === 1) {
+        fakeNow += timeoutScheduledMs ?? 0;
+        const abortErr = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      return geminiSuccessResponse({ ok: true, source: 'fallback' });
+    }) as typeof fetch;
+
+    const result = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Pergunta de diagnóstico',
+      systemInstruction: 'Responda em pt-BR.',
+      fetchImpl: mockFetch,
+      sleepImpl: async (ms) => {
+        delays.push(ms);
+        fakeNow += ms;
+      },
+      nowImpl: () => fakeNow,
+    });
+
+    expect(DEFAULT_PER_ATTEMPT_TIMEOUT_MS).toBe(12_000);
+    expect(DEFAULT_TOTAL_BUDGET_MS).toBe(24_000);
+    expect(MAX_TOTAL_BUDGET_MS).toBeGreaterThanOrEqual(DEFAULT_TOTAL_BUDGET_MS);
+    expect(DEFAULT_FALLBACK_RESERVE_MS).toBe(9_500);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.model).toBe(DEFAULT_FALLBACK_MODEL);
+      expect(result.usedFallback).toBe(true);
+      expect(result.attempts).toBe(2);
+    }
+    // Primary was NOT retried and fallback had 0ms delay
+    expect(calls.length).toBe(2);
+    expect(calls[0].url).toContain(DEFAULT_PRIMARY_MODEL);
+    expect(calls[1].url).toContain(DEFAULT_FALLBACK_MODEL);
+    expect(delays).toEqual([]);
+    // Primary timeout capped at perAttemptCap (12_000), leaving 12_000 (>= 9_500 reserve) for fallback
+    expect(calls[0].timeoutScheduledMs).toBe(DEFAULT_PER_ATTEMPT_TIMEOUT_MS);
+    expect(calls[1].timeoutScheduledMs).toBe(DEFAULT_PER_ATTEMPT_TIMEOUT_MS);
+    expect((calls[1].timeoutScheduledMs ?? 0)).toBeGreaterThanOrEqual(DEFAULT_FALLBACK_RESERVE_MS);
+    // Distinct thinkingConfig preserved
+    expect((calls[0].body.generationConfig as Record<string, unknown>).thinkingConfig).toEqual({
+      thinkingLevel: 'LOW',
+    });
+    expect((calls[1].body.generationConfig as Record<string, unknown>).thinkingConfig).toEqual({
+      thinkingLevel: 'MINIMAL',
+    });
+  });
+
+  it('skips primary retry 2 on slow 429/503 when remaining primary budget would eat into fallback reserve', async () => {
+    let fakeNow = 200_000;
+    const delays: number[] = [];
+    const calls: { url: string; timeoutScheduledMs?: number }[] = [];
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+    const mockFetch: typeof fetch = (async (url) => {
+      const lastTimerCall = setTimeoutSpy.mock.calls[setTimeoutSpy.mock.calls.length - 1];
+      const timeoutScheduledMs = typeof lastTimerCall?.[1] === 'number' ? lastTimerCall[1] : undefined;
+      calls.push({ url: String(url), timeoutScheduledMs });
+
+      if (calls.length === 1) {
+        // Primary took 11.8s and returned 503 -> only 2.7s left before reserve (24s - 9.5s - 11.8s = 2.7s < 600 + 2500)
+        fakeNow += 11_800;
+        return jsonResponse({ error: { message: 'High demand' } }, 503);
+      }
+      return geminiSuccessResponse({ recovered: true });
+    }) as typeof fetch;
+
+    const res = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Teste reserva',
+      fetchImpl: mockFetch,
+      sleepImpl: async (ms) => {
+        delays.push(ms);
+        fakeNow += ms;
+      },
+      nowImpl: () => fakeNow,
+    });
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.model).toBe(DEFAULT_FALLBACK_MODEL);
+      expect(res.usedFallback).toBe(true);
+      expect(res.attempts).toBe(2);
+    }
+    expect(calls.length).toBe(2);
+    expect(calls[0].url).toContain(DEFAULT_PRIMARY_MODEL);
+    expect(calls[1].url).toContain(DEFAULT_FALLBACK_MODEL);
+    // Fallback waited secondDelayMs (1200ms) and still had 24_000 - 11_800 - 1_200 = 11_000ms (>= 9_500 reserve)
+    expect(delays).toEqual([1200]);
+    expect(calls[1].timeoutScheduledMs).toBe(11_000);
+    expect(calls[1].timeoutScheduledMs).toBeGreaterThanOrEqual(DEFAULT_FALLBACK_RESERVE_MS);
+  });
+
+  it('caps primary retry 2 timeout on fast 429 so fallback reserve is never consumed', async () => {
+    let fakeNow = 300_000;
+    const calls: { url: string; timeoutScheduledMs?: number }[] = [];
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+    const mockFetch: typeof fetch = (async (url) => {
+      const lastTimerCall = setTimeoutSpy.mock.calls[setTimeoutSpy.mock.calls.length - 1];
+      const timeoutScheduledMs = typeof lastTimerCall?.[1] === 'number' ? lastTimerCall[1] : undefined;
+      calls.push({ url: String(url), timeoutScheduledMs });
+
+      if (calls.length === 1) {
+        fakeNow += 5_000;
+        return jsonResponse({ error: { message: 'Rate limited' } }, 429);
+      }
+      if (calls.length === 2) {
+        fakeNow += timeoutScheduledMs ?? 0;
+        return jsonResponse({ error: { message: 'Still limited' } }, 429);
+      }
+      return geminiSuccessResponse({ ok: true });
+    }) as typeof fetch;
+
+    const res = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Teste 429',
+      fetchImpl: mockFetch,
+      sleepImpl: async (ms) => {
+        fakeNow += ms;
+      },
+      nowImpl: () => fakeNow,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(calls.length).toBe(3);
+    // Primary 1 took 5_000, sleep took 600 -> primary 2 capped at 24_000 - (9_500 + 1_200) - 5_600 = 7_700ms
+    expect(calls[1].timeoutScheduledMs).toBe(7_700);
+    // After primary 2 finishes + 1_200ms sleep before fallback -> full 9_500ms net reserve preserved
+    expect(calls[2].timeoutScheduledMs).toBe(DEFAULT_FALLBACK_RESERVE_MS);
+    expect(5_000 + 600 + 7_700 + 1_200 + 9_500).toBe(DEFAULT_TOTAL_BUDGET_MS);
+  });
+
+  it('skips fallback when remaining time is below minimum useful threshold and logs sanitized fallback_skipped event', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let fakeNow = 400_000;
+    const secretKey = 'AIzaSyTESTSECRET99999999999';
+    const privatePrompt = 'Placa XYZ9A88 segredo do dono';
+    let calls = 0;
+
+    const mockFetch: typeof fetch = (async () => {
+      calls++;
+      // Simulate clock drift consuming almost the entire budget during primary attempt
+      fakeNow += 22_000;
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }) as typeof fetch;
+
+    const res = await callGeminiJsonWithFallback({
+      apiKey: secretKey,
+      prompt: privatePrompt,
+      totalBudgetMs: DEFAULT_TOTAL_BUDGET_MS,
+      minUsefulAttemptMs: DEFAULT_MIN_USEFUL_ATTEMPT_MS,
+      fetchImpl: mockFetch,
+      sleepImpl: async (ms) => {
+        fakeNow += ms;
+      },
+      nowImpl: () => fakeNow,
+    });
+
+    expect(calls).toBe(1);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.status).toBe(503);
+      expect(res.attempts).toBe(1);
+      expect(res.fallbackAttempted).toBe(false);
+      expect(res.fallbackSkippedReason).toBe('budget_exhausted');
+      expect(res.reason).toContain('orçamento total');
+      expect(res.reason).toContain('antes de acionar o modelo alternativo');
+      expect(res.reason).not.toContain('mesmo após nova tentativa e modelo alternativo');
+    }
+
+    const logged = errSpy.mock.calls.map((args) => args.join(' ')).join('\n');
+    expect(logged).toContain('"event":"fallback_skipped"');
+    expect(logged).toContain('"reason":"budget_exhausted"');
+    expect(logged).toContain(DEFAULT_FALLBACK_MODEL);
+    expect(logged).not.toContain(secretKey);
+    expect(logged).not.toContain('XYZ9A88');
+    expect(logged).not.toContain(privatePrompt);
+  });
+
+  it('differentiates messages for both-models timeout vs fallback-only timeout vs exhausted budget', async () => {
+    let fakeNow = 500_000;
+    const makeAbort = () => {
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      return err;
+    };
+
+    // Case A: Both primary and fallback time out
+    const bothTimeout = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Teste',
+      fetchImpl: (async () => {
+        fakeNow += 12_000;
+        throw makeAbort();
+      }) as typeof fetch,
+      sleepImpl: async (ms) => {
+        fakeNow += ms;
+      },
+      nowImpl: () => fakeNow,
+    });
+    expect(bothTimeout.ok).toBe(false);
+    if (!bothTimeout.ok) {
+      expect(bothTimeout.fallbackAttempted).toBe(true);
+      expect(bothTimeout.attempts).toBe(2);
+      expect(bothTimeout.reason).toContain('modelo principal e o modelo alternativo excederam o tempo limite');
+    }
+
+    // Case B: Primary returns 503 quickly, fallback times out
+    fakeNow = 600_000;
+    let callIdx = 0;
+    const fallbackOnlyTimeout = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Teste',
+      fetchImpl: (async () => {
+        callIdx++;
+        if (callIdx <= 2) {
+          fakeNow += 1_000;
+          return jsonResponse({ error: { message: 'Overloaded' } }, 503);
+        }
+        fakeNow += 12_000;
+        throw makeAbort();
+      }) as typeof fetch,
+      sleepImpl: async (ms) => {
+        fakeNow += ms;
+      },
+      nowImpl: () => fakeNow,
+    });
+    expect(fallbackOnlyTimeout.ok).toBe(false);
+    if (!fallbackOnlyTimeout.ok) {
+      expect(fallbackOnlyTimeout.fallbackAttempted).toBe(true);
+      expect(fallbackOnlyTimeout.reason).toContain('o modelo alternativo excedeu o tempo limite após falha no modelo principal');
+    }
+
+    // Case C: Non-retryable 400 never says fallback was attempted
+    const nonRetryable = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Teste',
+      fetchImpl: (async () => jsonResponse({ error: { message: 'bad' } }, 400)) as typeof fetch,
+      sleepImpl: async () => {},
+    });
+    expect(nonRetryable.ok).toBe(false);
+    if (!nonRetryable.ok) {
+      expect(nonRetryable.fallbackAttempted).toBe(false);
+      expect(nonRetryable.fallbackSkippedReason).toBe('non_retryable');
+    }
+  });
+
+  it('aborts hung requests with real AbortController and always clears timers on both timeout and success', async () => {
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    let observedSignalAborted = false;
+    let attempt = 0;
+
+    const mockFetch: typeof fetch = (async (_url, init) => {
+      attempt++;
+      const signal = init?.signal as AbortSignal | undefined;
+      if (attempt === 1) {
+        return await new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            observedSignalAborted = true;
+            const abortErr = new Error('aborted');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          });
+        });
+      }
+      return geminiSuccessResponse({ ok: true });
+    }) as typeof fetch;
+
+    const res = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 'Teste abort real',
+      totalBudgetMs: 600,
+      perAttemptTimeoutMs: 80,
+      fallbackReserveMs: 250,
+      minUsefulAttemptMs: 50,
+      fetchImpl: mockFetch,
+      sleepImpl: async () => {},
+    });
+
+    expect(observedSignalAborted).toBe(true);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.usedFallback).toBe(true);
+      expect(res.attempts).toBe(2);
+    }
+    // Both attempt 1 (timeout) and attempt 2 (success) cleared their timers
+    expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps all frontend API timeouts strictly above the backend total budget', () => {
+    expect(AI_ASSISTANT_TIMEOUT_MS).toBe(45_000);
+    expect(DEFAULT_API_TIMEOUT_MS).toBeGreaterThanOrEqual(DEFAULT_TOTAL_BUDGET_MS + 4_000);
+    expect(ACTION_PLAN_TIMEOUT_MS).toBeGreaterThan(DEFAULT_TOTAL_BUDGET_MS);
+    expect(VEHICLE_ANALYSIS_TIMEOUT_MS).toBeGreaterThan(DEFAULT_TOTAL_BUDGET_MS);
+    expect(DOCUMENT_EXTRACT_TIMEOUT_MS).toBeGreaterThan(DEFAULT_TOTAL_BUDGET_MS);
+    expect(CAR_LOOKUP_TIMEOUT_MS).toBeGreaterThan(DEFAULT_TOTAL_BUDGET_MS);
+  });
+
+  it('handles small custom budgets (5000ms, 4000ms, 2000ms) and clamps budgets above MAX_TOTAL_BUDGET_MS (35000ms)', async () => {
+    const makeAbort = () => {
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      return err;
+    };
+
+    // Case 1: 5_000ms -> primary gets 2_500ms, timeout goes straight to fallback with 2_500ms (0ms delay)
+    {
+      let fakeNow = 700_000;
+      const delays: number[] = [];
+      const timeouts: number[] = [];
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+      const res = await callGeminiJsonWithFallback({
+        apiKey: 'test-key',
+        prompt: '5s',
+        totalBudgetMs: 5_000,
+        fetchImpl: (async () => {
+          const last = setTimeoutSpy.mock.calls[setTimeoutSpy.mock.calls.length - 1];
+          const t = typeof last?.[1] === 'number' ? last[1] : 0;
+          timeouts.push(t);
+          if (timeouts.length === 1) {
+            fakeNow += t;
+            throw makeAbort();
+          }
+          return geminiSuccessResponse({ ok: true });
+        }) as typeof fetch,
+        sleepImpl: async (ms) => {
+          delays.push(ms);
+          fakeNow += ms;
+        },
+        nowImpl: () => fakeNow,
+      });
+
+      expect(res.ok).toBe(true);
+      expect(delays).toEqual([]);
+      expect(timeouts).toEqual([2_500, 2_500]);
+      setTimeoutSpy.mockRestore();
+    }
+
+    // Case 2: 4_000ms -> primary runs (NOT skipped) with 4_000ms; on timeout fallback is skipped with 0ms delay
+    {
+      let fakeNow = 710_000;
+      const delays: number[] = [];
+      const timeouts: number[] = [];
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+      const res = await callGeminiJsonWithFallback({
+        apiKey: 'test-key',
+        prompt: '4s',
+        totalBudgetMs: 4_000,
+        fetchImpl: (async () => {
+          const last = setTimeoutSpy.mock.calls[setTimeoutSpy.mock.calls.length - 1];
+          const t = typeof last?.[1] === 'number' ? last[1] : 0;
+          timeouts.push(t);
+          fakeNow += t;
+          throw makeAbort();
+        }) as typeof fetch,
+        sleepImpl: async (ms) => {
+          delays.push(ms);
+          fakeNow += ms;
+        },
+        nowImpl: () => fakeNow,
+      });
+
+      expect(res.ok).toBe(false);
+      expect(delays).toEqual([]);
+      expect(timeouts).toEqual([4_000]);
+      if (!res.ok) {
+        expect(res.attempts).toBe(1);
+        expect(res.fallbackAttempted).toBe(false);
+        expect(res.fallbackSkippedReason).toBe('budget_exhausted');
+      }
+      setTimeoutSpy.mockRestore();
+    }
+
+    // Case 3: 2_000ms -> attempts === 0, no delay, message reports insufficient budget (never "após falha no modelo principal")
+    {
+      let fakeNow = 720_000;
+      const delays: number[] = [];
+      let fetchCount = 0;
+
+      const res = await callGeminiJsonWithFallback({
+        apiKey: 'test-key',
+        prompt: '2s',
+        totalBudgetMs: 2_000,
+        fetchImpl: (async () => {
+          fetchCount++;
+          return geminiSuccessResponse({ ok: true });
+        }) as typeof fetch,
+        sleepImpl: async (ms) => {
+          delays.push(ms);
+          fakeNow += ms;
+        },
+        nowImpl: () => fakeNow,
+      });
+
+      expect(fetchCount).toBe(0);
+      expect(delays).toEqual([]);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.status).toBe(503);
+        expect(res.attempts).toBe(0);
+        expect(res.retryable).toBe(false);
+        expect(res.fallbackAttempted).toBe(false);
+        expect(res.fallbackSkippedReason).toBe('budget_exhausted');
+        expect(res.reason).toContain('orçamento de tempo disponível é insuficiente');
+        expect(res.reason).not.toContain('após falha no modelo principal');
+      }
+    }
+
+    // Case 4: 60_000ms clamped to MAX_TOTAL_BUDGET_MS (35_000ms) preserving 9_500ms net fallback reserve
+    {
+      let fakeNow = 730_000;
+      const delays: number[] = [];
+      const timeouts: number[] = [];
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+      const res = await callGeminiJsonWithFallback({
+        apiKey: 'test-key',
+        prompt: '60s',
+        totalBudgetMs: 60_000,
+        fetchImpl: (async () => {
+          const last = setTimeoutSpy.mock.calls[setTimeoutSpy.mock.calls.length - 1];
+          const t = typeof last?.[1] === 'number' ? last[1] : 0;
+          timeouts.push(t);
+          if (timeouts.length <= 2) {
+            fakeNow += t;
+            return jsonResponse({ error: { message: 'Overloaded' } }, 503);
+          }
+          return geminiSuccessResponse({ ok: true });
+        }) as typeof fetch,
+        sleepImpl: async (ms) => {
+          delays.push(ms);
+          fakeNow += ms;
+        },
+        nowImpl: () => fakeNow,
+      });
+
+      expect(res.ok).toBe(true);
+      expect(MAX_TOTAL_BUDGET_MS).toBe(35_000);
+      expect(timeouts).toEqual([12_000, 11_700, 9_500]);
+      expect(delays).toEqual([600, 1_200]);
+      expect(12_000 + 600 + 11_700 + 1_200 + 9_500).toBe(MAX_TOTAL_BUDGET_MS);
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
+  it('uses the injectable clock for the 404 unusable-model cache TTL', async () => {
+    let fakeNow = 1_000_000_000;
+    const calls: string[] = [];
+
+    const mockFetch: typeof fetch = (async (url) => {
+      const u = String(url);
+      calls.push(u);
+      if (u.includes('gemini-retired-test')) {
+        return jsonResponse({ error: { message: 'not found' } }, 404);
+      }
+      return geminiSuccessResponse({ ok: true });
+    }) as typeof fetch;
+
+    // 1st call marks gemini-retired-test unusable at fakeNow
+    const first = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 't1',
+      primaryModel: 'gemini-retired-test',
+      fallbackModel: DEFAULT_FALLBACK_MODEL,
+      fetchImpl: mockFetch,
+      sleepImpl: async () => {},
+      nowImpl: () => fakeNow,
+    });
+    expect(first.ok).toBe(true);
+    expect(calls.filter((u) => u.includes('gemini-retired-test')).length).toBe(1);
+
+    // 2nd call 10 minutes later (within 15-min TTL) skips gemini-retired-test completely
+    fakeNow += 10 * 60_000;
+    calls.length = 0;
+    const second = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 't2',
+      primaryModel: 'gemini-retired-test',
+      fallbackModel: DEFAULT_FALLBACK_MODEL,
+      fetchImpl: mockFetch,
+      sleepImpl: async () => {},
+      nowImpl: () => fakeNow,
+    });
+    expect(second.ok).toBe(true);
+    expect(calls.length).toBe(1);
+    expect(calls[0]).toContain(DEFAULT_FALLBACK_MODEL);
+
+    // 3rd call 6 minutes later (16 min total > 15-min TTL) retries gemini-retired-test again
+    fakeNow += 6 * 60_000;
+    calls.length = 0;
+    const third = await callGeminiJsonWithFallback({
+      apiKey: 'test-key',
+      prompt: 't3',
+      primaryModel: 'gemini-retired-test',
+      fallbackModel: DEFAULT_FALLBACK_MODEL,
+      fetchImpl: mockFetch,
+      sleepImpl: async () => {},
+      nowImpl: () => fakeNow,
+    });
+    expect(third.ok).toBe(true);
+    expect(calls.length).toBe(2);
+    expect(calls[0]).toContain('gemini-retired-test');
+    expect(calls[1]).toContain(DEFAULT_FALLBACK_MODEL);
   });
 });
